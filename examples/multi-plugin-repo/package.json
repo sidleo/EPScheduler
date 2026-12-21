@@ -1,0 +1,10 @@
+{
+  "name": "example-multi-plugin-repo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Example repository that ships two independent plugin packages in one release train",
+  "scripts": {
+    "build:release": "node ./scripts/build-release.mjs"
+  }
+}

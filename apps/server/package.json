@@ -1,0 +1,33 @@
+{
+  "name": "@epscheduler/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/app.js",
+  "types": "./dist/app.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.js"
+    },
+    "./app": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsx src/index.ts",
+    "start": "node dist/index.js",
+    "build": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsc -p tsconfig.json",
+    "typecheck": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --root ../.. apps/server/tests"
+  },
+  "dependencies": {
+    "@epscheduler/core": "workspace:*",
+    "@epscheduler/plugin-general": "workspace:*",
+    "@epscheduler/sdk": "workspace:*",
+    "cordis": "4.0.0-rc.16",
+    "fastify": "^5.6.2"
+  }
+}

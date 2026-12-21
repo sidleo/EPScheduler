@@ -1,0 +1,116 @@
+schema_version: 1
+generator: EPScheduler
+exported_from: sqlite+aiosqlite
+jobs:
+- schema_version: 1
+  job:
+    code: legacy-cron-demo
+    name: 合成迁移作业·定时
+    group_name: 合成迁移
+    tags:
+    - alpha
+    - beta
+    description: 脱敏合成夹具，用于旧版 YAML 导入对拍
+    enabled: false
+    retry_num: 2
+    run_timeout_seconds: 900
+    node_timeout_seconds: 60
+    dependencies: []
+    schedule:
+      kind: cron
+      cron: 30 9 * * *
+      interval_seconds: null
+      run_date: null
+      timezone: Asia/Shanghai
+      misfire_grace_seconds: 3600
+      coalesce: true
+    concurrency:
+      policy: skip
+      queue_limit: 3
+      max_parallel_nodes: 2
+    default_params:
+      send_card: false
+      sdate: '2026-01-01'
+    webhook_token: legacy-cron-demo-token
+  graph:
+    nodes:
+    - node_key: start
+      type_code: general.noop
+      title: 起点
+      config:
+        message: hello
+        output:
+          count: 1
+      retry_override: null
+      retry_interval_s: null
+      timeout_override: null
+      resource: {}
+      pos:
+        x: 80
+        y: 120
+    - node_key: route
+      type_code: general.condition
+      title: 路由
+      config:
+        selector: params.send_card
+        compare: eq
+        value: false
+        branches:
+        - name: skip-send
+          selector: params.send_card
+          compare: eq
+          value: false
+          output:
+            decision: skip
+        defaultBranch: send
+        defaultOutput:
+          decision: send
+      retry_override: 1
+      retry_interval_s: 5
+      timeout_override: 30
+      resource:
+        account: synth
+      pos:
+        x: 320
+        y: 120
+    - node_key: send
+      type_code: general.noop
+      title: 发送
+      config:
+        message: send-card
+      retry_override: null
+      retry_interval_s: null
+      timeout_override: null
+      resource: {}
+      pos:
+        x: 560
+        y: 60
+    - node_key: skip
+      type_code: general.noop
+      title: 跳过发送
+      config:
+        message: skip-card
+      retry_override: null
+      retry_interval_s: null
+      timeout_override: null
+      resource: {}
+      pos:
+        x: 560
+        y: 180
+    edges:
+    - from_node_key: start
+      to_node_key: route
+      condition: null
+    - from_node_key: route
+      to_node_key: send
+      condition: send
+    - from_node_key: route
+      to_node_key: skip
+      condition: skip-send
+    hooks:
+    - event: on_failure
+      action:
+        type_code: general.noop
+        config:
+          message: hook
+        timeout_seconds: 5

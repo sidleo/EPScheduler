@@ -1,0 +1,47 @@
+schema_version: 1
+generator: EPScheduler
+exported_from: sqlite+aiosqlite
+jobs:
+- schema_version: 1
+  job:
+    code: legacy-enabled-demo
+    name: 合成迁移作业·旧版启用
+    group_name: 合成迁移
+    tags:
+    - enabled-legacy
+    description: 旧版 enabled=true 的作业导入后必须保持停用
+    enabled: true
+    retry_num: 0
+    run_timeout_seconds: 0
+    node_timeout_seconds: 0
+    dependencies: []
+    schedule:
+      kind: interval
+      cron: null
+      interval_seconds: 1
+      run_date: null
+      timezone: Asia/Shanghai
+      misfire_grace_seconds: 10
+      coalesce: true
+    concurrency:
+      policy: skip
+      queue_limit: 5
+      max_parallel_nodes: -1
+    default_params: {}
+    webhook_token: legacy-enabled-demo-token
+  graph:
+    nodes:
+    - node_key: n1
+      type_code: general.noop
+      title: 空操作
+      config:
+        message: enabled-legacy
+      retry_override: null
+      retry_interval_s: null
+      timeout_override: null
+      resource: {}
+      pos:
+        x: 0
+        y: 0
+    edges: []
+    hooks: []

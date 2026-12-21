@@ -1,0 +1,198 @@
+import type { Issue, NodeResourceMap, NodeTypeInfo } from './contract.js'
+
+export type MaybePromise<T> = T | Promise<T>
+
+/** Line-oriented logger exposed to node implementations. Lines are persisted on the node run and streamed as `log` SSE events. */
+export interface NodeLogger {
+  debug(message: string): void
+  info(message: string): void
+  warn(message: string): void
+  error(message: string): void
+  /** Append a raw log line (no level prefix). */
+  log(line: string): void
+}
+
+export interface SecretsService {
+  /** Resolve a secret by name. `secret://name`, `secret:name` and plain `name` are accepted. Values are never persisted or audited. */
+  get(name: string): string | undefined
+  has(name: string): boolean
+  /** Same as get() but throws when the secret is missing. */
+  require(name: string): string
+  /** Register an in-memory secret (never persisted). */
+  set(name: string, value: string): void
+  delete(name: string): boolean
+}
+
+export interface ProcessRunOptions {
+  /** Executable to spawn, or the shell command line when `shell` is true. */
+  command: string
+  args?: string[]
+  cwd?: string
+  /** Extra environment variables merged over the server environment. */
+  env?: Record<string, string | undefined>
+  /** Data written to the child's stdin (then stdin is closed). */
+  stdin?: string
+  /** Run through the platform shell (`/bin/sh -c` or `cmd.exe /d /s /c`). */
+  shell?: boolean
+  timeoutMs?: number
+  /** Aborting kills the whole process tree. */
+  signal?: AbortSignal
+  /** Per-stream capture cap in bytes (default 1 MiB). */
+  maxOutputBytes?: number
+  onStdout?: (chunk: string) => void
+  onStderr?: (chunk: string) => void
+}
+
+export interface ProcessRunResult {
+  /** Exit code, or null when the process was killed / failed to spawn. */
+  exitCode: number | null
+  signal: string | null
+  stdout: string
+  stderr: string
+  timedOut: boolean
+  aborted: boolean
+  durationMs: number
+  /** Spawn failure message (e.g. ENOENT), otherwise null. */
+  error: string | null
+}
+
+/**
+ * Operator-managed code/SQL/script assets under EPS_ASSETS_DIR (default
+ * `<dataDir>/assets`). `resolve(relativePath)` returns the absolute path of an
+ * existing file and rejects absolute paths, `..`, symlink escapes and paths
+ * outside the root.
+ */
+export interface AssetsService {
+  readonly root: string
+  resolve(relativePath: string): string
+}
+
+export interface ProcessService {
+  /** Run a bounded subprocess. Resolves for non-zero exit codes; never throws for child failure. */
+  run(options: ProcessRunOptions): Promise<ProcessRunResult>
+}
+
+export type NodeMode = 'test' | 'real'
+
+/**
+ * Template scope shared by execute() input and runtime context.
+ * `config` is already interpolated by the runner; `params` is the unified
+ * parameter map (defaultParams overridden by run params); `variables` is the
+ * flat top-level variable scope (builtins overridden by params, plus one
+ * namespace per ancestor node key).
+ */
+export interface NodeTemplateScope<C = Record<string, unknown>> {
+  config: C
+  params: Record<string, unknown>
+  variables: Record<string, unknown>
+  /** Resolve a variable path such as `params.foo`, `now`, `A.data.items.0.name`. */
+  resolveVariable(ref: string): unknown
+  /** Interpolate `${...}` references inside a string; non-string values are stringified. */
+  interpolate(template: string): string
+  mode: NodeMode
+}
+
+export interface NodeExecuteInput<C = Record<string, unknown>> extends NodeTemplateScope<C> {}
+
+export interface NodeValidateContext {
+  nodeKey: string
+  typeCode: string
+  /** Unified default parameters available at validation time. */
+  params: Record<string, unknown>
+  /** Acting user id (validate/publish operator or test-run initiator); undefined for non-user actors. */
+  userId?: number
+}
+
+export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeTemplateScope<C> {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+  /** 1-based attempt number (retries increment it). */
+  attempt: number
+  /** Aborted on run cancellation, job timeout or node timeout. */
+  signal: AbortSignal
+  logger: NodeLogger
+  secrets: SecretsService
+  process: ProcessService
+  /** Resolve relative asset paths safely under EPS_ASSETS_DIR (legacy/global scope; kept for compatibility). */
+  assets: AssetsService
+  /**
+   * Personal asset scope for this execution's effective user (`Assets.forUser(effectiveUserId)`):
+   * test runs use the initiator; real runs use the latest revision's publisher. Undefined for
+   * non-user actors, in which case the scope is safely unavailable (never the legacy global root).
+   * New plugins should prefer this over `assets` and fall back to `assets` only when absent.
+   */
+  userAssets?: AssetsService
+  /**
+   * Effective account owner identity for this execution: test runs use the initiating user id;
+   * real runs use the latest revision's publisher (`created_by`) user id. Undefined when the
+   * actor is not a real user (scheduler/webhook/unknown), in which case the execution identity is unavailable.
+   */
+  userId?: number
+  /** Ancestor outputs keyed by node key: `{ data?, value?, branch? }`. */
+  upstream: Record<string, unknown>
+}
+
+/**
+ * Result of the test-channel preview for a side-effecting node.
+ * `ok: false` fails the node. `output` (or `preview`) becomes the node output on success.
+ */
+export interface DryRunResult {
+  ok: boolean
+  output?: unknown
+  preview?: unknown
+  message?: string
+  logs?: string[]
+}
+
+/**
+ * A workflow node type. Registered through `ctx.nodes.register(definition)`.
+ * `execute` may return any value; it is stored as the node output and exposed
+ * to descendants as `${nodeKey.data...}`, `${nodeKey.value}` and `${nodeKey.branch}`.
+ * Throwing (or rejecting) marks the attempt failed and triggers retries.
+ */
+export interface NodeDefinition<C = any, O = any> {
+  code: string
+  category: string
+  displayName: string
+  description?: string
+  version?: string
+  /** JSON Schema (draft-07 subset) describing `config`. */
+  configSchema: Record<string, unknown>
+  /** Statically produced output keys, e.g. `['data']` or `['branch']`. */
+  outputs?: string[]
+  outputsFromConfig?: (config: C) => string[]
+  /** Whether a real run changes external state. Side-effecting nodes use dryRun/skip in the test channel. */
+  sideEffects: boolean
+  docs?: string
+  /** Optional ownership metadata; the plugin manager also stamps registered definitions automatically. */
+  plugin?: { name: string; version: string; sha256?: string }
+  validate?: (
+    config: C,
+    ctx: NodeValidateContext,
+  ) => MaybePromise<Issue[] | void | null | undefined>
+  dryRun?: (config: C, ctx: NodeExecutionContext<C>) => MaybePromise<DryRunResult>
+  execute?: (input: NodeExecuteInput<C>, ctx: NodeExecutionContext<C>) => MaybePromise<O>
+}
+
+export interface NodeRegistrationOptions {
+  plugin?: { name: string; version: string }
+}
+
+export type NodeRegistryListener = (info: NodeTypeInfo) => void
+
+/** Registry of node definitions served as `ctx.nodes`. */
+export interface NodeRegistryService {
+  /** Register a node definition. Returns an idempotent disposer. Throws on duplicate code. */
+  register(definition: NodeDefinition<any, any>, options?: NodeRegistrationOptions): () => void
+  unregister(code: string): void
+  has(code: string): boolean
+  get(code: string): NodeDefinition<any, any> | undefined
+  getInfo(code: string): NodeTypeInfo | undefined
+  list(): NodeDefinition<any, any>[]
+  listInfo(): NodeTypeInfo[]
+  /** Subscribe to registration/unregistration changes. Returns an unsubscribe function. */
+  onChange(listener: NodeRegistryListener): () => void
+}
+
+export type { NodeResourceMap }

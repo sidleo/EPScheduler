@@ -1,0 +1,128 @@
+# @epscheduler/plugin-feishu
+
+English | [简体中文](README.zh-CN.md)
+
+Generic Feishu nodes plugin for EPScheduler. It injects the `nodes` service and registers 3 nodes in `apply(ctx)` via `ctx.effect(() => ctx.nodes.register(definition))`; unloading the plugin fiber removes them all. It is written in TypeScript for Node.js 24, uses the built-in `fetch` directly against the Feishu OpenAPI, has zero runtime dependencies, and does not depend on any third-party Feishu SDK, Python runtime or external checkout.
+
+- Package: `@epscheduler/plugin-feishu`, version `1.0.3`, license MIT
+- Manifest: `engines.epscheduler: ">=1.0.0 <2"`, `epscheduler.apiVersion: 1`, `permissions: ["network","host-environment"]` (install disclosure labels only, not a sandbox)
+- Static node catalog (identical to runtime registrations):
+
+| code | displayName | sideEffects | outputs |
+|---|---|---|---|
+| `feishu.message` | 发送飞书消息 (Send Feishu message) | true | `message_id`, `msg_type`, `chat_id` |
+| `feishu.sheets` | 飞书电子表格 (Feishu Sheets) | true | depends on `op` (see below) |
+| `feishu.bitable_read` | 读取飞书多维表格 (Read Feishu Bitable) | false | `[output_key]`, `record_count`, `[output_key]_count`, `rows_affected` |
+
+Every node definition carries `plugin: { name: "@epscheduler/plugin-feishu", version: "1.0.3" }`; every `configSchema` is a top-level `type: "object"` with `additionalProperties: false`. Node configurations contain no `lark_app` or credential fields.
+
+## Install, build and test
+
+```bash
+pnpm --filter @epscheduler/plugin-feishu typecheck
+pnpm --filter @epscheduler/plugin-feishu test
+pnpm --filter @epscheduler/plugin-feishu build
+
+# Pack an offline bundle (release directory: eps-plugins.json + tarball)
+node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.0.3 --clean
+node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
+```
+
+The packing commands require `packages/plugin-kit` to be built first (`pnpm --filter @epscheduler/plugin-kit build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.0.3.tgz`, which can be installed through the offline-bundle flow.
+
+## Environment variables
+
+Credentials are read from the server process environment at execution time; they are never stored in job/node configs, logs or outputs:
+
+| Variable | Required | Description |
+|---|---|---|
+| `EPS_FEISHU_APP_ID` | yes | Feishu self-built app App ID |
+| `EPS_FEISHU_APP_SECRET` | yes | Feishu self-built app App Secret |
+| `EPS_FEISHU_BASE_URL` | no | OpenAPI base URL, default `https://open.feishu.cn` |
+
+- If `EPS_FEISHU_APP_ID` or `EPS_FEISHU_APP_SECRET` is missing, execution fails with a clear "missing Feishu app credentials" error.
+- `tenant_access_token` is fetched from `POST /open-apis/auth/v3/tenant_access_token/internal` and cached in-process per app (`baseUrl` + App ID + secret hash); it refreshes 60 seconds before expiry with a 1-second minimum TTL. `clearTokenCache()` is exported for tests.
+- All HTTP requests use the built-in `fetch` with a 30-second timeout, cancellation via `ctx.signal`, non-2xx rejection and non-zero envelope `code` rejection. Error messages include API name, HTTP status (when applicable), `code`, `msg` and `log_id`, and never include the app secret or access token.
+- `general`/other plugins are not required.
+
+## Nodes
+
+### feishu.message
+
+Sends a text message or an interactive card to a Feishu group chat (by `chat_id`).
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `chat_id` | string (required) | — | Group chat `chat_id` (`oc_...`) |
+| `msg_type` | `text` / `interactive` | `text` | Message type |
+| `text` | string | `""` | Text content for `text` messages; must not be blank |
+| `card` | object / JSON string | — | Interactive card for `interactive` messages; must not be empty; strings must parse to a JSON object |
+| `test_mode` | `skip` / `send` | `skip` | Test-channel behavior |
+
+- Output: `{ message_id, msg_type, chat_id }`; `message_id` comes from `data.message_id`.
+- Request: `POST /open-apis/im/v1/messages?receive_id_type=chat_id` with body `{ receive_id, msg_type, content }`; `content` is a JSON string (`{"text":"..."}` for text, the card JSON string for interactive).
+- Template config: `chat_id`, `text` and `card` strings may contain `${...}` placeholders. During validation a `card` string containing `${` skips the JSON parse check; after the runner interpolates templates, execution still requires a non-blank card object (or a string parsing to a JSON object) and rejects literal invalid JSON.
+- Test channel: `test_mode=skip` (default) never makes a network request and never reads credentials; it returns the preview `{ skipped: true, msg_type, content }`. `test_mode=send` really sends the message in the test channel and returns the real output (`ok: false` fails the node).
+- Errors: missing credentials, network errors, timeout, cancellation, non-2xx responses and `code != 0` fail the node. Only group chat sending is supported.
+
+### feishu.sheets
+
+Reads and writes a Feishu spreadsheet.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `spreadsheet_token` | string (required) | — | Spreadsheet token |
+| `sheet_name` | string | `""` | Sheet title; required for every op except `metainfo` |
+| `op` | `read` / `replace` / `clear` / `metainfo` | `read` | Operation |
+| `start_row` | number ≥ 1 | `1` | Start row for auto ranges |
+| `last_col` | string | `""` | Last column letter for auto ranges (`A`, `F`, `AA`...) |
+| `end_row` | number ≥ 0 | `0` | End row for auto ranges; 0 means automatic |
+| `range` | string | `""` | Explicit A1 range (e.g. `A1:F10`, optional `Sheet!` prefix); takes precedence over auto range fields |
+| `values` | array or JSON string | `[]` | Data for `replace`: 2D array, object array with `columns`, or a JSON string encoding them |
+| `columns` | string[] | `[]` | Column order for object-array `values` |
+| `skip_if_same` | boolean | `true` | `replace`: compare with the old region first and skip identical writes |
+| `sync_filter_range` | boolean | `false` | `replace`: after writing, update the sheet filter range (preserving rules) to the written end row/column |
+| `min_rows` | number ≥ 0 | `0` | `replace`: minimum number of data rows (0 = no limit) |
+| `max_rows` | number ≥ 0 | `0` | `replace`: maximum number of data rows (0 = no limit); `min_rows` must not exceed `max_rows` |
+
+Outputs depend on `op`:
+
+| op | outputs |
+|---|---|
+| `read` | `rows`, `rowcount`, `sheet_id` |
+| `replace` | `changed`, `rows_written`, `rowcount`, `range`, `sheet_id` |
+| `clear` | `cleared_range`, `sheet_id` |
+| `metainfo` | `sheets`, `sheet_id`, `row_count`, `column_count` |
+
+- **metainfo**: calls `GET /open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/metainfo` and normalizes every sheet to `{ sheet_id, title, row_count, column_count }` (mapping the API's `sheetId`/`title`/`rowCount`/`columnCount` fields). When `sheet_name` is given, `sheet_id`/`row_count`/`column_count` come from that sheet (unknown sheet → error); when omitted, the old contract selects the first worksheet (an empty sheet list yields `sheet_id=""` and 0 counts).
+- **read**: resolves the sheet via metainfo, then calls the sheet AI gateway `POST /open-apis/sheet_ai/v2/spreadsheets/{spreadsheet_token}/tools/invoke_read` with `{ tool_name: "get_cell_ranges", input: JSON.stringify({ excel_id, sheet_name, ranges: [range], cell_limit: 1000000000, max_chars: 50000000 }) }`. It parses `data.output` JSON → `ranges[0].cells`, converts booleans to `"1"`/`"0"` and null/undefined to `""` (object cells `{ value }` are unwrapped, empty objects become `""`), trims trailing all-empty rows and returns `{ rows, rowcount, sheet_id }`. With no explicit `range`, the auto range is `A{start_row}:{last_col}{end_row}` (`end_row=0` uses the sheet `row_count`, `last_col=""` uses the sheet `column_count`).
+- **replace**: writes through `tools/invoke_write` using `set_cell_range` with `{ excel_id, sheet_name, range, cells }`, where every cell is `{"value": "string"}` and an empty cell is `{}` (never a raw 2D array or null). `values` handling: 2D arrays are used as rows; object arrays require `columns` (values taken in column order); a flat primitive array becomes a single row; a JSON string is parsed first. Every cell is converted to a string: null/undefined → `""`, string unchanged, boolean → `"true"`/`"false"`, number → string, object/array → JSON string. Rows shorter than the widest row are padded with `""`. `min_rows`/`max_rows` (when > 0) fail the node if violated. The write region starts at `range` (data must fit the range) or at `A{start_row}`; with `last_col` the rows are padded to that column width. `skip_if_same` (default true) reads the old region first and compares it as strings ignoring trailing empty rows: identical → no write, output `{ changed: false, rows_written: 0, rowcount, range, sheet_id }`. With `last_col`, the old region is always scanned to the sheet's `row_count` regardless of `end_row`; if the old data below the new rows has non-empty rows, the extra old rows are cleared first with `clear_cell_range` (`{ clear_type: "contents", excel_id, sheet_name, range }`), then the data is written. Successful writes return `{ changed: true, rows_written: rowcount, rowcount, range, sheet_id }`. `sync_filter_range=true` reads the existing filter via `get_filter_objects` (input `{ excel_id, sheet_id }`; output `data.output` JSON like `{ sheets: [{ sheet_id, filters: [{ filter_id, details: { rules } }] }] }`, also tolerating other filter shapes), selects the filter with `filter_id == sheet_id`, and updates it with `manage_filter_object` input `{ operation: "update", excel_id, sheet_id, filter_id, properties: { range, rules } }` (the original `rules` are passed back unchanged; if the existing filter exposes a range its start cell is kept and the end moves to the written end cell). If the sheet has no filter, the update is skipped.
+- **clear**: explicit `range` wins; otherwise `last_col` is required and the range is `A{start_row}:{last_col}{end_row}` (`end_row=0` uses the sheet `row_count`). Calls `clear_cell_range` with `{ clear_type: "contents", excel_id, sheet_name, range }` and returns `{ cleared_range, sheet_id }`.
+- **Test channel**: `read` and `metainfo` really execute read-only requests (credentials required) and return real outputs. `replace` and `clear` only produce local previews: no network requests, no credentials, no writes. The output contains `skipped: true`, the inner `preview` (planned rows/range for replace; range settings for clear) and the legacy fields (`replace`: `changed=false, rows_written=0, rowcount, range, sheet_id=""`; `clear`: `cleared_range, sheet_id=""`). For `clear` previews, an auto range with `end_row=0` ends at `start_row`; real runs use the sheet `row_count`.
+- **Validation**: `sheet_name` is required for non-metainfo ops; `min_rows` must not exceed `max_rows`; `last_col` must be column letters; `range` must be valid A1; `values` must be an array or string; `columns` must be a string array.
+- **Limits**: locating sheets is by `sheet_name` only; each read/write is a single contiguous rectangle; merged cells, formula evaluation and styles are not handled.
+
+### feishu.bitable_read
+
+Reads records from a Feishu Bitable (multi-dimensional table) with optional filtering and pagination.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `app_token` | string (required) | — | Bitable `app_token` (`bascn...`) |
+| `table_id` | string (required) | — | Table `table_id` (`tbl...`) |
+| `field_names` | string[] | `[]` | Only read these fields; empty means all fields |
+| `filter_formula` | string | `""` | Feishu filter formula (e.g. `CurrentValue.[状态]="启用"`); empty means no filter |
+| `max_records` | integer 1–100000 | `5000` | Maximum number of records to read |
+| `output_key` | string | `records` | Output key for the records array |
+
+- Output: `{ [output_key]: records, record_count, [output_key]_count, rows_affected }`; `record_count`, `<output_key>_count` and `rows_affected` all equal the number of records read. Each record is `{ record_id, fields }` with the raw `fields` object; v1 has no `output_ref` and returns at most `max_records` records directly.
+- Request: `POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`; query includes `page_size = min(500, max_records - alreadyRead)` and, on later pages, `page_token`; body contains `field_names` (when non-empty) and/or `filter: { conjunction: "and", conditions: [{ formula }] }` (when `filter_formula` is non-empty).
+- Pagination: reads `data.items`, `data.has_more`, `data.page_token` until `max_records` is reached or there is no next page (`has_more=false`, missing token, or a repeated token).
+- Test channel: pure read node (`sideEffects: false`), so both test and real channels perform the real read (credentials and network required) and return the same output.
+- **Limits**: read-only (no writes/updates); a single `filter_formula` only; attachment/formula field values are returned as-is.
+
+## Limitations
+
+- Node.js 24+ is required (built-in `fetch`); there are no runtime npm dependencies.
+- Only the APIs listed above are implemented; other Feishu resources (docs, calendar, approvals, etc.) are out of scope for v1.
+- Feishu API access tokens are cached in process memory only; multi-instance deployments fetch their own tokens per process.

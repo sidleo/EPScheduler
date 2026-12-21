@@ -1,0 +1,753 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, App, Button, Dropdown, Tabs, Tooltip, type MenuProps } from 'antd'
+import {
+  DownOutlined,
+  ExclamationCircleOutlined,
+  RedoOutlined,
+  StopOutlined,
+} from '@ant-design/icons'
+import { useNavigate, useParams } from 'react-router-dom'
+import { useAuth } from '../auth/AuthContext'
+import { api, errorMessage, isAbortError, isApiError } from '../api/client'
+import type { NodeUpdatedPayload, RunMode, RunStatus } from '../api/types'
+import { PageHeader } from '../components/PageHeader'
+import { CodeBlock } from '../components/CodeBlock'
+import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
+import {
+  ModeTag,
+  NodeStatusIcon,
+  NodeStatusTag,
+  RunStatusTag,
+  triggerTypeLabel,
+} from '../components/StatusTag'
+import { RunModal } from '../components/RunModal'
+import { useEventStream } from '../hooks/useEventStream'
+import { useResource } from '../hooks/useResource'
+import {
+  NODE_STATUS_LABEL,
+  formatDateTime,
+  formatDuration,
+  formatJson,
+  isNodeActive,
+  isRunActive,
+} from '../utils/format'
+import { RunDag } from './runs/RunDag'
+import { LogViewer } from './runs/LogViewer'
+
+function focusAfterClose(testId: string): void {
+  window.setTimeout(() => {
+    document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.focus()
+  }, 70)
+}
+
+function LiveIndicator({ active, degraded }: { active: boolean; degraded: boolean }) {
+  return (
+    <span className={`live-indicator${active ? ' is-active' : ''}${degraded ? ' is-warn' : ''}`}>
+      <span className="live-dot" aria-hidden />
+      {active ? (degraded ? '实时更新已断开，正在自动刷新' : '正在实时更新') : '运行已结束'}
+    </span>
+  )
+}
+
+export function RunDetailPage() {
+  const params = useParams<{ jobCode: string; runSeq: string }>()
+  const jobCode = params.jobCode ?? ''
+  const runSeq = Number(params.runSeq)
+  const navigate = useNavigate()
+  const auth = useAuth()
+  const { message, modal } = App.useApp()
+  const canRun = auth.can('operator')
+
+  const runRes = useResource(
+    (signal) => api.getRun(jobCode, runSeq, signal),
+    [jobCode, runSeq],
+  )
+  const { setData: setRunData, reload: reloadRun, loading: runLoading, error: runError, data: detail } = runRes
+  const jobRes = useResource(
+    (signal) => api.getJob(jobCode, signal),
+    [jobCode, runSeq],
+    { keepPreviousData: true },
+  )
+  const jobName = jobRes.data?.name ?? jobCode
+  const jobResRef = jobRes
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [activeTab, setActiveTab] = useState('logs')
+  const [logText, setLogText] = useState<string | null>(null)
+  const [logLoading, setLogLoading] = useState(false)
+  const [logError, setLogError] = useState<unknown>(null)
+  const [logTick, setLogTick] = useState(0)
+  const [refreshError, setRefreshError] = useState<unknown>(null)
+  const [runModal, setRunModal] = useState<RunMode | null>(null)
+  const [actionPending, setActionPending] = useState<'stop' | 'retry' | null>(null)
+  const selectedKeyRef = useRef<string | null>(null)
+  selectedKeyRef.current = selectedKey
+  const logTextRef = useRef<string | null>(null)
+  logTextRef.current = logText
+  const logTimer = useRef<number | null>(null)
+
+  // 运行数据首次/切换运行加载时：重置选择与日志状态，默认选中失败或运行中的节点
+  useEffect(() => {
+    setSelectedKey(null)
+    setLogText(null)
+    setLogError(null)
+    setLogLoading(false)
+  }, [jobCode, runSeq])
+
+  useEffect(() => {
+    if (!detail) return
+    setSelectedKey((prev) => {
+      if (prev && detail.nodes.some((n) => n.nodeKey === prev)) return prev
+      const failed = detail.nodes.find((n) => n.status === 'failed')
+      const running = detail.nodes.find((n) => n.status === 'running')
+      return (failed ?? running ?? detail.nodes[0])?.nodeKey ?? null
+    })
+  }, [detail])
+
+  const selectedNode = useMemo(
+    () => detail?.nodes.find((node) => node.nodeKey === selectedKey) ?? null,
+    [detail, selectedKey],
+  )
+
+  const reloadSilently = useCallback(() => {
+    if (!Number.isFinite(runSeq)) return
+    api
+      .getRun(jobCode, runSeq)
+      .then((res) => {
+        setRunData(res)
+        setRefreshError(null)
+      })
+      .catch((err) => {
+        if (!isAbortError(err)) setRefreshError(err)
+      })
+  }, [jobCode, runSeq, setRunData])
+
+  const active = detail ? isRunActive(detail.status) : false
+
+  // 轮询兜底（SSE 断线或未连接时仍能刷新）
+  useEffect(() => {
+    if (!active) return undefined
+    const timer = window.setInterval(() => reloadSilently(), 3000)
+    return () => window.clearInterval(timer)
+  }, [active, reloadSilently])
+
+  const bumpLog = useCallback(() => {
+    if (logTimer.current !== null) return
+    logTimer.current = window.setTimeout(() => {
+      logTimer.current = null
+      setLogTick((t) => t + 1)
+    }, 220)
+  }, [])
+  useEffect(() => {
+    return () => {
+      if (logTimer.current !== null) window.clearTimeout(logTimer.current)
+    }
+  }, [])
+
+  const mergeNodeUpdate = useCallback(
+    (payload: NodeUpdatedPayload) => {
+      setRunData((prev) =>
+        prev
+          ? {
+              ...prev,
+              nodes: prev.nodes.map((node) =>
+                node.nodeKey === payload.nodeKey
+                  ? {
+                      ...node,
+                      title: payload.title,
+                      typeCode: payload.typeCode,
+                      status: payload.status,
+                      attempts: payload.attempts,
+                      startedAt: payload.startedAt,
+                      finishedAt: payload.finishedAt,
+                      durationMs: payload.durationMs,
+                      output: payload.output,
+                      error: payload.error,
+                      logs: payload.logs,
+                    }
+                  : node,
+              ),
+            }
+          : prev,
+      )
+    },
+    [setRunData],
+  )
+
+  const streamStatus = useEventStream(active, {
+    onRunUpdated: (payload) => {
+      if (payload && payload.jobCode === jobCode && payload.runSeq === runSeq) {
+        setRunData(payload)
+        setRefreshError(null)
+      }
+    },
+    onNodeUpdated: (payload) => {
+      if (payload && payload.jobCode === jobCode && payload.runSeq === runSeq) {
+        mergeNodeUpdate(payload)
+        if (payload.nodeKey === selectedKeyRef.current) bumpLog()
+      }
+    },
+    onLog: (payload) => {
+      if (
+        payload &&
+        payload.jobCode === jobCode &&
+        payload.runSeq === runSeq &&
+        payload.nodeKey === selectedKeyRef.current
+      ) {
+        bumpLog()
+      }
+    },
+    onReconnected: () => reloadSilently(),
+  })
+
+  // 选中节点变化时拉取完整日志
+  useEffect(() => {
+    if (!selectedKey) {
+      setLogText(null)
+      setLogError(null)
+      setLogLoading(false)
+      return undefined
+    }
+    const controller = new AbortController()
+    let cancelled = false
+    setLogLoading(true)
+    setLogError(null)
+    api
+      .getNodeLog(jobCode, runSeq, selectedKey, controller.signal)
+      .then((res) => {
+        if (cancelled) return
+        setLogText(res.text)
+        setLogError(null)
+      })
+      .catch((err) => {
+        if (cancelled || isAbortError(err)) return
+        setLogError(err)
+      })
+      .finally(() => {
+        if (!cancelled) setLogLoading(false)
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [jobCode, runSeq, selectedKey, logTick])
+
+  const cachedLog = selectedNode?.logs?.join('\n') ?? ''
+  const displayLog = (logText ?? '').length >= cachedLog.length ? logText ?? '' : cachedLog
+
+  // 轮询/SSE 推送带来 node.logs 增长时，补充拉取完整日志
+  const selectedLogCount = selectedNode?.logs?.length ?? 0
+  useEffect(() => {
+    if (logTextRef.current !== null && selectedKeyRef.current) setLogTick((t) => t + 1)
+    // 仅在日志条数变化时触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLogCount])
+
+  const failedNodes = useMemo(
+    () => (detail?.nodes ?? []).filter((node) => node.status === 'failed'),
+    [detail],
+  )
+
+  const handleStop = (): void => {
+    if (!detail || actionPending) return
+    modal.confirm({
+      title: `停止运行 #${detail.runSeq}？`,
+      icon: <ExclamationCircleOutlined />,
+      content: (
+        <div>
+          <p>
+            将取消作业「{jobName}」正在执行的本次运行：已完成的节点结果会保留，正在运行的节点将被取消，尚未执行的节点不再执行。
+          </p>
+          <p>停止操作不可撤销。</p>
+        </div>
+      ),
+      okText: '停止运行',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: async () => {
+        setActionPending('stop')
+        try {
+          const res = await api.stopRun(jobCode, runSeq)
+          setRunData(res)
+          setRefreshError(null)
+          message.success(`已停止运行 #${runSeq}`)
+        } catch (err) {
+          message.error(errorMessage(err))
+          if (isApiError(err) && err.status === 409) reloadSilently()
+        } finally {
+          setActionPending(null)
+        }
+      },
+      afterClose: () => focusAfterClose('run-stop'),
+    })
+  }
+
+  const handleRetry = (): void => {
+    if (!detail || actionPending) return
+    modal.confirm({
+      title: `重试失败节点（运行 #${detail.runSeq}）？`,
+      icon: <ExclamationCircleOutlined />,
+      content: (
+        <div>
+          <p>
+            将重试本次失败的 {failedNodes.length} 个节点（
+            {detail.mode === 'real'
+              ? '正式运行会真正执行写文件、发通知等操作'
+              : '试运行只做预演，不会真正执行'}
+            ）。这次运行的记录会保留不变。
+          </p>
+          {detail.mode === 'real' && <p>重试前请确认当前草稿已发布，并与最新修订一致。</p>}
+        </div>
+      ),
+      okText: '重试失败节点',
+      cancelText: '取消',
+      okButtonProps: detail.mode === 'real' ? { danger: true } : undefined,
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: async () => {
+        setActionPending('retry')
+        try {
+          const res = await api.retryFailedRun(jobCode, runSeq)
+          message.success(`已创建重试运行 #${res.runSeq}`)
+          navigate(`/runs/${encodeURIComponent(res.jobCode)}/${res.runSeq}`)
+        } catch (err) {
+          message.error(errorMessage(err))
+          if (isApiError(err) && (err.status === 409 || err.status === 404)) reloadSilently()
+        } finally {
+          setActionPending(null)
+        }
+      },
+      afterClose: () => focusAfterClose('run-retry'),
+    })
+  }
+
+  const againMenu: MenuProps['items'] = [
+    { key: 'test', label: <span data-testid="run-again-test">试运行</span> },
+    { key: 'real', label: <span data-testid="run-again-real">正式运行</span> },
+  ]
+
+  if (runLoading && !detail) {
+    return (
+      <div className="page">
+        <PageHeader title="运行详情" back={{ to: '/runs', label: '运行历史' }} />
+        <LoadingBlock label="正在加载运行详情…" rows={6} />
+      </div>
+    )
+  }
+
+  if (runError && !detail) {
+    const notFound = isApiError(runError) && runError.status === 404
+    return (
+      <div className="page">
+        <PageHeader title="运行详情" back={{ to: '/runs', label: '运行历史' }} />
+        <div className="card">
+          {notFound ? (
+            <EmptyState
+              title="运行记录不存在"
+              description={`未找到运行 ${jobCode} #${params.runSeq ?? ''}，它可能已被清理，或链接有误。`}
+              action={
+                <Button type="primary" onClick={() => navigate('/runs')}>
+                  返回运行历史
+                </Button>
+              }
+            />
+          ) : (
+            <ErrorState
+              title="加载运行详情失败"
+              error={runError}
+              onRetry={() => reloadRun()}
+            />
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (!detail) return null
+
+  const statusAlert =
+    detail.status === 'failed' ? (
+      <Alert
+        className="run-error-alert"
+        type="error"
+        showIcon
+        title="运行失败"
+        description={
+          <div className="run-error-text" data-testid="run-error-summary">
+            {detail.error || '运行失败，但未返回错误信息。请查看失败节点的日志。'}
+          </div>
+        }
+      />
+    ) : detail.status === 'interrupted' ? (
+      <Alert
+        className="run-error-alert"
+        type="warning"
+        showIcon
+        title="运行已中断"
+        description={
+          <div>
+            <p>因系统中断未完成，可重试失败节点或重新运行作业。</p>
+            {detail.error && (
+              <details className="tech-details">
+                <summary>技术信息（供管理员排查）</summary>
+                <pre>{detail.error}</pre>
+              </details>
+            )}
+          </div>
+        }
+      />
+    ) : detail.status === 'cancelled' ? (
+      <Alert
+        className="run-error-alert"
+        type="info"
+        showIcon
+        title="运行已取消"
+        description="运行已手动停止；已完成节点的结果和日志仍可查看。"
+      />
+    ) : null
+
+  const headerExtra = canRun ? (
+    <div className="page-header__actions">
+      <Tooltip title={!active ? '运行已结束，无法停止' : undefined}>
+        <span className="btn-wrap">
+          <Button
+            danger
+            icon={<StopOutlined />}
+            onClick={handleStop}
+            loading={actionPending === 'stop'}
+            disabled={!active || actionPending !== null}
+            data-testid="run-stop"
+          >
+            停止运行
+          </Button>
+        </span>
+      </Tooltip>
+      {failedNodes.length > 0 && (
+        <Button
+          icon={<RedoOutlined />}
+          onClick={handleRetry}
+          loading={actionPending === 'retry'}
+          data-testid="run-retry"
+        >
+          重试失败节点
+        </Button>
+      )}
+      <Dropdown trigger={['click']} menu={{ items: againMenu, onClick: ({ key }) => setRunModal(key === 'real' ? 'real' : 'test') }}>
+        <Button data-testid="run-again" aria-label="再次运行该作业">
+          再次运行 <DownOutlined aria-hidden />
+        </Button>
+      </Dropdown>
+    </div>
+  ) : (
+    <div className="page-header__actions">
+      <span className="inline-note inline-note--plain">你当前只能查看运行详情，不能停止或重试运行。</span>
+    </div>
+  )
+
+  const flowStatus: RunStatus = detail.status
+
+  return (
+    <div className="page run-detail-page">
+      <PageHeader
+        back={{ to: '/runs', label: '运行历史' }}
+        title={
+          <span className="run-title">
+            运行 <span className="mono">#{detail.runSeq}</span>
+            <span className="title-sep" aria-hidden>
+              ·
+            </span>
+            <span className="run-title__job">{jobName}</span>
+          </span>
+        }
+        description={
+          <span className="run-header-tags">
+            <RunStatusTag status={detail.status} testId="run-status" />
+            <ModeTag mode={detail.mode} />
+            <span className="header-tag-text">{triggerTypeLabel(detail.triggerType)}</span>
+            <span className="header-tag-text">
+              {detail.revisionNo === null ? '使用草稿（试运行）' : `第 ${detail.revisionNo} 版`}
+            </span>
+            <span className="header-tag-text">创建于 {formatDateTime(detail.createdAt)}</span>
+          </span>
+        }
+        extra={headerExtra}
+      />
+
+      {statusAlert}
+
+      {refreshError !== null && (
+        <div className="inline-error" role="alert">
+          <span>刷新失败，当前显示的可能不是最新状态。请稍后重试。</span>
+          <Button size="small" onClick={() => reloadSilently()}>
+            立即重试
+          </Button>
+          <details className="tech-details">
+            <summary>技术信息（供管理员排查）</summary>
+            <pre>{errorMessage(refreshError)}</pre>
+          </details>
+        </div>
+      )}
+
+      <section className="card overview-card" aria-label="运行概览">
+        <dl className="overview-grid">
+          <div className="overview-grid__item">
+            <dt>状态</dt>
+            <dd>
+              <RunStatusTag status={flowStatus} />
+            </dd>
+          </div>
+          <div className="overview-grid__item">
+            <dt>运行方式</dt>
+            <dd>{triggerTypeLabel(detail.triggerType)}</dd>
+          </div>
+          <div className="overview-grid__item">
+            <dt>开始时间</dt>
+            <dd className="mono-soft">{formatDateTime(detail.startedAt)}</dd>
+          </div>
+          <div className="overview-grid__item">
+            <dt>结束时间</dt>
+            <dd className="mono-soft">{formatDateTime(detail.finishedAt)}</dd>
+          </div>
+          <div className="overview-grid__item">
+            <dt>耗时</dt>
+            <dd className="mono-soft num">{formatDuration(detail.durationMs)}</dd>
+          </div>
+          <div className="overview-grid__item">
+            <dt>更新状态</dt>
+            <dd>
+              <LiveIndicator active={active} degraded={active && streamStatus === 'reconnecting'} />
+            </dd>
+          </div>
+        </dl>
+        <details className="json-details overview-card__params">
+          <summary>本次运行参数（高级）</summary>
+          <CodeBlock
+            text={formatJson(detail.params)}
+            language="参数"
+            copyable
+            maxHeight={200}
+            ariaLabel="运行参数"
+          />
+        </details>
+      </section>
+
+      <div className="run-workspace">
+        <section className="card run-dag-card" aria-label="运行流程">
+          <div className="card__head">
+            <h2 className="card__title">运行流程</h2>
+            <span className="card__hint">点击节点查看日志与结果。</span>
+          </div>
+          {detail.nodes.length === 0 ? (
+            <EmptyState
+              compact
+              title="尚无节点运行记录"
+              description="运行刚刚创建，节点记录尚未生成（等待调度），稍后会自动刷新。"
+            />
+          ) : jobRes.loading && !jobRes.data ? (
+            <LoadingBlock label="正在加载运行流程…" rows={4} />
+          ) : jobRes.error || !jobRes.data ? (
+            <div className="run-dag-fallback">
+              <Alert
+                type="warning"
+                showIcon
+                title="流程图暂时显示不出来，已改为节点列表"
+                description={
+                  <div>
+                    <p>你仍然可以查看各节点的日志与结果。</p>
+                    <details className="tech-details">
+                      <summary>技术信息（供管理员排查）</summary>
+                      <pre>{errorMessage(jobRes.error)}</pre>
+                    </details>
+                  </div>
+                }
+                action={
+                  <Button size="small" onClick={() => jobResRef.reload()}>
+                    重试
+                  </Button>
+                }
+              />
+              <div className="run-node-list" role="list" aria-label="节点列表">
+                {detail.nodes.map((node) => (
+                  <button
+                    key={node.nodeKey}
+                    type="button"
+                    role="listitem"
+                    className={`run-node-list__item${node.nodeKey === selectedKey ? ' is-selected' : ''}`}
+                    aria-pressed={node.nodeKey === selectedKey}
+                    onClick={() => setSelectedKey(node.nodeKey)}
+                    data-testid={`run-node-list-${node.nodeKey}`}
+                  >
+                    <span className={`run-node-list__icon run-node-list__icon--${node.status}`} aria-hidden>
+                      {NodeStatusIcon({ status: node.status })}
+                    </span>
+                    <span className="run-node-list__title" title={node.title}>
+                      {node.title}
+                    </span>
+                    <NodeStatusTag status={node.status} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <RunDag
+              nodes={detail.nodes}
+              graphNodes={jobRes.data.draft.graph.nodes}
+              edges={jobRes.data.draft.graph.edges}
+              selectedKey={selectedKey}
+              onSelect={(key) => setSelectedKey(key)}
+            />
+          )}
+        </section>
+
+        <section className="card run-side" aria-label="节点详情">
+          {selectedNode ? (
+            <>
+              <div className="run-side__head">
+                <div className="run-side__heading">
+                  <h2 className="card__title run-side__title" title={selectedNode.title}>
+                    {selectedNode.title}
+                  </h2>
+                </div>
+                <NodeStatusTag status={selectedNode.status} />
+              </div>
+              {selectedNode.error && (
+                <Alert
+                  className="run-side__error"
+                  type="error"
+                  showIcon
+                  title="节点出错"
+                  description={<div className="run-error-text">{selectedNode.error}</div>}
+                />
+              )}
+              <Tabs
+                activeKey={activeTab}
+                onChange={setActiveTab}
+                className="run-side__tabs"
+                items={[
+                  {
+                    key: 'logs',
+                    label: '日志',
+                    children: (
+                      <LogViewer
+                        text={displayLog}
+                        nodeTitle={selectedNode.title}
+                        nodeStatusLabel={`节点状态：${NODE_STATUS_LABEL[selectedNode.status] ?? selectedNode.status}`}
+                        loading={logLoading}
+                        error={logError}
+                        onRetry={() => setLogTick((t) => t + 1)}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'overview',
+                    label: '概览',
+                    children: (
+                      <div className="run-side__pane">
+                        <dl className="summary-list">
+                          <div className="summary-list__row">
+                            <dt>状态</dt>
+                            <dd>
+                              <NodeStatusTag status={selectedNode.status} />
+                            </dd>
+                          </div>
+                          <div className="summary-list__row">
+                            <dt>尝试次数</dt>
+                            <dd className="num">{selectedNode.attempts}</dd>
+                          </div>
+                          <div className="summary-list__row">
+                            <dt>开始时间</dt>
+                            <dd className="mono-soft">{formatDateTime(selectedNode.startedAt)}</dd>
+                          </div>
+                          <div className="summary-list__row">
+                            <dt>结束时间</dt>
+                            <dd className="mono-soft">{formatDateTime(selectedNode.finishedAt)}</dd>
+                          </div>
+                          <div className="summary-list__row">
+                            <dt>耗时</dt>
+                            <dd className="mono-soft num">{formatDuration(selectedNode.durationMs)}</dd>
+                          </div>
+                        </dl>
+                        <details className="tech-details run-side__tech">
+                          <summary>技术信息（供管理员排查）</summary>
+                          <dl className="summary-list summary-list--compact">
+                            <div className="summary-list__row">
+                              <dt>节点代号</dt>
+                              <dd className="mono wrap-anywhere">{selectedNode.nodeKey}</dd>
+                            </div>
+                            <div className="summary-list__row">
+                              <dt>功能类型</dt>
+                              <dd className="mono wrap-anywhere">{selectedNode.typeCode}</dd>
+                            </div>
+                          </dl>
+                        </details>
+                        {selectedNode.status === 'pending' && (
+                          <p className="hint-text">
+                            {isNodeActive(selectedNode.status)
+                              ? '节点尚未开始执行，等待上游节点完成或调度。'
+                              : '节点尚未执行。'}
+                          </p>
+                        )}
+                        {selectedNode.status === 'skipped' && (
+                          <p className="hint-text">上游节点失败、分支未命中或运行被停止，节点未执行。</p>
+                        )}
+                        {selectedNode.attempts > 1 && (
+                          <p className="hint-text">该节点共尝试 {selectedNode.attempts} 次（包含自动重试）。</p>
+                        )}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'output',
+                    label: '输出',
+                    children: (
+                      <div className="run-side__pane">
+                        {selectedNode.output === null || selectedNode.output === undefined ? (
+                          <EmptyState
+                            compact
+                            title="暂无输出"
+                            description="节点完成后显示输出结果。"
+                          />
+                        ) : (
+                          <CodeBlock
+                            text={formatJson(selectedNode.output)}
+                            language="输出结果"
+                            copyable
+                            maxHeight={380}
+                            ariaLabel="节点输出结果"
+                            testId="run-node-output"
+                          />
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </>
+          ) : (
+            <EmptyState
+              compact
+              title="请选择一个节点"
+              description="选择一个节点查看日志、输出与错误信息。"
+              icon={<StopOutlined />}
+            />
+          )}
+        </section>
+      </div>
+
+      {runModal && (
+        <RunModal
+          open={!!runModal}
+          jobCode={jobCode}
+          jobName={jobName}
+          mode={runModal}
+          returnFocusTestId="run-again"
+          onClose={() => setRunModal(null)}
+          onStarted={(run) => {
+            setRunModal(null)
+            navigate(`/runs/${encodeURIComponent(run.jobCode)}/${run.runSeq}`)
+          }}
+        />
+      )}
+    </div>
+  )
+}

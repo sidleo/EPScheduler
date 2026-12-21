@@ -1,0 +1,57 @@
+{
+  "name": "@epscheduler/plugin-feishu",
+  "version": "1.0.3",
+  "description": "Generic Feishu workflow nodes for EPScheduler",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "epscheduler": ">=1.0.0 <2"
+  },
+  "epscheduler": {
+    "apiVersion": 1,
+    "displayName": "飞书节点",
+    "description": "发送飞书消息、读写飞书电子表格与读取多维表格的通用节点",
+    "permissions": [
+      "network",
+      "host-environment"
+    ],
+    "nodes": [
+      {
+        "code": "feishu.message",
+        "displayName": "发送飞书消息"
+      },
+      {
+        "code": "feishu.sheets",
+        "displayName": "飞书电子表格"
+      },
+      {
+        "code": "feishu.bitable_read",
+        "displayName": "读取飞书多维表格"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@epscheduler/plugin-kit": "workspace:*",
+    "@epscheduler/sdk": "workspace:*",
+    "@types/node": "^24.19.5",
+    "cordis": "4.0.0-rc.16",
+    "typescript": "5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

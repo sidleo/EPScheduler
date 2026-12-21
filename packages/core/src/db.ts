@@ -1,0 +1,284 @@
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type { Component, Context } from 'cordis'
+import type { DbService, SqlValue } from '@epscheduler/sdk'
+
+interface Migration {
+  version: number
+  name: string
+  sql: string
+}
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'initial schema',
+    sql: `
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  csrf_token TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_seen_at TEXT
+);
+CREATE INDEX idx_sessions_user ON sessions(user_id);
+
+CREATE TABLE audits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  actor TEXT,
+  action TEXT NOT NULL,
+  target TEXT,
+  details TEXT,
+  ip TEXT
+);
+CREATE INDEX idx_audits_at ON audits(at DESC);
+
+CREATE TABLE jobs (
+  code TEXT PRIMARY KEY,
+  draft_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  webhook_token_hash TEXT UNIQUE,
+  next_run_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE job_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_code TEXT NOT NULL REFERENCES jobs(code) ON DELETE CASCADE,
+  rev_no INTEGER NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  definition_json TEXT NOT NULL,
+  host_version TEXT NOT NULL DEFAULT '',
+  plugin_pins_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  UNIQUE(job_code, rev_no)
+);
+
+CREATE TABLE runs (
+  job_code TEXT NOT NULL REFERENCES jobs(code) ON DELETE CASCADE,
+  run_seq INTEGER NOT NULL,
+  revision_no INTEGER,
+  mode TEXT NOT NULL,
+  trigger_type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  params_json TEXT NOT NULL DEFAULT '{}',
+  definition_json TEXT NOT NULL,
+  plugin_pins_json TEXT NOT NULL DEFAULT '{}',
+  host_version TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  duration_ms INTEGER,
+  error TEXT,
+  PRIMARY KEY (job_code, run_seq)
+);
+CREATE INDEX idx_runs_job ON runs(job_code, run_seq DESC);
+CREATE INDEX idx_runs_status ON runs(status);
+
+CREATE TABLE node_runs (
+  job_code TEXT NOT NULL,
+  run_seq INTEGER NOT NULL,
+  node_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL DEFAULT 0,
+  type_code TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT,
+  finished_at TEXT,
+  duration_ms INTEGER,
+  output_json TEXT,
+  error TEXT,
+  logs_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (job_code, run_seq, node_key),
+  FOREIGN KEY (job_code, run_seq) REFERENCES runs(job_code, run_seq) ON DELETE CASCADE
+);
+
+CREATE TABLE plugins (
+  name TEXT PRIMARY KEY,
+  active_version TEXT,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'disabled',
+  error TEXT,
+  display_name TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  nodes_json TEXT NOT NULL DEFAULT '[]',
+  source_json TEXT,
+  installed_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE plugin_versions (
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  dir TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  index_entry_json TEXT NOT NULL,
+  source_json TEXT,
+  installed_at TEXT NOT NULL,
+  PRIMARY KEY (name, version)
+);
+`,
+  },
+  {
+    version: 2,
+    name: 'builtin plugin state',
+    sql: `
+CREATE TABLE IF NOT EXISTS builtin_plugin_state (
+  name TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  updated_at TEXT NOT NULL
+);
+`,
+  },
+  {
+    version: 3,
+    name: 'plugin component state',
+    sql: `
+CREATE TABLE IF NOT EXISTS plugin_component_state (
+  plugin_name TEXT NOT NULL,
+  component_id TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (plugin_name, component_id)
+);
+`,
+  },
+]
+
+export function runMigrations(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+  )`)
+  const appliedRows = db.prepare('SELECT version, name FROM schema_migrations').all() as { version: number; name: string }[]
+  const applied = new Map(appliedRows.map((r) => [Number(r.version), String(r.name)]))
+  const insert = db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+  const rename = db.prepare('UPDATE schema_migrations SET name = ?, applied_at = ? WHERE version = ?')
+  for (const migration of MIGRATIONS) {
+    const existingName = applied.get(migration.version)
+    if (existingName === migration.name) continue
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      // Migrations are written idempotently (CREATE TABLE IF NOT EXISTS) so a legacy row with
+      // the same version number but a different name (e.g. an old removed v2 account migration)
+      // does not suppress the current migration; the version row is relabelled in place.
+      db.exec(migration.sql)
+      if (existingName !== undefined) rename.run(migration.name, new Date().toISOString(), migration.version)
+      else insert.run(migration.version, migration.name, new Date().toISOString())
+      applied.set(migration.version, migration.name)
+      db.exec('COMMIT')
+    } catch (err) {
+      db.exec('ROLLBACK')
+      throw err
+    }
+  }
+}
+
+export class Db implements DbService {
+  readonly sqlite: DatabaseSync
+  private txDepth = 0
+  private closed = false
+
+  constructor(filename: string) {
+    if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true })
+    this.sqlite = new DatabaseSync(filename)
+    this.sqlite.exec('PRAGMA journal_mode = WAL')
+    this.sqlite.exec('PRAGMA foreign_keys = ON')
+    this.sqlite.exec('PRAGMA busy_timeout = 5000')
+    this.sqlite.exec('PRAGMA synchronous = NORMAL')
+    runMigrations(this.sqlite)
+  }
+
+  exec(sql: string): void {
+    this.sqlite.exec(sql)
+  }
+
+  get<T = any>(sql: string, params: readonly SqlValue[] = []): T | undefined {
+    const stmt = this.sqlite.prepare(sql)
+    return stmt.get(...(params as never[])) as T | undefined
+  }
+
+  all<T = any>(sql: string, params: readonly SqlValue[] = []): T[] {
+    const stmt = this.sqlite.prepare(sql)
+    return stmt.all(...(params as never[])) as T[]
+  }
+
+  run(sql: string, params: readonly SqlValue[] = []): { changes: number; lastInsertRowid: number } {
+    const stmt = this.sqlite.prepare(sql)
+    const result = stmt.run(...(params as never[]))
+    return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) }
+  }
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      this.txDepth++
+      try {
+        return fn()
+      } finally {
+        this.txDepth--
+      }
+    }
+    this.sqlite.exec('BEGIN IMMEDIATE')
+    this.txDepth = 1
+    try {
+      const result = fn()
+      this.sqlite.exec('COMMIT')
+      return result
+    } catch (err) {
+      try {
+        this.sqlite.exec('ROLLBACK')
+      } catch {
+        /* ignore rollback failure */
+      }
+      throw err
+    } finally {
+      this.txDepth = 0
+    }
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try {
+      this.sqlite.close()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export interface DbPluginConfig {
+  /** SQLite database file path (usually `<dataDir>/eps.db`). Default `./data/eps.db`. */
+  filename?: string
+  dataDir?: string
+}
+
+export const dbPlugin: Component<DbPluginConfig> = {
+  name: 'eps-db',
+  apply(ctx: Context, config: DbPluginConfig = {}) {
+    const filename = config.filename ?? `${config.dataDir ?? './data'}/eps.db`
+    const db = new Db(filename)
+    ctx.provide('db', db)
+    return () => db.close()
+  },
+}

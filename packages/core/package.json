@@ -1,0 +1,31 @@
+{
+  "name": "@epscheduler/core",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "pnpm --filter @epscheduler/sdk build && tsc --noEmit -p tsconfig.json",
+    "build": "pnpm --filter @epscheduler/sdk build && tsc -p tsconfig.json",
+    "test": "vitest run --root ../.. packages/core/tests"
+  },
+  "dependencies": {
+    "@epscheduler/sdk": "workspace:*",
+    "cordis": "4.0.0-rc.16",
+    "croner": "^9.1.0",
+    "fastify": "^5.6.2",
+    "tar": "^7.5.24",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/yauzl": "^3.4.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@example/eps-plugin-demo",
+  "version": "0.1.0",
+  "description": "Minimal EPScheduler plugin package with a single demo node",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "engines": {
+    "epscheduler": ">=1.0.0 <2"
+  },
+  "epscheduler": {
+    "apiVersion": 1,
+    "displayName": "示例插件",
+    "description": "注册 demo.echo 节点的最小可安装示例，演示清单、Cordis apply 与可撤销注册",
+    "permissions": [],
+    "nodes": [
+      {
+        "code": "demo.echo",
+        "displayName": "回显示例"
+      }
+    ]
+  },
+  "scripts": {
+    "build:release": "node ./scripts/build-release.mjs",
+    "verify": "node ./scripts/verify.mjs"
+  }
+}

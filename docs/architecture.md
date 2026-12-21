@@ -1,0 +1,658 @@
+# EPScheduler v1 Architecture
+
+English | [简体中文](architecture.zh-CN.md)
+
+This is the implementation baseline for the Cordis-based rewrite.
+
+## Runtime
+
+- Node.js 24, TypeScript in strict mode, ESM.
+- Upstream `cordis` pinned exactly to `4.0.0-rc.16`. Do not depend on
+  `@deepseek-ai/cordis`.
+- Each capability is a Cordis plugin. A plugin may provide a service with
+  `ctx.provide(name, value)` or use another service through `inject` and
+  `ctx.<name>`. Every registration must be disposed when its fiber unloads
+  (`ctx.effect` or a disposer returned from `apply`).
+- Only `apps/server` is the composition root. Core services, API routes,
+  built-in host routes, plugin management and node packs use the same plugin
+  contract as installed plugins. It loads the minimal kernel plugins and
+  registers the built-in functional plugins.
+
+## Core services
+
+The kernel keeps only the services required to boot, authenticate, audit,
+extend and manage plugins; business services live in the split built-in
+feature plugins.
+
+| Service | Owner | Responsibility |
+|---|---|---|
+| `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state) |
+| `ctx.events` | kernel | Server-sent-event fanout on `/api/events` for run, node, log and plugin updates |
+| `ctx.audit` | kernel | Append-only audit records with secret redaction |
+| `ctx.auth` | kernel | Users, sessions, password hashing, RBAC and CSRF checks; `/api/auth/*` |
+| `ctx.extensions` | kernel | In-memory registry for extension Web pages, settings sections, `/api/ext/api` routes, CLI commands and built-in host routes, gated by component state |
+| `ctx.plugins` | kernel | Built-in registration/component lifecycle, component-level enable/disable state and external package discovery, install, activation, rollback and health |
+| `ctx.api` | kernel | Fastify HTTP server, kernel/extension routes, dynamic host-route dispatcher, static Web hosting and SPA fallback |
+| `ctx.nodes` | nodes built-in | Node type registry; plugins register node definitions here; disabled node components are hidden |
+| `ctx.assets` | assets built-in | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
+| `ctx.graph` | jobs built-in | Graph normalization, variable/reference analysis and validation |
+| `ctx.jobs` | jobs built-in | Jobs, drafts, immutable revisions, publishing and version pins |
+| `ctx.secrets` | runs built-in | Credential reference resolution; values never enter storage or audit |
+| `ctx.process` | runs built-in | Bounded subprocess execution with process-tree termination |
+| `ctx.runner` | runs built-in | DAG execution, retries, timeouts, cancellation, hooks and resource gates |
+| `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling and webhook dispatch |
+
+The implementation may split these services across files or packages, but the
+names above are the public seam. Kernel routes are `GET /api/health`,
+`/api/auth/*`, `/api/plugins*`, `/api/ext/*`, `/api/system/info`,
+`/api/system/stats` and `/api/events`. All other API routes are host routes
+registered by built-in plugins (`/api/users*` and `/api/system/audits` by
+admin; code assets by assets; jobs, revisions, import and public webhooks by
+jobs; runs by runs; node catalog and runtime environments by catalog;
+scheduler has no routes and plugins is metadata-only).
+
+## Built-in plugins
+
+The composition root registers built-ins in memory with
+`ctx.plugins.registerBuiltin(input)` with fields `name`, `version`,
+`displayName`, `description`, `permissions`, `nodes`, and optional
+`canDisable`, `component`, `config`, `order`, `requires` and `components`.
+A built-in with a `component` is applied by the plugin manager in a child fiber
+(its `config` merged with `{epsPlugin}` runtime info, `builtin: true`) on
+`init()`/`enable()` and disposed on `disable()` or failure; all of its
+registrations and id claim are cleared. `order` (default 1000) controls list
+order and registration order breaks ties. Built-ins are never written to the
+`plugins`/`plugin_versions` tables. Enable/disable state for `canDisable: true`
+built-ins is stored in `builtin_plugin_state` (migration v2) and restored after
+a restart; a missing row means enabled and `canDisable: false` built-ins ignore
+stored state. `PluginInfo` has 17 fields; the Web plugin list uses a fixed
+presentation (one built-in collapsible group and a flat third-party list)
+rather than grouping metadata.
+Built-ins with `canDisable: false` (general, nodes, plugins)
+reject enable/disable/rollback/remove with 409 `plugin.builtin_readonly`;
+built-ins with `canDisable: true` (assets, jobs, runs, scheduler, catalog,
+admin) allow enable/disable while rollback/remove still return 409
+`plugin.builtin_readonly`.
+
+Dependencies are declared as derived plugin ids in `requires`. Enabling a
+built-in with missing active dependencies returns 409
+`plugin.dependency_unavailable` with `{name, requires, missing}`; disabling a
+built-in that active built-in or external plugins require returns 409
+`plugin.required_by` with `{name, id, dependents}` and never cascades. For
+example, scheduler → runs → jobs → assets must be disabled in that order to
+stop assets, and enabled in reverse order. External packages may declare
+`epscheduler.requires` in their manifest; the ids are exposed as
+`PluginInfo.requires` (default `[]`) and active external dependents also block
+disabling the target.
+
+Built-ins may declare static component metadata with
+`components: [{id, type, label, canDisable?, requires?}]` (for example compiled Web pages).
+`PluginInfo.components` merges those declarations, `node:<code>` entries from
+the node catalog and inferred extension contributions, sorted `node` → `web` →
+`api` → `cli` then by id ascending, and each component carries a sorted
+`requires` list. Dependencies merge explicit declarations/extension
+`componentRequires` with the default rules: `web:<suffix>` requires
+`api:<suffix>` when the same plugin provides it, and `node:*` requires every
+`api:*` component of the same plugin; API/CLI components default to `[]`.
+Component enable/disable state is
+persisted separately in `plugin_component_state` (migration v3; no row means
+enabled, only `canDisable: true` components write state, `canDisable: false`
+components stay enabled and ignore stored state). Parent plugin disable keeps
+component rows and the saved state applies again on enable or restart;
+toggling a component never unloads the parent plugin; inferred extension
+components refresh from live registrations while the owner is active (fiber
+loaded), and a fresh set — including an empty set — replaces the cache so
+upgrade/rollback leaves no stale ghost components; inactive owners retain the
+last cache. There is no migration beyond v3. Default static Web
+components are assets `web:files` (文件管理), jobs `web:jobs`/`web:job-editor`,
+runs `web:runs`/`web:run-detail`, catalog `web:catalog`, plugins `web:plugins`
+(`canDisable: false`) and admin `web:system`; API components are grouped as
+`api:assets`, `api:jobs`, `api:transfer`, `api:webhooks`, `api:runs`,
+`api:catalog`, `api:users` and `api:audits`. Built-in dependency matrix: assets
+`web:files` → `['api:assets']`; jobs `web:jobs` → `['api:jobs']` and
+`web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`; runs
+`web:runs`/`web:run-detail` → `['api:runs']`; catalog `web:catalog` →
+`['api:catalog']`; admin `web:system` → `['api:audits', 'api:users']`; API
+groups, assets `api:assets`, plugins `web:plugins` and general's seven
+`node:*` components are `[]`. See
+[api-contract.md](api-contract.md#plugin-components) for the toggle API and
+error codes.
+
+A disabled built-in releases its derived plugin id so an external package with
+the same derived id but a different package name (for example
+`@acme/plugin-jobs` → `jobs`) can replace it. The replacement is listed next to
+the disabled built-in and persists across restarts; it takes over
+`/api/ext/api/<id>/*`, `/ext/<id>/*` pages and `eps ext` commands, but not the
+built-in host routes or compiled console pages. Installing a same-id external
+package while the built-in is enabled fails with 409
+`plugin.extension_id_conflict` and keeps a removable failed record; enabling a
+built-in while an active external plugin owns the id also returns 409
+`plugin.extension_id_conflict` with details `{name, id, owner}`. Installing a
+package with a built-in's package name still returns 409
+`plugin.builtin_name_reserved`.
+
+Default built-ins:
+
+- `@epscheduler/plugin-general` (id `general`, "通用节点", order 0,
+  `canDisable: false`) — metadata for the seven `general.*` nodes; the server
+  loads its component directly and it stays active.
+- `@epscheduler/plugin-nodes` (id `nodes`, "节点注册表", order 10,
+  `canDisable: false`, `requires: []`) — the `nodesPlugin` component, providing
+  `ctx.nodes`.
+- `@epscheduler/plugin-assets` (id `assets`, "代码资源", order 20,
+  `canDisable: true`, `requires: []`) — the `assetsFeaturePlugin` component;
+  provides `ctx.assets` and the per-user `/api/assets/code` (`GET`/`PUT`/`DELETE`)
+  and `/api/assets/code/files` (`GET`) routes, and declares `web:files`
+  (文件管理, requires `api:assets`).
+- `@epscheduler/plugin-jobs` (id `jobs`, "作业管理", order 30,
+  `canDisable: true`, `requires: ['nodes', 'assets']`) — the
+  `jobsFeaturePlugin` component; provides `ctx.graph` and `ctx.jobs` and
+  registers job, revision, import/export and public webhook host routes.
+- `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
+  `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`) — the
+  `runsFeaturePlugin` component; provides `ctx.process`, `ctx.secrets` and
+  `ctx.runner` and registers `POST /api/jobs/:code/runs` plus `/api/runs*`.
+- `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
+  `canDisable: true`, `requires: ['jobs', 'runs']`) — the `schedulerPlugin`
+  component; provides `ctx.scheduler` and has no HTTP routes.
+- `@epscheduler/plugin-catalog` (id `catalog`, "节点目录", order 60,
+  `canDisable: true`, `requires: ['nodes']`) — the `catalogFeaturePlugin`
+  component; registers `/api/nodetypes*` and `/api/runtime-environments`.
+- `@epscheduler/plugin-plugins` (id `plugins`, "插件管理", order 70,
+  `canDisable: false`, `requires: []`) — metadata-only control-plane entry; the
+  plugin management API remains in the kernel.
+- `@epscheduler/plugin-admin` (id `admin`, "系统管理", order 80,
+  `canDisable: true`, `requires: []`) — the `adminPlugin` component, which
+  registers the user and audit host routes (`/api/users*`,
+  `/api/system/audits`). Disabling it disposes the component and removes those
+  routes immediately, and enabling restores them.
+
+`GET /api/plugins` is readable by every authenticated role (`read`); all other
+plugin management endpoints require `admin`.
+
+## Node plugin contract
+
+Node packs are Cordis plugins. They inject `nodes` and call
+`ctx.nodes.register(definition)`. Registration is reversible. The `nodes`
+registry is provided by the nodes built-in plugin. The generic node pack is
+loaded by the server composition root and registered as the built-in `general`
+plugin; installed node packs are loaded by the plugin manager in a child Cordis
+fiber. A child fiber is a lifecycle and dependency-injection boundary, not a
+process or security sandbox.
+
+The Web console shell renders login, layout/navigation, guards and the external
+iframe host. Built-in pages are React components compiled into the Web bundle
+from `apps/web/src/plugins/builtinRegistry.tsx`; external plugin pages are
+loaded only inside an iframe from same-origin assets (see Trust model). The
+host renders node forms from JSON Schema and documentation from the node
+definition.
+
+Schema `description` is detailed technical documentation for agents, API and
+CLI consumers and is never rendered in the Web form or tooltips. An optional
+string extension `x-help` provides actionable, concise tooltip guidance
+(format, example, default or consequence), a single line typically at most 60
+characters rather than a paragraph, displayed next to the field label as an
+info icon with a Tooltip on hover/focus; optional short `placeholder` values
+give inline examples, while required markers, errors and loading remain
+inline. The seven general nodes carry 60 runtime `x-help` entries and
+`@epscheduler/plugin-feishu` 1.0.3 carries 24 across three nodes. Full
+`description` text is preserved, and external plugins add `x-help` when they
+want Web hints.
+
+## Persistence
+
+SQLite is the only source of truth for job definitions, revisions, runs,
+users and installed plugins. Run artifacts and logs live under the configured
+data directory. The database schema is created by ordered SQL migrations: v1
+is the initial schema and v2 creates `builtin_plugin_state` (`name`, `enabled`
+with CHECK 0/1, `updated_at`) for enable/disable state of disableable built-in
+plugins; v3 creates `plugin_component_state` (`plugin_name`, `component_id`,
+`enabled` CHECK 0/1, `updated_at`, primary key `(plugin_name, component_id)`)
+for component-level state. The migrations are idempotent, so a legacy database
+with old v2 "user accounts" or v3 "account providers" rows is relabelled in
+place and upgraded; legacy account/provider tables are left untouched.
+
+Extensions are an in-memory registry served as `ctx.extensions`: active
+plugins register Web pages, extension API routes, CLI commands, settings
+sections and (for built-ins) full host routes against their runtime identity
+(`config.epsPlugin`), and the host tracks ownership of the derived plugin id.
+The registry is not persisted; registrations and id claims are removed when a
+plugin is disabled, removed or fails to activate. Built-in entries themselves
+live in memory and are never written to `plugins`/`plugin_versions`; enable
+state for disableable built-ins is kept in `builtin_plugin_state` and restored
+at startup, and a disabled built-in releases its derived plugin id. Any data a
+plugin needs is stored and encrypted by the plugin itself. Accounts and similar
+business features are not built into the core; a plugin provides them through
+this runtime.
+
+Settings sections use
+`ctx.extensions.registerSettings(owner, {id, title, description?, order?, pageId})`:
+the id is unique per plugin, title is trimmed
+non-empty, description defaults to `""`, order defaults to 100, and `pageId`
+references a Web page registered by the same plugin. The page reference is
+resolved at list time, so a page may be registered later and a missing page
+omits the section; the referenced page's Web component (`web:<pageId>` or its
+explicit `component`) must be enabled, and only active plugins' sections are
+listed. `GET /api/ext/settings` returns 12-field `PluginSettingsInfo` items
+(including the referenced page's `url`, `path` and `label`) sorted by `order`,
+`pluginDisplayName`, `pluginName` and `id`. Settings are not components and do
+not enter `PluginInfo.components`; the host registry is in-memory and cleaned
+with the owner on disable/remove/failure. The plugin owns settings UI,
+persistence and data; the host only lists sections and iframe-embeds the
+referenced page.
+
+Component gating is applied by the plugin manager (`syncRuntimeComponents`):
+disabled component ids are pushed into `ctx.extensions` (filtering extension
+pages/CLI commands and making extension API and host routes return 404) and
+into `ctx.nodes` (hiding disabled node components from `listInfo`/`get`/`has`,
+so validation reports `node_type_unknown`). Component toggles are
+safety-checked: disabling a component required by enabled components of active
+plugins returns `plugin.component_required_by`; disabling a `node:*` component
+referenced by any published `job_revisions` row (all revisions, including
+disabled jobs and history) or by a `pending`/`running` run returns
+`plugin.component_in_use` with sorted `jobs`/`runs` lists without terminating
+runs; enabling with missing component dependencies returns
+`plugin.component_dependency_unavailable`. Plugin-level disable/enable also
+consider component dependencies (`plugin.required_by` with
+`componentDependents`; `plugin.dependency_unavailable` with `componentMissing`
+and rollback on failure). Disabling a component is still an availability gate,
+not a sandbox; the parent plugin stays loaded.
+
+Dependency validation also runs outside enable/toggle: after activation during
+`install`, `install-bundle` and `install-upload` (when no active version exists
+to keep), failing plugin or enabled-component `requires` deactivates the
+plugin and returns 409 `plugin.dependency_unavailable` with
+`{name, requires, missing, componentMissing?}`, retaining a removable
+`status: "failed"`, `enabled: false`, `active_version: null` record with no
+extensions/nodes exposed. `rollback` validates the target after activation and
+restores the previous active version on failure (otherwise leaves failed),
+returning 409 `plugin.dependency_unavailable`. On startup (`init`), persisted
+external plugins are validated after activation and missing dependencies mark
+them failed/disabled with `active_version: null`; they are retried in multiple
+rounds as other external plugins load until a full round makes no progress
+(multi-level reverse-ordered dependency chains converge), and unresolved
+plugins remain failed/disabled. Active built-in components persisted as enabled but requiring
+missing components are auto-disabled by writing `enabled=0` to
+`plugin_component_state` (migration v3).
+
+`job_revisions` contains an immutable graph/definition snapshot, the host
+version and a `pluginPins` map of provider name to exact version and (for
+externally installed packages) tarball SHA-256. Pins cover the providers
+actually used by the revision's nodes and hooks, including the default
+built-in node pack. Before execution the runner compares only those providers
+against the active versions; a mismatch or missing provider is a blocking
+error rather than a silent behavior change. Unrelated installed plugins never
+block a job.
+
+The runner also records the host version on the revision. A change in the
+host's major version blocks real runs until the job is revalidated and
+republished; minor and patch host changes are recorded but allowed.
+
+Test runs execute the current draft and do not require a published revision;
+their `revisionNo` is null. Real, scheduled and webhook runs execute the
+latest published revision and require the draft not to be dirty. Comparing a
+stored revision with the draft uses normalized definitions, so adding an
+optional field with a default must not mark existing revisions dirty.
+
+Scheduling uses croner for `kind: "cron"`: standard 5-field expressions
+(`minute hour day month weekday`) and croner's optional 6-field form with
+seconds are accepted, evaluated in the job timezone; 7-field or invalid
+expressions fail with `invalid_cron`. Schedule validation runs on validate,
+publish and enable; enabling re-validates the current draft schedule and
+returns 422 `validation_failed` with `details.issues` (`invalid_cron` for a
+malformed/never-firing expression, `invalid_timezone` for an unknown timezone)
+without enabling or setting `nextRunAt` when invalid. The scheduler claims due
+cron occurrences transactionally, starts a real run with `triggerType: "cron"`,
+advances `nextRunAt`, and prevents duplicate firing of the same occurrence.
+
+## Web and CLI shells
+
+**Web console (`apps/web`).** The shell keeps login, layout/navigation, route
+guards, NotFound and the external iframe host (`/ext/:pluginId/:pageId`).
+Business pages are compiled React pages registered in
+`apps/web/src/plugins/builtinRegistry.tsx`:
+
+- jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
+  and `/jobs/:code` (not in navigation);
+- runs: `/runs` (navigation, order 20) and `/runs/:jobCode/:runSeq` (not in
+  navigation);
+- catalog: `/catalog` (navigation, order 30);
+- assets: `/files` (navigation label 文件管理, order 35, all authenticated roles,
+  owned by the disableable `assets` plugin; internal page id `files`, component
+  `web:files` requiring `api:assets`);
+- plugins: `/plugins` (navigation, order 40, admin-only, built-in read-only);
+- admin: `/settings` (navigation label 设置, order 50, all authenticated roles,
+  disableable; internal page id `system`, component `web:system`, SPA path
+  `/settings`; built-in system sections remain admin-only inside the page).
+
+Navigation order is jobs 10, runs 20, catalog 30, files 35, plugins 40, settings 50,
+followed by external iframe pages (1000+). Navigation visibility and route
+guards use the built-in plugin's `enabled`/`status` from `GET /api/plugins`
+(read for every signed-in role) **and** the matching page component
+`web:<pageId>` (`enabled`, treating a missing component as available), plus
+page role restrictions: a disabled or missing built-in page hides its
+navigation entry; root `/` and unavailable pages fall back to the first
+available built-in navigation page for the current role and plugin state, then
+the first external iframe page, and otherwise render the kernel empty state
+(`builtin-pages-empty`: "当前没有可用的功能页面，请联系管理员启用或安装插件。").
+`web:jobs` and `web:job-editor` toggle independently, as do `web:runs`,
+`web:run-detail`, `web:catalog`, `web:files` and `web:system`; `web:files`
+requires `api:assets` (disable `web:files` before disabling `api:assets`), and
+`web:plugins` is read-only.
+The legacy `/system` path redirects to `/settings` (preserving query string and
+hash), so `?tab=info|users|audit` deep links keep working. The Settings page is
+available to every authenticated role while the `admin` plugin and its
+`web:system` component are enabled; the header reads 管理用户、查看操作记录，并配置插件。
+for admins and 管理个人设置与插件提供的设置。 for other roles. Admins see
+three fixed built-in sections in order — 系统概览 (`info`), 用户管理 (`users`)
+and 操作记录 (`audit`) — plus a 插件设置 group listing plugin sections from
+`GET /api/ext/settings`; non-admins see only plugin sections, default to the
+first plugin section, fall back to it for `?tab=info|users|audit` or any
+unknown/hidden tab, and make no admin API calls. With no plugin sections,
+non-admins see `settings-empty` ("暂无可配置的设置" / "目前没有可配置的插件设置。");
+for admins the fallback tab remains `info`. A plugin section tab is keyed
+`plugin:<pluginId>:<id>` in `?tab=` and shows the plugin's title/description,
+plugin display name, version and package before iframe-embedding the
+referenced page with the same sandbox
+(`allow-scripts allow-same-origin allow-forms allow-popups allow-downloads`, no
+referrer) as plugin Web pages;
+the host does not execute plugin JS outside the iframe and leaves settings UI
+and persistence to the plugin. If the plugin settings list fails, an error
+with retry is shown (admin header notes that built-in settings remain usable;
+non-admin copy offers retry) and admin built-in sections remain usable.
+Sections follow plugin/page lifecycle:
+plugin inactive, referenced page absent, or its Web component disabled hides
+the section immediately.
+External plugin pages referenced by active settings sections (matching
+`pluginId` + `pageId`) are hidden from the main sidebar only while the
+Settings page is available and the settings list loaded successfully. During
+the initial settings request, external entries wait for the result; on a
+settings error or when the admin plugin/`web:system` is unavailable, external
+navigation fails open and entries remain visible. Direct
+`/ext/<pluginId>/<pageId>` routes and iframe pages remain available regardless
+of navigation visibility, unreferenced external pages remain in navigation,
+and extension-page/settings caches refresh after plugin lifecycle/component
+actions or user switches. Plugin-provided account settings (for example
+账号设置) are reached via 设置 → 账号设置; no main-nav account entry is added,
+and the integration adds no database, key or account migration. Plugin pages
+can deep-link a section with `/settings?tab=plugin:<pluginId>:<id>` (for
+example an `accounts` section).
+Pages reached by a disallowed role render the page's own no-permission view.
+`/jobs/new` is a new-draft mode: it starts from a local blank draft, and saving
+creates the job, updates it and navigates to `/jobs/:code`. External plugin
+pages are listed by `GET /api/ext/ui` and rendered in the iframe host;
+unavailable external pages use the same fallback, and entries disappear
+immediately when the plugin or its web component is disabled.
+
+The 文件管理 page (`/files`, navigation order 35) is owned by the `assets`
+built-in through component `web:files` (requiring `api:assets`), visible to
+every authenticated role. It lists only the current user's personal files
+with search, loading, error/retry and empty states and columns for
+filename/path, language, size, modified time and actions. All roles including
+viewer and operator can upload local files to `files/<basename>` (all
+supported code extensions, basename rules, ≤512 KiB valid UTF-8 without NUL),
+with the same-name destructive overwrite confirmation reading the existing
+SHA-256 and defaulting focus to Cancel (Esc/Cancel no change); this does not
+grant job editing rights. **在线编辑** opens the fixed-path editor (full path
+read-only, no filename/path editing, language inferred from extension,
+SHA-256 conflict protection and unsaved-edit confirmation retained); **删除**
+requires a destructive confirmation warning that jobs using the file
+(including published ones) may fail next run while historical runs are
+unaffected, defaults to Cancel (Esc/Cancel no change), calls
+`DELETE /api/assets/code?path=<path>` and refreshes. Disabling `web:files`,
+`api:assets` or the assets plugin hides `nav-files` and `/files` falls back
+like other built-in pages. Personal scope applies to these files and runtime
+execution; it is not a sandbox against trusted plugin/server code.
+
+The Plugins page (`/plugins`, owned by the read-only `plugins` built-in and
+admin-only) has exactly one collapsible 内置插件 group containing all nine
+built-in plugins as flat rows sorted by package name; the group starts
+collapsed on every page load (expansion state is local and not persisted) and
+uses an `aria-expanded`/`aria-controls` toggle. Other plugins render directly
+below as a flat, always-visible list sorted by package name, with no separate
+heading, group or empty block; when none are installed, a subtle note reads
+"还没有安装其他插件" ("安装后会显示在这里。"). The summary reads
+"共 N 个插件（内置 M 个）", appending "，有插件暂不可用" when any plugin is
+failed. The detail drawer shows `requires` dependencies (including for read-only built-ins)
+and a `plugin-components` section listing components as `node` → `web` → `api`
+→ `cli` with type labels (节点/页面/接口/命令), id and a switch
+(`plugin-component-<componentId>` /
+`plugin-component-toggle-<safeId(pluginName)>-<safeId(componentId)>`);
+switches call the component enable/disable API, update `PluginInfo` and
+invalidate the plugin catalog and extension page cache so navigation changes
+immediately.
+They are disabled with a hint while the parent plugin is disabled, read-only
+components show "不可停用（只读）", and errors show message plus details.
+Each component row also shows `依赖：<labels/ids>` (testid
+`plugin-component-requires-<componentId>`), resolving labels from the plugin
+catalog and falling back to ids when unavailable; this is shown for read-only
+plugins too. Error formatting includes details for
+`plugin.component_required_by` (`被以下组件依赖：<plugin> 的 <component>…`),
+`plugin.component_dependency_unavailable` (`缺少依赖组件：…`),
+`plugin.component_in_use` (`节点 <code> 被作业/运行引用：作业…；运行…`),
+plugin-level `plugin.required_by` (merged `被以下插件依赖` +
+`被以下组件依赖`), and `plugin.dependency_unavailable` (the toast appends only
+`缺少依赖：missing`, where `missing` already includes component ids; the API
+still returns `componentMissing` detail entries and the Web UI does not expand
+them). Existing messages remain unchanged.
+
+The Web UI is for human operators: copy is concise Simplified Chinese with
+consistent terms 作业/节点/运行/修订/连线/插件/设置 (graph nodes are always 节点,
+never 步骤), action-verb buttons, errors that say what happened and the next
+step, secondary details in tooltips or advanced sections, and safety
+confirmations that state consequences and recoverability.
+
+The Vite demo mock (`VITE_USE_MOCK=true`) mirrors the core for the 13 mock
+plugins' `requires`, single built-in group/flat third-party list, component dependency resolution and
+checks, node in-use protection (with simplified seed data), plugin-level
+dependency validation, and plugin settings listing (mock settings sections
+default to empty and can be injected for UI tests); mock business API routes
+remain ungated for demo purposes.
+
+**CLI (`apps/cli`).** The shell keeps `serve`, `login`, `health`, the global
+`--server`/`--token` options, HTTP/output helpers, the `ext` host
+(`eps ext list [--json]`, `eps ext <pluginId> <command> [args...]`) and a
+built-in CLI module registry. Command groups come from compiled-in modules:
+`jobs` (display name `Jobs`) provides `job`, `runs` (`Runs`) provides `run`,
+`catalog` (`Catalog`) provides `nodetypes`, and `plugins` (`Plugins`, the
+control plane) provides the `plugin` group. Server-declared
+plugin CLI commands are contributed by external plugins through
+`ctx.extensions.registerCliCommand` and are listed and invoked through
+`eps ext`; the compiled-in CLI modules are not listed by `/api/ext/commands`
+and are not controlled by server component state. Server CLI commands are
+gated by their `cli:<name>` component (hidden from `/api/ext/commands` and
+404 from `/api/ext/cli/...` while disabled).
+
+The CLI is for agents: help text is concise imperative English with types,
+defaults, environment variables and constraints; structured command results
+are deterministic JSON (pretty-printed by `print`), while `eps ext` prints raw
+string results unless `--json` is given; errors preserve the HTTP
+status, stable error code and server message and may add actionable hints (401
+suggests the login command; network failure suggests checking
+`--server`/`EPS_SERVER` and that the server is running). Built-in module
+metadata display names are English; command names, API endpoints and JSON
+shapes are unchanged.
+
+## Code assets and subprocesses
+
+The assets root (`EPS_ASSETS_DIR`, default `<dataDir>/assets`) contains
+per-user personal roots `users/<userId>/`. Code-asset APIs and the
+`general.code`/`general.script` runtime use only personal scopes; logical
+paths remain relative (`jobs/x.py`, `scripts/y.py`, `files/z.py`) and the
+`users/<id>/` prefix is internal, never exposed in node configs or API
+responses. Other nodes (for example `general.command` relative `cwd`) and
+legacy `ctx.assets` consumers still use the shared legacy base root unchanged;
+personal isolation covers code/script nodes and the code-asset APIs, not every
+asset consumer. Both nodes declare `language` (`python`, `javascript` or
+`typescript`) and accept an optional `runtime` command; `general.code` calls
+an exported/entry function in a module, `general.script` runs a script file,
+and `general.command` executes an arbitrary command/executable. User assets
+are not plugins and are not installed through the plugin manager.
+
+Runtime identity is set per run: test runs and retries use the initiating user;
+real runs and retries (manual, scheduler, webhook and retry-failed) use the
+latest published revision's publisher (`created_by`), regardless of who or
+what triggered them; hooks use the same run identity. The optional
+`NodeExecutionContext.userAssets` selects this scope; `general.code` and
+`general.script` resolve through `ctx.userAssets ?? ctx.assets` and never fall
+back to the legacy/shared assets when `userAssets` is present but the file is
+missing or the scope unavailable. If the publisher was deleted or no valid
+user identity exists, the scope is unavailable: resolve/read/write/delete
+throw 403 `asset_owner_unavailable`, lists are empty, and the run fails safely.
+Test runs cannot see another user's files.
+
+The code-asset endpoints are `GET`/`PUT`/`DELETE /api/assets/code` and
+`GET /api/assets/code/files`, all with `read` capability: every authenticated
+role can manage only their own files; anonymous requests return 401, cookie
+PUT/DELETE require CSRF, and cross-user access returns 404/no data or
+conflicts without leaking or modifying another user's file (including for
+admins). GET/PUT response shapes and the file-list response
+`{items:[{path,bytes,modifiedAt}]}` are unchanged; validation (paths,
+supported extensions, UTF-8/no NUL, 512 KiB, atomic writes, SHA-256 conflicts)
+is unchanged and applies inside the caller's personal scope. The file list
+still returns only supported code extensions, recursively, sorted by path code
+points, skipping symlinks/non-regular/unsafe/unreadable entries with
+`maxFiles=2000`, `maxDepth=12`, and never includes content or SHA-256. DELETE
+returns 204, audits `asset.delete` with target path and details `{path}` after
+success only, and uses the same errors (missing/non-string path 400
+`invalid_request`; invalid path/symlink/non-regular 400 `invalid_asset_path`;
+unsupported extension 422 `asset_unsupported_type`; missing file 404
+`asset_not_found`). `api:assets` gates every route (404 when disabled or when
+the assets plugin is off); there is no separate upload endpoint. Successful
+PUT still audits `asset.write`; content never enters audit records or logs.
+Files are read at execution time, so saved edits apply to later runs even when
+the revision is unchanged.
+
+Legacy migration runs once at startup after the administrator seed: it copies
+(never moves or overwrites) every regular safe legacy file under the base root
+— excluding top-level `users/`, the marker `.legacy-assets-migrated-v1`, stale
+`.eps-asset-write-*.tmp` files, symlinks, non-regular, unsafe or unreadable
+entries — into the personal roots of existing users whose current role is
+`admin` or `editor`, plus existing users whose username appears in
+`job_revisions.created_by`. Relative paths are preserved and existing
+destination files are skipped. The marker is written after the attempt even
+with partial failures, so later startups neither recopy nor resurrect deleted
+copies; legacy files stay on disk but personal APIs never serve the base root.
+Startup logs a summary. This uses a filesystem marker, not a new database
+migration.
+
+In the Web inspector for `general.code` and `general.script`, the raw
+`module_path`/`path` field is hidden; a 代码文件 / 脚本文件 section shows the
+current filename and logical path (or empty state) and, for users who can edit
+the job, **上传文件**, **选择已有文件**, **在线编辑** and a **管理我的文件**
+link to `/files`. Read-only job roles see only the current file/empty state,
+with no actions or raw path input; the online-editor modal in node mode takes
+a filename only (resolved under `jobs/` or `scripts/`), requires
+reopen/create when the name changes, keeps SHA-256 conflict protection and
+unsaved-edit confirmation, and saves apply immediately to later runs including
+published jobs. Node uploads use the existing PUT endpoint, must match the
+node language extension (no automatic conversion), be valid UTF-8 without NUL
+up to 512 KiB, and target `jobs/<basename>` (code) or `scripts/<basename>`
+(script) in the user's personal scope; same-name overwrite needs the
+destructive confirmation using the existing SHA-256, and the draft is marked
+dirty only when the path changed. The picker lists only the user's own files
+and filters to language-compatible extensions. In the 文件管理 page
+(`/files`, owned by assets builtin via `web:files` requiring `api:assets`),
+all authenticated roles including viewer/operator can upload to
+`files/<basename>` (all supported code extensions, basename, ≤512 KiB valid
+UTF-8 without NUL, overwrite confirmation defaulting to Cancel and using the
+current SHA-256), edit a fixed path (full path read-only, no filename/path
+editing, language inferred from extension, conflict protection and unsaved
+confirmation retained), and delete after a destructive confirmation warning
+that jobs using the file (including published ones) may fail next run while
+historical runs are unaffected (Cancel/Esc makes no change; DELETE then
+refresh). The assets plugin's `/api/assets/code` and `/api/assets/code/files`
+host routes are owned by the built-in assets plugin;
+`/api/runtime-environments` is owned by the built-in catalog plugin. The
+per-user scope is API/runtime isolation, not a sandbox against trusted
+plugin/server code.
+
+Python runs through the configured Python interpreter (`runtime`, then
+`EPS_PYTHON`, then the platform default). JavaScript runs through Node;
+TypeScript uses Node 24's built-in type transformation (`--experimental-transform-types`),
+which supports type annotations, interfaces, type aliases and enums but not
+`tsconfig` path aliases or JSX. The default Node runtime is `EPS_NODE` or the
+Node binary running the server. `runtime` may point at an operator-configured
+interpreter/runtime such as a Python virtual environment or a specific Node.js
+installation; the web form lists options exposed by
+`GET /api/runtime-environments`. `runtime` is a single executable name or
+path (not a shell command with arguments). Default runtime selection is empty
+in the stored config so the server default can change without rewriting jobs.
+
+Adding another language later extends the language enum and the matching
+validation/runtime adapter in these built-in nodes (or is contributed as a
+separate node/plugin with its own schema). `general.command` remains the
+generic escape hatch for arbitrary commands.
+
+Subprocess nodes run with bounded output capture, timeouts and process-tree
+termination. That is a reliability boundary for job code, not a sandbox for
+untrusted plugins or hostile code.
+
+## Trust model
+
+Plugins execute in the server process with the server account's privileges.
+The manifest `permissions` list is disclosure for the install confirmation,
+not enforcement. An installed plugin can read the server environment
+(including `EPS_GITHUB_TOKEN`), the SQLite database and the filesystem, and
+can inject any service exposed on the Cordis context. The composition root
+decides which plugins are loaded; it is not more privileged than plugin code.
+Only administrators should install plugins, and only from trusted
+repositories. Running EPScheduler under a dedicated operating-system account
+or container is the way to obtain a real isolation boundary.
+
+Plugin server code and plugin-contributed Web pages are trusted alike. Web
+pages are served same-origin from the plugin's `web/` directory and run in an
+iframe with the signed-in user's session, so they can call plugin API routes
+with that user's capabilities. The host enforces authentication, capability
+checks and CSRF on cookie-authenticated writes for those routes, and serves
+assets only from active plugins' `web/` directories with strict path and
+symlink checks. Settings sections embed the same plugin Web pages in the
+Settings iframe with the same sandbox and trust rules; `/api/ext/settings`
+exposes section metadata (title, description, referenced page url/path/label)
+to authenticated roles and only lists active plugins whose referenced Web
+component is enabled. Only install trusted plugins.
+
+Built-in plugins (general, nodes, assets, jobs, runs, scheduler, catalog,
+plugins and admin) are trusted host code loaded by the plugin manager or the
+composition root; only built-in owners may register full host routes. The
+read-only built-ins (general, nodes, plugins) cannot be disabled through the
+API; disableable built-ins (assets, jobs, runs, scheduler, catalog, admin) can
+be enabled or disabled, persist that choice in `builtin_plugin_state`, and
+lose their host routes and compiled console pages while disabled. Disabling a
+built-in releases its derived plugin id: an external plugin with the same
+derived id but a different package name can replace it for extension routes,
+iframe pages and CLI commands only; the built-in host routes and compiled
+console pages do not return until the built-in is enabled again (which
+requires the conflicting external plugin to be disabled or removed first).
+Component-level enable/disable is an admin-only, audited availability gate
+(`POST /api/plugins/components/*`), not a sandbox: plugin code remains loaded
+and other components continue running. Disabling a node component is blocked
+while any published revision or `pending`/`running` run references it
+(`plugin.component_in_use`); disabling a required component or plugin is
+blocked by `plugin.component_required_by` / `plugin.required_by`, without
+terminating existing runs. `PluginInfo.components` (including labels, `requires`
+and state) is
+readable by every authenticated role; keep sensitive details out of labels.
+`GET /api/plugins` is readable by every authenticated role and exposes
+`source`, `error`, permissions, node metadata and components for
+installed plugins: do not store secrets or sensitive configuration in plugin
+metadata, component/settings labels or error text, and run only trusted
+plugins in a controlled deployment.
+
+GitHub credentials come from the server environment (`EPS_GITHUB_TOKEN`) or
+the system git credential helper. They are never accepted in a persisted URL
+or written to logs, audit or the database.
+
+## Deployment assumptions
+
+The first release supports one server process per SQLite database. It is not
+an active/active or distributed scheduler. SQLite WAL and a busy timeout are
+enabled; the scheduler claims due work transactionally so a second process
+would still not be a supported deployment.
+
+Some internal deployment hosts have no GitHub egress. Plugin installation
+therefore also supports an offline bundle created on a connected machine
+(`eps plugin fetch`) and installed on the target with the same digest,
+compatibility and manifest verification. TLS is expected to be terminated by
+a reverse proxy in production; set `EPS_COOKIE_SECURE=1` when serving over
+HTTPS. The default local HTTP mode is for development and trusted networks.

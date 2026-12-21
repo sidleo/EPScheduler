@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+  - plugins/*
+  - examples/*
+onlyBuiltDependencies:
+  - esbuild
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - cordis@4.0.0-rc.16

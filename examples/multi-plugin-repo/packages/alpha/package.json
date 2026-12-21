@@ -1,0 +1,28 @@
+{
+  "name": "@example/eps-plugin-alpha",
+  "version": "0.1.0",
+  "description": "Example alpha plugin package",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "engines": {
+    "epscheduler": ">=1.0.0 <2"
+  },
+  "epscheduler": {
+    "apiVersion": 1,
+    "displayName": "示例 Alpha",
+    "description": "注册 alpha.hello 节点的示例插件",
+    "permissions": [],
+    "nodes": [
+      {
+        "code": "alpha.hello",
+        "displayName": "Alpha 问候"
+      }
+    ]
+  }
+}

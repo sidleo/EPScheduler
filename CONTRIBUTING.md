@@ -1,0 +1,51 @@
+# Contributing
+
+English | [简体中文](CONTRIBUTING.zh-CN.md)
+
+Thanks for helping improve EPScheduler. The project is in an early milestone;
+open an issue before starting a large change so the contract can be agreed
+first.
+
+## Development setup
+
+```bash
+corepack enable
+pnpm install
+pnpm build
+pnpm typecheck
+pnpm test
+```
+
+Node.js 24+ and pnpm 11+ are required. The default SQLite storage uses Node's
+built-in `node:sqlite`, so no native database build is needed.
+
+Browser end-to-end tests live in the standalone `tests/` package:
+
+```bash
+cd tests && npm ci && npm run e2e
+```
+
+## Ground rules
+
+- Read `docs/architecture.md`, `docs/api-contract.md` and
+  `docs/plugin-spec.md` before changing a public surface.
+- Keep public repository content free of credentials, personal paths,
+  customer/business data and organization-specific node names. Examples use
+  neutral placeholders.
+- A pull request should change one concern. Add or update tests for behavior
+  changes and include the commands you ran in the description.
+- Do not add install-time lifecycle scripts to plugin packages. Plugins are
+  distributed as prebuilt tarballs with a checksum.
+- Generated output, local data directories, `.env` files and reports are not
+  committed.
+
+## Plugin authors
+
+The normative contract is [docs/plugin-spec.md](docs/plugin-spec.md). Start
+from the template under `examples/` and run the plugin-kit checks before
+publishing a release index.
+
+## Reporting security issues
+
+Do not open a public issue for a vulnerability or a leaked credential. Follow
+[SECURITY.md](SECURITY.md).

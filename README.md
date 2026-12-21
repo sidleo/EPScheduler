@@ -1,0 +1,456 @@
+# EPScheduler
+
+English | [简体中文](README.zh-CN.md)
+
+A plugin-first visual DAG scheduler built on [Cordis](https://github.com/cordiverse/cordis).
+
+EPScheduler is a scheduler for humans and agents. Teams draw workflows on a
+canvas, configure typed nodes from their JSON Schema, run them in a safe test
+channel, publish immutable revisions and schedule or trigger them through a
+REST API, CLI or webhooks.
+
+> **Status:** version 1.0.0 release candidate. See
+> [docs/plugin-spec.md](docs/plugin-spec.md) for the extension contract,
+> [docs/architecture.md](docs/architecture.md) for the runtime design,
+> [docs/api-contract.md](docs/api-contract.md) for the HTTP API and
+> [SECURITY.md](SECURITY.md) for the trust model.
+
+## Why "everything is a plugin"
+
+EPScheduler keeps a minimal kernel: SQLite storage, events, audit,
+authentication and sessions, the extension runtime, the plugin manager, and the
+HTTP, Web and CLI shells. Business capabilities ship as nine built-in Cordis
+plugins: general (the `general.*` nodes), nodes (node registry), assets (code
+assets), jobs (jobs, revisions, import/export and webhooks), runs (runs and
+logs), scheduler (scheduling), catalog (node catalog and runtime
+environments), plugins (control-plane metadata), and admin (users and audit
+queries). Built-in enable/disable state for disableable plugins is persisted in
+the dedicated `builtin_plugin_state` table (migration v2), and dependencies are
+declared with `requires`. The composition root in `apps/server` only wires the
+kernel and these built-in plugins. Node types are plugins too: generic ones
+ship in this repository, while organization-specific node packs can live in
+private GitHub repositories and be installed by URL.
+
+Installing a plugin gives it the server account's full privileges; a Cordis
+fiber is a lifecycle boundary, not a sandbox. Read [SECURITY.md](SECURITY.md)
+before installing third-party code.
+
+## Quick start
+
+Requirements: Node.js 24+ and pnpm 11+.
+
+```bash
+pnpm install
+pnpm build
+pnpm --filter @epscheduler/server start
+```
+
+Open <http://127.0.0.1:9434>. On a fresh data directory the local development
+administrator is `admin` / `admin123` and a warning is printed. Set
+`EPS_ADMIN_USERNAME` and `EPS_ADMIN_PASSWORD` before exposing the service to
+any network.
+
+For development with automatic rebuilds:
+
+```bash
+# terminal 1: server (builds SDK/core/general pack and runs with tsx)
+pnpm --filter @epscheduler/server dev
+
+# terminal 2: Vite dev server on http://127.0.0.1:5173 (proxies /api)
+pnpm --filter @epscheduler/web dev
+```
+
+`pnpm build` builds all workspace packages, including the web console in
+`apps/web/dist`. When that directory exists the server serves it and applies
+SPA fallback for non-API paths.
+
+In the job editor's node inspector, the built-in `general.code` and
+`general.script` nodes hide the raw `module_path`/`path` input and show a
+代码文件 / 脚本文件 section with the current filename and logical path (or an
+empty state) in the current user's personal file scope. Users who can edit
+the job can use **上传文件**, **选择已有文件** or **在线编辑** (and follow
+**管理我的文件** to `/files`): local uploads must match the node language's
+extension, be valid UTF-8 text without NUL and at most 512 KiB, and are stored
+as `jobs/<basename>` (code) or `scripts/<basename>` (script); a same-name
+upload requires an explicit overwrite confirmation (Cancel/Esc changes
+nothing and confirmation uses the current digest), and the picker lists only
+the user's own files via `GET /api/assets/code/files`. Read-only roles in the
+job editor see only the current file/empty state and no actions.
+`general.code` requires an entry function and runs only that function;
+`general.script` runs the whole file.
+
+The **文件管理** page (`/files`, navigation order 35, all authenticated roles)
+belongs to the built-in `assets` plugin through `web:files` (requiring
+`api:assets`). It lists only the user's own files with search,
+loading/error/retry and empty states; every role including viewer and
+operator can upload to `files/<basename>` with the same size/UTF-8/no-NUL and
+overwrite-confirmation rules, edit a file at its fixed path, and delete after
+a confirmation warning that jobs using it may fail on their next run while
+historical runs are unaffected. `/api/assets/code` supports `GET`/`PUT`/
+`DELETE` and `GET /api/assets/code/files` for the caller's own files with the
+`read` capability (anonymous 401, cookie writes need CSRF, cross-user access
+returns 404 without leaking or modifying data, even for admins); there is no
+separate upload endpoint, successful DELETE audits `asset.delete`, and
+`web:files`/`api:assets`/the assets plugin gate both the page and APIs. Test
+runs and retries use the initiating user's files; real runs and retries
+(manual, scheduler, webhook, retry-failed) and hooks use the latest published
+revision's publisher (`created_by`), regardless of trigger.
+`general.code`/`general.script` resolve via `ctx.userAssets ?? ctx.assets`
+without falling back to shared/legacy files when `userAssets` is provided; a
+deleted/unavailable publisher fails safely with `asset_owner_unavailable`.
+Other nodes (for example `general.command` cwd) keep the shared legacy root.
+At startup after admin seeding, legacy base-root files are copied once
+(no overwrite) into eligible existing users (admin/editor or revision
+publishers) with marker `.legacy-assets-migrated-v1`; legacy files remain on
+disk but personal APIs never serve them, and no new database migration is
+added. Files are read at run time, so saves immediately affect later runs
+(including published jobs); online editing keeps SHA-256 conflict protection.
+See
+[docs/api-contract.md](docs/api-contract.md#online-code-editing) for the API,
+storage, migration and limits.
+
+## CLI
+
+Build first, then run the `eps` client:
+
+```bash
+pnpm build
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 login \
+  --username admin --password admin123
+
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 health
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 job list
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 nodetypes
+```
+
+Login stores the access token in `~/.eps/config.json` (mode 0600). CLI calls
+also accept `EPS_SERVER` and `EPS_TOKEN` environment variables, or
+`--server`/`--token` flags. Use `eps <command> --help` for job, run and plugin
+operations. `eps serve` starts a server process when a single binary is
+convenient.
+
+The CLI kernel provides `serve`, `login`, `health`, the global
+`--server`/`--token` options and the `ext` host. Built-in CLI plugin modules
+contribute the `job` group (`jobs`), `run` group (`runs`), `nodetypes` command
+(`catalog`), and `plugin` group (`plugins`, the control plane). Server plugins
+can expose CLI commands through the extension runtime; list them with
+`eps ext list` and run them with `eps ext <pluginId> <command> [args...]`.
+Those built-in modules expose English metadata display names `Jobs`, `Runs`,
+`Catalog` and `Plugins`.
+
+The CLI is agent-oriented: help text is concise imperative English with types,
+defaults, environment variables and constraints; structured results use
+deterministic JSON (`eps ext` prints plain string results raw unless `--json`
+is given); failures preserve the HTTP status, stable error code and server message
+and add actionable hints where possible (for 401, the login command; for
+network failures, check `--server`/`EPS_SERVER` and that the server is
+running). Command names, API endpoints and JSON shapes are unchanged.
+
+## Plugins
+
+- Publish a package as a GitHub Release with `eps-plugins.json`,
+  built tarballs and SHA-256 checksums as defined in
+  [docs/plugin-spec.md](docs/plugin-spec.md).
+- Resolve a repository first, then install one selected package with the
+  confirmed commit and digest:
+
+```bash
+eps plugin resolve https://github.com/acme/eps-plugins
+eps plugin install https://github.com/acme/eps-plugins \
+  --package @acme/eps-plugin-warehouse --ref v1.2.0 \
+  --commit <40-char commit> --sha256 <64-char sha256> --yes
+```
+
+- One repository may contain several packages for one family. Installation
+  always selects one package and never installs the whole repository.
+- For hosts without GitHub egress, create an offline bundle on a connected
+  machine and install it on the target:
+
+```bash
+eps plugin fetch https://github.com/acme/eps-plugins --ref v1.2.0 --out ./bundle
+eps plugin resolve-bundle ./bundle
+eps plugin install-bundle ./bundle --package @acme/eps-plugin-warehouse \
+  --commit <commit> --sha256 <sha256> --yes
+```
+
+In the web console, **插件 → 安装插件** also accepts a local offline bundle
+file (`.zip`, `.tgz` or `.tar.gz`, up to 64 MiB). The file must contain
+`eps-plugins.json` and the plugin tarballs it lists, at the archive root or in
+one top-level folder. Select the archive, resolve it, choose one package and
+confirm the source, version, checksum and capabilities before installation.
+
+A generic Feishu integration plugin lives in `plugins/feishu`
+(`@epscheduler/plugin-feishu`) and provides `feishu.message`,
+`feishu.sheets` and `feishu.bitable_read`. It calls the Feishu Open Platform
+with `EPS_FEISHU_APP_ID` and `EPS_FEISHU_APP_SECRET`; see
+[plugins/feishu/README.md](plugins/feishu/README.md) for setup and node
+details.
+
+The Web **Plugins** page (admin-only; direct access by other roles shows the
+no-permission view) has one collapsible **内置插件** group containing all
+nine built-in plugins as a flat list sorted by package name; the group starts
+collapsed on every page load (expansion is local, not persisted) and uses an
+`aria-expanded` toggle. Other (third-party) plugins render directly below as a
+flat, always-visible list sorted by package name, with no separate heading or
+group; when none are installed, a subtle note reads "还没有安装其他插件"
+("安装后会显示在这里。"). The summary reads "共 N 个插件（内置 M 个）",
+appending "，有插件暂不可用" when any plugin failed. Selecting **Details**
+opens a drawer with metadata, permissions,
+`requires` dependencies, provided nodes and actions.
+`PluginInfo.builtin` / `PluginInfo.canDisable` describe the
+lifecycle: `rollback` and `remove` always return 409
+`plugin.builtin_readonly` for built-ins; `enable`/`disable` are allowed only
+when `canDisable: true` (assets, jobs, runs, scheduler, catalog, admin) and
+persist in `builtin_plugin_state` (default enabled; restored after restart).
+Built-ins declare `requires` dependency ids: enabling with missing active
+dependencies returns 409 `plugin.dependency_unavailable`, and disabling a
+plugin that active plugins still require returns 409 `plugin.required_by`
+without cascading. A disabled built-in releases its derived plugin id, so an
+external package with a different name but the same derived id (for example
+`@acme/plugin-jobs` → `jobs`) can replace it; the replacement provides its own
+`/api/ext/api/<id>/*` routes, `/ext/<id>/*` pages and `eps ext` commands
+instead of the built-in host routes and compiled pages. Enabling the built-in
+while such an external plugin is active returns 409
+`plugin.extension_id_conflict`; same-name installs still return 409
+`plugin.builtin_name_reserved`. `GET /api/plugins` is readable by every
+signed-in role; plugin lifecycle writes remain admin-only. The plugin detail
+drawer lists `requires` dependencies (including for read-only built-ins), and
+dependency/conflict errors show the backend message plus details.
+
+The detail drawer also contains a **组件** (`plugin-components`) section that
+lists each plugin component as node, page, API or CLI (节点/页面/接口/命令) with
+label, id and a switch. Components come from node definitions (`node:<code>`),
+extension Web pages (`web:<pageId>`), extension CLI commands (`cli:<name>`),
+API route groups (`api:<first segment>`, grouped explicitly where needed) and
+declared built-in Web pages; every `PluginInfo` has 17 fields including
+`components`, and each component exposes six fields including `requires`.
+Component dependencies default to `web:<suffix>` → `api:<suffix>` when the
+same plugin provides it and `node:*` → every `api:*` of the same plugin;
+contributions can add `componentRequires`. Switches call
+`POST /api/plugins/components/enable|disable`
+(admin-only; body `{name, component}`), do not unload the parent plugin, and
+persist in `plugin_component_state` (migration v3; default enabled, restored
+after restart, preserved across parent plugin disable/enable; no migration
+beyond v3). Component toggles are dependency- and occupancy-checked: disabling
+a component still required by enabled components returns 409
+`plugin.component_required_by`, disabling a node component referenced by any
+published revision or pending/running run returns 409 `plugin.component_in_use`
+(without terminating runs), and enabling with missing dependencies returns 409
+`plugin.component_dependency_unavailable`; plugin-level enable/disable also
+validates component dependencies (`plugin.required_by` with
+`componentDependents`; `plugin.dependency_unavailable` API details include
+`componentMissing`; Web toasts show only `缺少依赖：missing`, which already
+includes component ids).
+Disabled components hide their Web/CLI/API/Nodetype surface immediately and
+enabling restores it; read-only components (for example `web:plugins`) show
+"不可停用（只读）", switches are disabled with a hint while the parent plugin
+is disabled, and errors show message plus details. Component rows display
+`依赖：<labels/ids>` (including for read-only plugins). Dependency validation
+also runs when `install`/`install-bundle`/`install-upload` activates a package,
+on `rollback`, and at startup: failed installs roll back to a removable
+failed/inactive record, failed rollbacks restore the previous active version,
+startup external plugins missing dependencies become failed/disabled, and
+built-in components missing required components are persisted disabled in
+`plugin_component_state`.
+
+Plugins can also contribute server-side extensions through the host
+`ctx.extensions` service: HTTP API routes under `/api/ext/api/<pluginId>/*`,
+Web pages served from the package's `web/` directory and rendered in the
+console inside an iframe, CLI commands listed by `eps ext list` and run
+with `eps ext <pluginId> <command> [args...]`, and settings sections through
+`ctx.extensions.registerSettings` backed by the plugin's own Web page.
+Built-in plugins can register
+full host routes under their original `/api/*` paths (and public webhook
+paths) through `ctx.extensions.registerHostRoute`; external plugins cannot.
+The Web console keeps compiled-in React pages for the jobs, runs, catalog,
+assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/catalog`,
+`/files`, `/plugins`, `/settings`) next to external plugin iframe pages. The Settings
+page (`/settings`, navigation label 设置; legacy `/system` redirects there
+preserving query and hash) is available to every authenticated role while the
+`admin` built-in plugin and its `web:system` component are enabled; internal
+page id `system` remains owned by the admin plugin. Admin users see the
+built-in sections 系统概览, 用户管理 and 操作记录 plus plugin sections;
+non-admin users see only plugin sections, default to the first plugin section,
+and `?tab=info|users|audit` (or any unknown or hidden tab) falls back to the
+first plugin section. With no plugin sections, non-admins see the
+`settings-empty` state ("暂无可配置的设置" / "目前没有可配置的插件设置。") and
+make no admin API calls. All signed-in users can change their own login
+password from the top-right user menu (修改密码): it verifies the current
+password, accepts any new password of at least 6 characters, keeps the current
+session valid, revokes that user's other sessions, and records an
+`auth.password.change` audit entry. Plugin sections are listed by `GET /api/ext/settings`
+for active plugins whose referenced Web page component is enabled; each embeds
+the plugin-owned page in an iframe (settings UI and persistence belong to the
+plugin). External plugin pages referenced by active settings sections
+(matching `pluginId` and `pageId`) are hidden from the main sidebar while the
+Settings page is available and the settings list has loaded successfully; if
+settings loading fails or the admin plugin / `web:system` is unavailable,
+external navigation fails open (entries stay visible). Direct
+`/ext/<pluginId>/<pageId>` routes and iframe pages remain available regardless
+of navigation visibility, and unreferenced external pages still appear in
+navigation. Settings and extension-page caches refresh on plugin
+lifecycle/component actions and user switches. Plugin-provided account
+settings (for example 账号设置) are reached through 设置 → 账号设置; no
+account entry is added to the main navigation, and this integration adds no
+database, key or account migration. Account-settings pages can deep-link to
+their section with `/settings?tab=plugin:<pluginId>:<id>` (for example an
+`accounts` section). Root `/` and
+unavailable pages fall back to the first available built-in page for the
+current role and plugin state, then the first external iframe page, and
+finally a kernel empty state when no page is available. A built-in page is
+available only when its parent plugin is active and its `web:<pageId>`
+component is enabled (for example `web:jobs`, `web:job-editor`, `web:files`, `web:system`;
+`web:plugins` is read-only). Component gating also filters extension pages and
+CLI commands and makes disabled API/node components return 404 or report
+`node_type_unknown`. Personal accounts are
+not part of the core; a plugin that provides account-like features owns its
+storage, APIs and pages. See
+[docs/plugin-spec.md](docs/plugin-spec.md#extension-runtime) for the extension
+contract,
+[docs/architecture.md](docs/architecture.md#built-in-plugins) for the kernel
+and built-in plugin layout, and
+[docs/api-contract.md](docs/api-contract.md#plugin-extensions) for the
+endpoints, errors and limits, and
+[docs/api-contract.md](docs/api-contract.md#plugin-components) for component
+controls.
+
+Private repositories use `EPS_GITHUB_TOKEN` (or the system git credential
+helper) on the fetching machine; tokens are never written to bundles, the
+database or logs. See [docs/migration.md](docs/migration.md) for moving a
+legacy deployment and the plugin authoring material under
+[packages/plugin-kit/README.md](packages/plugin-kit/README.md) and
+[plugins/general/README.md](plugins/general/README.md).
+
+## Cron schedules and node hints
+
+The scheduler's `cron` schedule kind uses croner: standard 5-field cron
+(`minute hour day month weekday`) plus croner's optional 6-field form with
+seconds; expressions run in the job's timezone. Seven-field or otherwise
+invalid expressions are rejected with an `invalid_cron` issue. Enabling a job
+now validates its current draft schedule: an invalid cron or unknown timezone
+returns 422 `validation_failed` with `details.issues` (`invalid_cron` for a
+malformed/never-firing expression, `invalid_timezone` for an unknown timezone)
+and leaves the job disabled with no `nextRunAt`. The scheduler claims due cron
+occurrences transactionally, starts a real run, advances `nextRunAt`, and
+prevents duplicate firing for the same occurrence. In the job editor, the
+schedule selector shows an explicit **Cron 定时** option; selecting it always
+shows the Cron expression field (with quick-fill presets and a preview of the
+next three runs in the selected timezone). Invalid cron expressions or
+timezones block saving, validation, publishing and running in the Web client.
+
+For node configuration schemas, `description` is detailed technical
+documentation for agents/API/CLI and is never rendered in the Web form or its
+tooltips. An optional string extension `x-help` carries actionable, concise
+tooltip guidance (format, example, default or consequence), a single line
+typically at most 60 characters rather than a paragraph, and is shown next to
+the field label as an info icon with a Tooltip on hover/focus; optional short
+`placeholder` text provides inline examples, while required markers,
+validation errors and loading states stay inline. The seven general nodes
+provide 60 `x-help` entries, and `@epscheduler/plugin-feishu` 1.0.3 provides
+24 `x-help` entries across its three nodes, while full
+`description` text is preserved for agents. Account-settings plugins point
+their help text and empty-state links to 设置 → 账号设置 via
+`/settings?tab=plugin:<pluginId>:<id>`. External plugins should add
+`x-help` when they want Web hints. Web UI copy is human-facing Simplified
+Chinese, concise and consistent
+with terms 作业/节点/运行/修订/连线/插件/设置 (graph nodes are 节点, not 步骤);
+CLI copy targets agents in English. See
+[docs/architecture.md](docs/architecture.md#web-and-cli-shells) for the
+audience-specific copy conventions.
+
+## Configuration
+
+Server environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EPS_DATA_DIR` | `./data` | SQLite database, logs, artifacts, installed plugins |
+| `EPS_ASSETS_DIR` | `<dataDir>/assets` | Asset root: per-user personal files under `users/<userId>/` plus the legacy shared root used by shared asset consumers |
+| `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP bind address and port |
+| `EPS_WEB_DIST` | auto-detect `apps/web/dist` | Built web console directory |
+| `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123` (local only) | First-boot administrator; change in any real deployment |
+| `EPS_COOKIE_SECURE` | unset | Set to `1` when served over HTTPS |
+| `EPS_VERSION` | `1.0.0` | Reported host version and plugin compatibility engine |
+| `EPS_TIMEZONE` | `Asia/Shanghai` | Default schedule timezone |
+| `EPS_GITHUB_TOKEN` | unset | Read-only token for private GitHub plugin repositories |
+| `EPS_GITHUB_API_BASE` | `https://api.github.com` | GitHub-compatible API base (tests/enterprise mirrors) |
+| `EPS_SCHEDULER_DISABLED` | unset | Set to `1` to start without the scheduler loop |
+| `EPS_SCHEDULER_TICK_MS` | `1000` | Scheduler polling interval |
+| `EPS_PLUGIN_ACTIVATION_TIMEOUT_MS` | `10000` | Plugin fiber activation timeout |
+| `EPS_TRUST_PROXY` | unset | Set to `1` (or a trusted proxy list) when behind a trusted reverse proxy so client IPs are recorded and rate-limited correctly |
+| `EPS_PYTHON` | `python3` (`python` on Windows) | Default Python interpreter for the `general.code` / `general.script` nodes |
+| `EPS_NODE` | the Node.js binary running the server | Default Node.js runtime for JavaScript / TypeScript code and scripts |
+| `EPS_RUNTIME_ENVS` | unset | JSON map of named runtime environments for the node form, e.g. `{"python":{"生产环境":"/opt/app/venv/bin/python"},"node":{"Node 20":"/usr/local/bin/node20"}}` |
+| `EPS_FEISHU_APP_ID` / `EPS_FEISHU_APP_SECRET` | unset | Feishu app credentials used by the generic Feishu plugin (`@epscheduler/plugin-feishu`) |
+| `EPS_FEISHU_BASE_URL` | `https://open.feishu.cn` | Feishu/Lark Open Platform API base URL for the Feishu plugin |
+| `EPS_SECRET_<KEY>` | unset | Secret value for reference `secret://<key>` (for example `EPS_SECRET_WAREHOUSE_TOKEN`) |
+
+Node `secret` references accept `secret://name`, `secret:name` or plain
+`name`. Secret values are resolved from memory or environment and are never
+persisted; do not put secrets into node output, logs or exported job YAML.
+
+The `general.code` and `general.script` nodes support Python, JavaScript and
+TypeScript. Choose the language and optionally a configured runtime
+environment (for example a Python virtualenv); leaving the runtime empty
+uses `EPS_PYTHON` / `EPS_NODE` or the platform default. TypeScript runs
+through Node 24's built-in type transformation, so `tsconfig` path aliases and
+JSX are not supported. A selected runtime is a single executable name or path
+(not a shell command with additional arguments).
+
+## API and live events
+
+The full HTTP contract is [docs/api-contract.md](docs/api-contract.md).
+Authentication uses an HttpOnly session cookie plus CSRF header for browsers,
+or a Bearer token for the CLI and agents. Live run/node/log/plugin updates are
+available over `GET /api/events` (SSE). The minimal kernel serves health, auth,
+plugin catalog and management, extension endpoints, system info/stats and
+events; built-in plugins register the remaining host routes (assets code
+assets and personal file management, jobs jobs/revisions/import/webhooks, runs,
+catalog node catalog and runtime environments, admin users/audits; scheduler
+has no routes and plugins is metadata-only), and routes of a disabled built-in
+plugin return 404. `/api/health`, `POST /api/auth/login` and the tokenized
+webhooks are public; all other API endpoints require an authenticated session.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `packages/sdk` | Public types: domain contract, node definitions, plugin manifest |
+| `packages/core` | Minimal kernel, nine built-in plugins, plugin manager, HTTP API and feature service implementations |
+| `packages/plugin-kit` | Plugin manifest/index validation, safe tarball packing/extraction, author test helpers |
+| `plugins/general` | Default generic workflow node pack (built-in general plugin) |
+| `plugins/feishu` | Generic Feishu integration node pack (messages, sheets, Bitable read) |
+| `examples` | Single- and multi-package plugin repository templates |
+| `apps/server` | Server composition root |
+| `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules |
+| `apps/web` | React + Vite console shell, built-in plugin page registry and external iframe host |
+| `tests` | Independent black-box, plugin, migration and Playwright tests |
+| `docs` | Architecture, API contract, plugin spec, migration guide |
+
+## Testing
+
+```bash
+pnpm install
+pnpm build                 # builds workspace packages and apps/web/dist
+pnpm typecheck
+pnpm test                 # package tests + independent black-box suites
+pnpm scan:public          # release hygiene scan (optional private denylist via env)
+
+# Browser end-to-end (installs its own test dependencies under tests/)
+cd tests && npm ci && npm run e2e
+```
+
+Set `EPS_DENYLIST_FILE` (outside this repository) to a newline-separated list
+of internal terms when running `pnpm scan:public` or with `--history` before a
+public release. Private migration rehearsal is described in
+[docs/migration.md](docs/migration.md) and uses external private inputs.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and
+[SECURITY.md](SECURITY.md) for the trust model and vulnerability reporting
+process.
+
+## License
+
+[MIT](LICENSE)

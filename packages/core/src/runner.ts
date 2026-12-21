@@ -1,0 +1,1568 @@
+import type { Component, Context } from 'cordis'
+import type {
+  AssetsService,
+  AuditService,
+  DbService,
+  DryRunResult,
+  EdgeSpec,
+  EventsService,
+  GraphService,
+  HookSpec,
+  NodeDefinition,
+  NodeExecutionContext,
+  NodeLogger,
+  NodeRun,
+  NodeSpec,
+  NodeStatus,
+  PluginPin,
+  ProcessService,
+  RunDetail,
+  RunListQuery,
+  RunMode,
+  RunStatus,
+  RunSummary,
+  RunTriggerType,
+  RunnerService,
+  SecretsService,
+} from '@epscheduler/sdk'
+import { AppError, ERR, errorMessage } from './errors.js'
+import { computeAncestors } from './graph.js'
+import { normalizeForComparison } from './normalize.js'
+import type { NodeRegistry, NodeProvider } from './nodes.js'
+import { builtinDateVars, isValidTimezone } from './time.js'
+import {
+  evaluateEdgeCondition,
+  getVariable,
+  resolveTemplateString,
+  resolveTemplates,
+  stringifyValue,
+  type VariableScope,
+} from './variables.js'
+import {
+  delay,
+  isPlainObject,
+  nowIso,
+  paginate,
+  parsePagination,
+  parseSemver,
+  safeJsonParse,
+  stableStringify,
+} from './util.js'
+
+interface RunRow {
+  job_code: string
+  run_seq: number
+  revision_no: number | null
+  mode: RunMode
+  trigger_type: RunTriggerType
+  status: RunStatus
+  params_json: string
+  definition_json: string
+  plugin_pins_json: string
+  host_version: string
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  error: string | null
+}
+
+interface NodeRunRow {
+  job_code: string
+  run_seq: number
+  node_key: string
+  ordinal: number
+  type_code: string
+  title: string
+  status: NodeStatus
+  attempts: number
+  started_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  output_json: string | null
+  error: string | null
+  logs_json: string
+}
+
+interface JobRow {
+  code: string
+  draft_json: string
+  enabled: number
+}
+
+interface RevisionRow {
+  rev_no: number
+  definition_json: string
+  plugin_pins_json: string
+  host_version: string
+  created_by: string
+}
+
+interface NodeState {
+  nodeKey: string
+  typeCode: string
+  title: string
+  status: NodeStatus
+  attempts: number
+  startedAt: string | null
+  finishedAt: string | null
+  durationMs: number | null
+  output: unknown
+  error: string | null
+  logs: string[]
+  startedMs: number | null
+}
+
+type AbortReason = { kind: 'cancel' | 'shutdown' | 'run_timeout' | 'node_timeout'; timeoutSeconds?: number } | undefined
+
+export function abortError(reason: unknown): Error {
+  const r = reason as AbortReason
+  const message =
+    r?.kind === 'node_timeout'
+      ? 'node timeout'
+      : r?.kind === 'run_timeout'
+        ? 'run timeout'
+        : r?.kind === 'shutdown'
+          ? 'server shutting down'
+          : 'cancelled'
+  const err = new Error(message)
+  ;(err as Error & { abortReason?: unknown }).abortReason = reason
+  return err
+}
+
+export function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError(signal.reason))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal.reason))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) reject(abortError(signal.reason))
+        else resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError(signal.reason))
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortError(signal.reason))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+class Semaphore {
+  private active = 0
+  private readonly waiters: Array<{ signal: AbortSignal; grant: () => void; abort: () => void }> = []
+
+  constructor(private readonly limit: number) {}
+
+  private makeRelease(): () => void {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.active--
+      this.drain()
+    }
+  }
+
+  private drain(): void {
+    while (this.active < this.limit && this.waiters.length > 0) {
+      const w = this.waiters.shift()!
+      w.signal.removeEventListener('abort', w.abort)
+      if (w.signal.aborted) continue
+      this.active++
+      w.grant()
+    }
+  }
+
+  acquire(signal: AbortSignal): Promise<() => void> {
+    if (signal.aborted) return Promise.reject(abortError(signal.reason))
+    return new Promise((resolve, reject) => {
+      const entry = {
+        signal,
+        grant: () => resolve(this.makeRelease()),
+        abort: () => {
+          const idx = this.waiters.indexOf(entry)
+          if (idx >= 0) this.waiters.splice(idx, 1)
+          reject(abortError(signal.reason))
+        },
+      }
+      this.waiters.push(entry)
+      signal.addEventListener('abort', entry.abort, { once: true })
+      this.drain()
+    })
+  }
+}
+
+/** Serializes execution per resource key (e.g. `warehouse:account-a`), FIFO across nodes and runs. */
+class ResourceGate {
+  private readonly tails = new Map<string, Promise<void>>()
+
+  async acquire(keys: string[], signal: AbortSignal): Promise<() => void> {
+    const acquired: Array<() => void> = []
+    const releaseAll = () => {
+      while (acquired.length > 0) acquired.pop()!()
+    }
+    try {
+      for (const key of keys) {
+        if (signal.aborted) throw abortError(signal.reason)
+        const prev = this.tails.get(key) ?? Promise.resolve()
+        let release!: () => void
+        const mine = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const nextTail = prev.then(() => mine)
+        this.tails.set(key, nextTail)
+        const releaseThis = () => {
+          release()
+          if (this.tails.get(key) === nextTail) this.tails.delete(key)
+        }
+        try {
+          await raceWithAbort(prev, signal)
+        } catch (err) {
+          releaseThis()
+          throw err
+        }
+        if (signal.aborted) {
+          releaseThis()
+          throw abortError(signal.reason)
+        }
+        acquired.push(releaseThis)
+      }
+      return releaseAll
+    } catch (err) {
+      releaseAll()
+      throw err
+    }
+  }
+}
+
+function outputToJson(output: unknown): string | null {
+  if (output === undefined || output === null) return null
+  return JSON.stringify(output)
+}
+
+function normalizeOutput(output: unknown): unknown {
+  if (output === undefined) return null
+  try {
+    const json = JSON.stringify(output)
+    if (json === undefined) return null
+    return JSON.parse(json)
+  } catch (err) {
+    throw new Error(`Node output is not JSON serializable: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+export interface RunnerDeps {
+  db: DbService
+  nodes: NodeRegistry
+  graph: GraphService
+  events: EventsService
+  audit: AuditService
+  process: ProcessService
+  secrets: SecretsService
+  assets: AssetsService
+  /** Optional per-user asset scope resolver; defaults to concrete `assets.forUser` when available. */
+  assetsForUser?: (userId?: number) => AssetsService
+  hostVersion: string
+  cancelledGraceMs?: number
+  logLineLimit?: number
+}
+
+export class Runner implements RunnerService {
+  private readonly active = new Map<string, { abort: AbortController; done: Promise<void> }>()
+  /**
+   * Effective account-owner user id per active/queued run (in-memory): test runs use the
+   * initiating user; real runs use the latest revision's publisher (`created_by`). Set at
+   * start/retry time and removed when the run settles (or is cancelled/interrupted).
+   */
+  private readonly runUserIds = new Map<string, number>()
+  private readonly resources = new ResourceGate()
+  private readonly cancelledGraceMs: number
+  private readonly logLineLimit: number
+
+  constructor(private readonly deps: RunnerDeps) {
+    this.cancelledGraceMs = deps.cancelledGraceMs ?? 3000
+    this.logLineLimit = deps.logLineLimit ?? 2000
+  }
+
+  private get db(): DbService {
+    return this.deps.db
+  }
+
+  /** Personal asset scope for an execution identity; legacy unit-test fakes without forUser keep the old assets. */
+  private userAssetsFor(userId: number | undefined): AssetsService {
+    if (this.deps.assetsForUser) return this.deps.assetsForUser(userId)
+    const candidate = this.deps.assets as AssetsService & { forUser?: (userId?: number) => AssetsService }
+    return typeof candidate.forUser === 'function' ? candidate.forUser(userId) : this.deps.assets
+  }
+
+  /** Resolve a real user id from an actor username ('' / unknown / non-user actors → undefined). */
+  private resolveUserId(actor?: string | null): number | undefined {
+    if (typeof actor !== 'string' || actor.trim() === '') return undefined
+    const row = this.db.get<{ id: number }>('SELECT id FROM users WHERE username = ?', [actor])
+    return row ? Number(row.id) : undefined
+  }
+
+  private key(jobCode: string, runSeq: number): string {
+    return `${jobCode}#${runSeq}`
+  }
+
+  // --- row mapping ---------------------------------------------------------
+
+  private runDetailFromRow(row: RunRow): RunDetail {
+    const nodeRows = this.db.all<NodeRunRow>(
+      'SELECT * FROM node_runs WHERE job_code = ? AND run_seq = ? ORDER BY ordinal ASC',
+      [row.job_code, row.run_seq],
+    )
+    return {
+      jobCode: row.job_code,
+      runSeq: Number(row.run_seq),
+      revisionNo: row.revision_no === null || row.revision_no === undefined ? null : Number(row.revision_no),
+      mode: row.mode,
+      triggerType: row.trigger_type,
+      status: row.status,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
+      error: row.error,
+      params: safeJsonParse<Record<string, unknown>>(row.params_json, {}),
+      nodes: nodeRows.map((n) => this.nodeRunFromRow(n)),
+    }
+  }
+
+  private nodeRunFromRow(row: NodeRunRow): NodeRun {
+    let output: unknown = null
+    if (row.output_json !== null && row.output_json !== undefined) output = safeJsonParse<unknown>(row.output_json, null)
+    return {
+      nodeKey: row.node_key,
+      typeCode: row.type_code,
+      title: row.title,
+      status: row.status,
+      attempts: Number(row.attempts),
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
+      output,
+      error: row.error,
+      logs: safeJsonParse<string[]>(row.logs_json, []),
+    }
+  }
+
+  private summaryFromRow(row: RunRow): RunSummary {
+    return {
+      jobCode: row.job_code,
+      runSeq: Number(row.run_seq),
+      revisionNo: row.revision_no === null || row.revision_no === undefined ? null : Number(row.revision_no),
+      mode: row.mode,
+      triggerType: row.trigger_type,
+      status: row.status,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
+      error: row.error,
+    }
+  }
+
+  private getRunRow(jobCode: string, runSeq: number): RunRow | undefined {
+    return this.db.get<RunRow>('SELECT * FROM runs WHERE job_code = ? AND run_seq = ?', [jobCode, runSeq])
+  }
+
+  getRun(jobCode: string, runSeq: number): RunDetail | undefined {
+    const row = this.getRunRow(jobCode, runSeq)
+    return row ? this.runDetailFromRow(row) : undefined
+  }
+
+  listRuns(query: RunListQuery = {}): { items: RunSummary[]; total: number; page: number; size: number } {
+    const { page, size } = parsePagination({ page: query.page, size: query.size })
+    let rows: RunRow[]
+    if (query.jobCode) {
+      rows = this.db.all<RunRow>('SELECT * FROM runs WHERE job_code = ? ORDER BY run_seq DESC', [query.jobCode])
+    } else {
+      rows = this.db.all<RunRow>('SELECT * FROM runs ORDER BY created_at DESC, run_seq DESC')
+    }
+    return paginate(
+      rows.map((r) => this.summaryFromRow(r)),
+      { page, size },
+    )
+  }
+
+  getNodeLog(jobCode: string, runSeq: number, nodeKey: string): string {
+    const row = this.db.get<NodeRunRow>(
+      'SELECT * FROM node_runs WHERE job_code = ? AND run_seq = ? AND node_key = ?',
+      [jobCode, runSeq, nodeKey],
+    )
+    if (!row) throw ERR.notFound(`Node run "${nodeKey}" not found in run ${jobCode}/${runSeq}`, 'node_run_not_found')
+    return safeJsonParse<string[]>(row.logs_json, []).join('\n')
+  }
+
+  listActiveRuns(): RunSummary[] {
+    const rows = this.db.all<RunRow>("SELECT * FROM runs WHERE status IN ('pending', 'running') ORDER BY created_at ASC")
+    return rows.map((r) => this.summaryFromRow(r))
+  }
+
+  // --- plugin pin verification --------------------------------------------
+
+  private verifyPins(definition: ReturnType<typeof normalizeForComparison>, pins: Record<string, PluginPin>): void {
+    const usedTypes = new Set<string>()
+    for (const n of definition.graph.nodes) usedTypes.add(n.typeCode)
+    for (const h of definition.graph.hooks) usedTypes.add(h.typeCode)
+
+    const actual = new Map<string, NodeProvider>()
+    for (const typeCode of usedTypes) {
+      const info = this.deps.nodes.getInfo(typeCode)
+      if (!info) {
+        const owner = Object.keys(pins).find((name) => this.deps.nodes.providerOf(typeCode)?.name === name)
+        throw new AppError(409, 'plugin_unavailable', `Node type "${typeCode}" is not available: its provider plugin is disabled or not installed`, {
+          typeCode,
+          provider: owner ?? null,
+          pins,
+        })
+      }
+      if (!info.available) {
+        throw new AppError(409, 'plugin_unavailable', `Node type "${typeCode}" is unavailable: ${info.error ?? 'unknown error'}`, {
+          typeCode,
+          pins,
+        })
+      }
+      const provider = this.deps.nodes.providerOf(typeCode)
+      if (provider) actual.set(provider.name, provider)
+    }
+
+    for (const [name, expected] of Object.entries(pins)) {
+      const current = actual.get(name)
+      if (!current) {
+        throw new AppError(409, 'plugin_unavailable', `Provider "${name}" required by this revision (version ${expected.version}) is not active`, {
+          provider: name,
+          expected,
+          actual: null,
+        })
+      }
+      if (current.version !== expected.version || (expected.sha256 !== undefined && current.sha256 !== expected.sha256)) {
+        throw new AppError(409, 'plugin_version_mismatch', `Provider "${name}" is active at ${current.version}${current.sha256 ? ` (${current.sha256.slice(0, 12)}…)` : ''} but this revision pins ${expected.version}${expected.sha256 ? ` (${expected.sha256.slice(0, 12)}…)` : ''}`, {
+          provider: name,
+          expected,
+          actual: current.sha256 ? { version: current.version, sha256: current.sha256 } : { version: current.version },
+        })
+      }
+    }
+    for (const [name, provider] of actual) {
+      const expected = pins[name]
+      if (!expected) {
+        throw new AppError(409, 'plugin_version_mismatch', `Provider "${name}" (version ${provider.version}) was not pinned by this revision`, {
+          provider: name,
+          expected: null,
+          actual: provider.sha256 ? { version: provider.version, sha256: provider.sha256 } : { version: provider.version },
+        })
+      }
+    }
+  }
+
+  // --- run creation --------------------------------------------------------
+
+  private insertRun(
+    kind: 'start' | 'retry',
+    input: {
+      jobCode: string
+      mode: RunMode
+      triggerType: RunTriggerType
+      revisionNo: number | null
+      definition: ReturnType<typeof normalizeForComparison>
+      pins: Record<string, PluginPin>
+      params: Record<string, unknown>
+      reuseFrom?: { jobCode: string; runSeq: number }
+    },
+  ): { runSeq: number; detail: RunDetail } {
+    const { jobCode, mode, triggerType, revisionNo, definition, pins, params } = input
+    const tx = this.db.transaction(() => {
+      const maxRow = this.db.get<{ m: number | null }>('SELECT MAX(run_seq) AS m FROM runs WHERE job_code = ?', [jobCode])
+      const runSeq = Number(maxRow?.m ?? 0) + 1
+      const now = nowIso()
+      this.db.run(
+        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          jobCode,
+          runSeq,
+          revisionNo,
+          mode,
+          triggerType,
+          'pending',
+          JSON.stringify(params),
+          JSON.stringify(definition),
+          JSON.stringify(pins),
+          this.deps.hostVersion,
+          now,
+        ],
+      )
+      let priorNodes: Map<string, NodeRunRow> | undefined
+      if (input.reuseFrom) {
+        const rows = this.db.all<NodeRunRow>(
+          'SELECT * FROM node_runs WHERE job_code = ? AND run_seq = ?',
+          [input.reuseFrom.jobCode, input.reuseFrom.runSeq],
+        )
+        priorNodes = new Map(rows.map((r) => [r.node_key, r]))
+      }
+      definition.graph.nodes.forEach((spec, ordinal) => {
+        const def = this.deps.nodes.get(spec.typeCode)
+        const title = spec.title || def?.displayName || spec.typeCode
+        const prior = priorNodes?.get(spec.nodeKey)
+        if (prior && prior.status === 'success') {
+          this.db.run(
+            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, started_at, finished_at, duration_ms, output_json, error, logs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+              jobCode,
+              runSeq,
+              spec.nodeKey,
+              ordinal,
+              spec.typeCode,
+              title,
+              'success',
+              Number(prior.attempts),
+              prior.started_at,
+              prior.finished_at,
+              prior.duration_ms,
+              prior.output_json,
+              null,
+              prior.logs_json,
+            ],
+          )
+        } else {
+          this.db.run(
+            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, logs_json) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)',
+            [jobCode, runSeq, spec.nodeKey, ordinal, spec.typeCode, title, 'pending', '[]'],
+          )
+        }
+      })
+      return runSeq
+    })
+    const detail = this.getRun(jobCode, tx)!
+    return { runSeq: tx, detail }
+  }
+
+  async startRun(input: {
+    jobCode: string
+    mode: RunMode
+    triggerType: RunTriggerType
+    params?: Record<string, unknown>
+    actor?: string | null
+  }): Promise<RunDetail> {
+    const { jobCode, mode, triggerType } = input
+    if (typeof jobCode !== 'string' || jobCode === '') throw ERR.invalidRequest('jobCode is required')
+    if (mode !== 'test' && mode !== 'real') throw ERR.invalidRequest('mode must be "test" or "real"')
+    if (input.params !== undefined && !isPlainObject(input.params)) throw ERR.invalidRequest('params must be an object')
+    const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
+    if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+
+    let definition = draft
+    let revisionNo: number | null = null
+    let pins: Record<string, PluginPin> = {}
+    let effectiveUserId: number | undefined
+    if (mode === 'test') {
+      if (triggerType !== 'manual_test' && triggerType !== 'retry') {
+        // allow callers to pass manual_test; other trigger types in test mode are unusual but harmless
+      }
+      // Test runs act as the initiating user (undefined for non-user actors → no execution identity).
+      effectiveUserId = this.resolveUserId(input.actor)
+      const validation = await this.deps.graph.validate(draft, { userId: effectiveUserId })
+      if (!validation.ok) {
+        throw new AppError(422, 'validation_failed', 'Job draft failed validation', { issues: validation.issues })
+      }
+    } else {
+      const latest = this.db.get<RevisionRow>(
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        [jobCode],
+      )
+      if (!latest) {
+        throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision; publish it before running in ${triggerType} mode`)
+      }
+      this.checkHostVersion(latest.host_version, input.actor)
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      if (stableStringify(draft) !== stableStringify(revisionDef)) {
+        throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before running in real mode')
+      }
+      definition = revisionDef
+      revisionNo = Number(latest.rev_no)
+      pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
+      this.verifyPins(definition, pins)
+      // Real runs act as the revision publisher (`created_by`), regardless of which user/scheduler/webhook triggers them.
+      effectiveUserId = this.resolveUserId(latest.created_by)
+    }
+
+    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...(input.params ?? {}) }
+    const startNow = this.checkConcurrency(jobCode, definition)
+    const { runSeq, detail } = this.insertRun('start', {
+      jobCode,
+      mode,
+      triggerType,
+      revisionNo,
+      definition,
+      pins,
+      params: mergedParams,
+    })
+    if (effectiveUserId !== undefined) this.runUserIds.set(this.key(jobCode, runSeq), effectiveUserId)
+    else this.runUserIds.delete(this.key(jobCode, runSeq))
+    this.deps.audit.record({
+      actor: input.actor ?? null,
+      action: 'run.start',
+      target: `${jobCode}/${runSeq}`,
+      details: { jobCode, runSeq, mode, triggerType, revisionNo, params: mergedParams },
+    })
+    this.deps.events.publish('run.updated', detail)
+    if (startNow) this.launch(jobCode, runSeq)
+    else this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+    return this.getRun(jobCode, runSeq)!
+  }
+
+  /** Real runs require the same host major version as the revision; minor/patch differences are recorded only. */
+  private checkHostVersion(revisionHostVersion: string, actor?: string | null): void {
+    const recorded = revisionHostVersion || ''
+    if (!recorded || recorded === this.deps.hostVersion) return
+    const rev = parseSemver(recorded)
+    const host = parseSemver(this.deps.hostVersion)
+    if (rev && host && rev.major !== host.major) {
+      throw new AppError(409, 'host_version_mismatch', `Revision was published on EPScheduler ${recorded} (major ${rev.major}); this host is ${this.deps.hostVersion} (major ${host.major}). Republish the job on this host.`, {
+        revisionHostVersion: recorded,
+        hostVersion: this.deps.hostVersion,
+      })
+    }
+    this.deps.audit.record({
+      actor: actor ?? null,
+      action: 'run.host_version_notice',
+      target: 'host',
+      details: { revisionHostVersion: recorded, hostVersion: this.deps.hostVersion },
+    })
+  }
+
+  private checkConcurrency(jobCode: string, definition: ReturnType<typeof normalizeForComparison>): boolean {
+    const c = definition.concurrency
+    const active = Number(
+      this.db.get<{ c: number }>("SELECT COUNT(*) AS c FROM runs WHERE job_code = ? AND status = 'running'", [jobCode])?.c ?? 0,
+    )
+    const queued = Number(
+      this.db.get<{ c: number }>("SELECT COUNT(*) AS c FROM runs WHERE job_code = ? AND status = 'pending'", [jobCode])?.c ?? 0,
+    )
+    if (c.policy === 'allow') return true
+    if (active + queued === 0) return true
+    if (c.policy === 'skip') {
+      throw new AppError(409, 'job_busy', `Job "${jobCode}" already has an active or queued run (concurrency policy: skip)`)
+    }
+    // queue
+    if (queued >= c.queueLimit) {
+      throw new AppError(409, 'queue_full', `Job "${jobCode}" queue is full (queueLimit: ${c.queueLimit})`)
+    }
+    return false
+  }
+
+  // --- execution -----------------------------------------------------------
+
+  private launch(jobCode: string, runSeq: number): void {
+    const key = this.key(jobCode, runSeq)
+    if (this.active.has(key)) return
+    const abort = new AbortController()
+    const done = this.executeRun(jobCode, runSeq, abort).catch((err) => {
+      // executeRun has its own error handling; this is a last-resort guard.
+      try {
+        this.failRunUnexpected(jobCode, runSeq, errorMessage(err))
+      } catch {
+        /* ignore */
+      }
+    })
+    this.active.set(key, { abort, done })
+  }
+
+  private failRunUnexpected(jobCode: string, runSeq: number, message: string): void {
+    const now = nowIso()
+    this.db.run(
+      "UPDATE node_runs SET status = 'cancelled', error = ?, finished_at = COALESCE(finished_at, ?) WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
+      [`Run failed unexpectedly: ${message}`, now, jobCode, runSeq],
+    )
+    this.db.run("UPDATE runs SET status = 'failed', error = ?, finished_at = ?, duration_ms = COALESCE(duration_ms, 0) WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')", [
+      `Run failed unexpectedly: ${message}`,
+      now,
+      jobCode,
+      runSeq,
+    ])
+    const detail = this.getRun(jobCode, runSeq)
+    if (detail) this.deps.events.publish('run.updated', detail)
+    this.runUserIds.delete(this.key(jobCode, runSeq))
+    const entry = this.active.get(this.key(jobCode, runSeq))
+    if (entry) {
+      this.active.delete(this.key(jobCode, runSeq))
+      this.promoteNext(jobCode)
+    }
+  }
+
+  private promoteNext(jobCode: string): void {
+    // One active run per job for queued/skip policies; allow-policy runs are never left pending.
+    const alreadyRunning = this.db.get<{ run_seq: number }>(
+      "SELECT run_seq FROM runs WHERE job_code = ? AND status = 'running' LIMIT 1",
+      [jobCode],
+    )
+    if (alreadyRunning) return
+    const next = this.db.get<{ run_seq: number }>(
+      "SELECT run_seq FROM runs WHERE job_code = ? AND status = 'pending' ORDER BY run_seq ASC LIMIT 1",
+      [jobCode],
+    )
+    if (next) this.launch(jobCode, Number(next.run_seq))
+  }
+
+  private buildBuiltins(run: RunRow, definition: ReturnType<typeof normalizeForComparison>, now: Date): Record<string, unknown> {
+    const tz = isValidTimezone(definition.schedule.timezone) ? definition.schedule.timezone : 'UTC'
+    return {
+      ...builtinDateVars(now, tz),
+      now: now.toISOString(),
+      ts: now.getTime(),
+      job_code: run.job_code,
+      run_seq: Number(run.run_seq),
+      trigger_type: run.trigger_type,
+      run: {
+        jobCode: run.job_code,
+        runSeq: Number(run.run_seq),
+        mode: run.mode,
+        triggerType: run.trigger_type,
+      },
+    }
+  }
+
+  private async executeRun(jobCode: string, runSeq: number, abort: AbortController): Promise<void> {
+    const key = this.key(jobCode, runSeq)
+    const effectiveUserId = this.runUserIds.get(key)
+    const runRow = this.getRunRow(jobCode, runSeq)
+    if (!runRow || runRow.status !== 'pending') {
+      this.active.delete(key)
+      this.runUserIds.delete(key)
+      return
+    }
+    const startedMs = Date.now()
+    this.db.run("UPDATE runs SET status = 'running', started_at = ?, error = NULL WHERE job_code = ? AND run_seq = ?", [
+      new Date(startedMs).toISOString(),
+      jobCode,
+      runSeq,
+    ])
+    this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+
+    const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
+    const params = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
+    const mode: RunMode = runRow.mode
+    const nodesByKey = new Map<string, NodeSpec>(definition.graph.nodes.map((n) => [n.nodeKey, n]))
+    const nodeKeys = new Set<string>(nodesByKey.keys())
+    const incoming = new Map<string, EdgeSpec[]>()
+    for (const k of nodeKeys) incoming.set(k, [])
+    for (const e of definition.graph.edges) {
+      if (incoming.has(e.toNodeKey) && nodesByKey.has(e.fromNodeKey)) incoming.get(e.toNodeKey)!.push(e)
+    }
+    const ancestors = computeAncestors(definition.graph.nodes, definition.graph.edges)
+    const builtins = this.buildBuiltins(runRow, definition, new Date(startedMs))
+    const runAbort = abort.signal
+    let runTimeoutFired = false
+    let jobTimer: NodeJS.Timeout | undefined
+    if (definition.runTimeoutSeconds > 0) {
+      jobTimer = setTimeout(() => {
+        runTimeoutFired = true
+        abort.abort({ kind: 'run_timeout', timeoutSeconds: definition.runTimeoutSeconds })
+      }, definition.runTimeoutSeconds * 1000)
+      jobTimer.unref?.()
+    }
+
+    const maxParallel = definition.concurrency.maxParallelNodes > 0 ? definition.concurrency.maxParallelNodes : Infinity
+    const semaphore = new Semaphore(maxParallel)
+    const states = new Map<string, NodeState>()
+    const existingRows = this.db.all<NodeRunRow>('SELECT * FROM node_runs WHERE job_code = ? AND run_seq = ? ORDER BY ordinal ASC', [jobCode, runSeq])
+    for (const row of existingRows) {
+      const nr = this.nodeRunFromRow(row)
+      states.set(nr.nodeKey, {
+        nodeKey: nr.nodeKey,
+        typeCode: nr.typeCode,
+        title: nr.title,
+        status: nr.status,
+        attempts: nr.attempts,
+        startedAt: nr.startedAt,
+        finishedAt: nr.finishedAt,
+        durationMs: nr.durationMs,
+        output: nr.output,
+        error: nr.error,
+        logs: nr.logs,
+        startedMs: nr.startedAt ? Date.parse(nr.startedAt) : null,
+      })
+    }
+
+    const persistNode = (state: NodeState): void => {
+      this.db.run(
+        'UPDATE node_runs SET title = ?, type_code = ?, status = ?, attempts = ?, started_at = ?, finished_at = ?, duration_ms = ?, output_json = ?, error = ?, logs_json = ? WHERE job_code = ? AND run_seq = ? AND node_key = ?',
+        [
+          state.title,
+          state.typeCode,
+          state.status,
+          state.attempts,
+          state.startedAt,
+          state.finishedAt,
+          state.durationMs,
+          outputToJson(state.output),
+          state.error,
+          JSON.stringify(state.logs),
+          jobCode,
+          runSeq,
+          state.nodeKey,
+        ],
+      )
+    }
+
+    const emitNode = (state: NodeState): void => {
+      this.deps.events.publish('node.updated', {
+        jobCode,
+        runSeq,
+        nodeKey: state.nodeKey,
+        typeCode: state.typeCode,
+        title: state.title,
+        status: state.status,
+        attempts: state.attempts,
+        startedAt: state.startedAt,
+        finishedAt: state.finishedAt,
+        durationMs: state.durationMs,
+        output: state.output,
+        error: state.error,
+        logs: state.logs,
+      })
+    }
+
+    const appendLog = (state: NodeState, line: string): void => {
+      const text = line.length > 8000 ? `${line.slice(0, 8000)}…` : line
+      state.logs.push(text)
+      if (state.logs.length > this.logLineLimit) state.logs.splice(0, state.logs.length - this.logLineLimit)
+      this.db.run('UPDATE node_runs SET logs_json = ? WHERE job_code = ? AND run_seq = ? AND node_key = ?', [
+        JSON.stringify(state.logs),
+        jobCode,
+        runSeq,
+        state.nodeKey,
+      ])
+      this.deps.events.publish('log', { jobCode, runSeq, nodeKey: state.nodeKey, line: text })
+    }
+
+    const makeLogger = (state: NodeState): NodeLogger => ({
+      debug: (m: string) => appendLog(state, `[debug] ${m}`),
+      info: (m: string) => appendLog(state, `[info] ${m}`),
+      warn: (m: string) => appendLog(state, `[warn] ${m}`),
+      error: (m: string) => appendLog(state, `[error] ${m}`),
+      log: (line: string) => appendLog(state, String(line)),
+    })
+
+    const finishNode = (
+      state: NodeState,
+      status: NodeStatus,
+      opts: { output?: unknown; error?: string | null; durationMs?: number } = {},
+    ): void => {
+      state.status = status
+      state.output = opts.output !== undefined ? opts.output : state.output
+      state.error = opts.error ?? null
+      state.finishedAt = nowIso()
+      state.durationMs = opts.durationMs ?? (state.startedMs !== null ? Math.max(0, Date.now() - state.startedMs) : 0)
+      persistNode(state)
+      emitNode(state)
+    }
+
+    const ancestorOutputs = (nodeKey: string): Record<string, unknown> => {
+      const out: Record<string, unknown> = {}
+      for (const ancestor of ancestors.get(nodeKey) ?? []) {
+        const st = states.get(ancestor)
+        if (st && st.status === 'success') out[ancestor] = st.output
+      }
+      return out
+    }
+
+    const makeScope = (nodeKey: string): VariableScope => ({
+      params,
+      builtins,
+      nodes: ancestorOutputs(nodeKey),
+      nodeKeys,
+      runtime: true,
+    })
+
+    const makeFlatVariables = (scope: VariableScope): Record<string, unknown> => ({
+      ...builtins,
+      ...params,
+      params,
+      run: builtins.run,
+      ...scope.nodes,
+    })
+
+    const makeNodeContext = (
+      state: NodeState,
+      spec: NodeSpec,
+      scope: VariableScope,
+      config: Record<string, unknown>,
+      attempt: number,
+      signal: AbortSignal,
+      logger: NodeLogger,
+    ): NodeExecutionContext => {
+      const variables = makeFlatVariables(scope)
+      const resolveVariable = (ref: string): unknown => {
+        const r = getVariable(scope, ref)
+        if (!r.found) throw new Error(`Unresolved variable "${ref}"`)
+        return r.value
+      }
+      const interpolate = (template: string): string => {
+        try {
+          return stringifyValue(resolveTemplateString(template, scope))
+        } catch (err) {
+          throw new Error(errorMessage(err))
+        }
+      }
+      return {
+        config,
+        params,
+        variables,
+        resolveVariable,
+        interpolate,
+        mode,
+        jobCode,
+        runSeq,
+        nodeKey: spec.nodeKey,
+        attempt,
+        signal,
+        logger,
+        secrets: this.deps.secrets,
+        process: this.deps.process,
+        assets: this.deps.assets,
+        userAssets: this.userAssetsFor(effectiveUserId),
+        userId: effectiveUserId,
+        upstream: scope.nodes,
+      }
+    }
+
+    const executeNode = async (spec: NodeSpec): Promise<void> => {
+      const state = states.get(spec.nodeKey)!
+      if (state.status === 'success') return // reused from an earlier run
+      const def = this.deps.nodes.get(spec.typeCode)
+      if (!def) {
+        appendLog(state, `[runner] node type "${spec.typeCode}" is not registered`)
+        finishNode(state, 'failed', { error: `Node type "${spec.typeCode}" is not registered` })
+        return
+      }
+      if (def.displayName && (!spec.title || spec.title === spec.typeCode)) state.title = spec.title || def.displayName
+      const maxAttempts = 1 + Math.max(0, spec.retryOverride ?? definition.retryNum ?? 0)
+      const fixedIntervalMs = spec.retryIntervalSeconds === null || spec.retryIntervalSeconds === undefined ? null : spec.retryIntervalSeconds * 1000
+      const timeoutSeconds = spec.timeoutOverride ?? definition.nodeTimeoutSeconds ?? 0
+      const nodeTimeoutMs = timeoutSeconds > 0 ? timeoutSeconds * 1000 : 0
+      state.startedAt = state.startedAt ?? nowIso()
+      state.startedMs = state.startedMs ?? Date.now()
+      state.status = 'running'
+      state.error = null
+      persistNode(state)
+      emitNode(state)
+      let lastError = ''
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (runAbort.aborted) {
+          const reason = runAbort.reason as AbortReason
+          if (reason?.kind === 'run_timeout') {
+            appendLog(state, `[runner] run timed out after ${definition.runTimeoutSeconds}s`)
+            finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
+          } else {
+            appendLog(state, `[runner] run cancelled`)
+            finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+          }
+          return
+        }
+        state.attempts = attempt
+        state.status = 'running'
+        state.error = null
+        persistNode(state)
+        emitNode(state)
+        appendLog(state, `[runner] node "${spec.nodeKey}" attempt ${attempt}/${maxAttempts} started`)
+        const attemptAbort = new AbortController()
+        const onRunAbort = () => attemptAbort.abort(runAbort.reason)
+        if (runAbort.aborted) onRunAbort()
+        else runAbort.addEventListener('abort', onRunAbort, { once: true })
+        let nodeTimedOut = false
+        const timeoutTimer =
+          nodeTimeoutMs > 0
+            ? setTimeout(() => {
+                nodeTimedOut = true
+                attemptAbort.abort({ kind: 'node_timeout', timeoutSeconds })
+              }, nodeTimeoutMs)
+            : undefined
+        timeoutTimer?.unref?.()
+        try {
+          const scope = makeScope(spec.nodeKey)
+          const config = resolveTemplates(spec.config ?? {}, scope) as Record<string, unknown>
+          const logger = makeLogger(state)
+          const ctx = makeNodeContext(state, spec, scope, config, attempt, attemptAbort.signal, logger)
+          const input = {
+            config,
+            params,
+            variables: ctx.variables,
+            resolveVariable: ctx.resolveVariable,
+            interpolate: ctx.interpolate,
+            mode,
+          }
+          let output: unknown
+          if (mode === 'test' && def.sideEffects) {
+            if (typeof def.dryRun === 'function') {
+              const result = (await raceWithAbort(
+                Promise.resolve().then(() => def.dryRun!(config, ctx)),
+                attemptAbort.signal,
+              )) as DryRunResult | undefined
+              if (!result || typeof result !== 'object') throw new Error('dryRun() must return a DryRunResult object')
+              if (Array.isArray(result.logs)) for (const line of result.logs) appendLog(state, String(line))
+              if (typeof result.message === 'string' && result.message) appendLog(state, `[dry-run] ${result.message}`)
+              if (result.ok === false) throw new Error(result.message || 'dry run reported failure (ok: false)')
+              output = result.output !== undefined ? result.output : result.preview !== undefined ? result.preview : { dryRun: true }
+            } else {
+              appendLog(state, `[runner] side-effecting node skipped in test mode (no dryRun provided)`)
+              finishNode(state, 'skipped', { error: null })
+              return
+            }
+          } else {
+            if (typeof def.execute !== 'function') throw new Error(`Node type "${spec.typeCode}" does not implement execute()`)
+            output = await raceWithAbort(
+              Promise.resolve().then(() => def.execute!(input as never, ctx)),
+              attemptAbort.signal,
+            )
+          }
+          const normalized = normalizeOutput(output)
+          if (attemptAbort.signal.aborted && runAbort.aborted) {
+            // The node finished at the same moment the run was aborted; classify as cancelled.
+            continue
+          }
+          state.output = normalized
+          appendLog(state, `[runner] node "${spec.nodeKey}" succeeded in ${Math.max(0, Date.now() - (state.startedMs ?? Date.now()))}ms`)
+          finishNode(state, 'success', { output: normalized, error: null })
+          return
+        } catch (err) {
+          if (runAbort.aborted) {
+            const reason = runAbort.reason as AbortReason
+            if (reason?.kind === 'run_timeout') {
+              appendLog(state, `[runner] run timed out after ${definition.runTimeoutSeconds}s`)
+              finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
+            } else {
+              appendLog(state, `[runner] run cancelled`)
+              finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+            }
+            return
+          }
+          if (nodeTimedOut) {
+            lastError = `Node "${spec.nodeKey}" timed out after ${timeoutSeconds}s`
+          } else {
+            lastError = errorMessage(err)
+          }
+          if (attempt < maxAttempts) {
+            const waitMs = fixedIntervalMs !== null ? fixedIntervalMs : Math.min(30, Math.pow(2, attempt - 1)) * 1000
+            appendLog(state, `[runner] attempt ${attempt} failed: ${lastError}; retrying in ${waitMs}ms`)
+            state.error = lastError
+            persistNode(state)
+            emitNode(state)
+            try {
+              await delayWithAbort(waitMs, runAbort)
+            } catch {
+              const reason = runAbort.reason as AbortReason
+              if (reason?.kind === 'run_timeout') {
+                appendLog(state, `[runner] run timed out after ${definition.runTimeoutSeconds}s`)
+                finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
+              } else {
+                appendLog(state, `[runner] run cancelled`)
+                finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+              }
+              return
+            }
+          } else {
+            appendLog(state, `[runner] node "${spec.nodeKey}" failed after ${attempt} attempt(s): ${lastError}`)
+            finishNode(state, 'failed', { error: lastError })
+            return
+          }
+        } finally {
+          if (timeoutTimer) clearTimeout(timeoutTimer)
+          runAbort.removeEventListener('abort', onRunAbort)
+        }
+      }
+      // Should not reach here; mark failed defensively.
+      finishNode(state, 'failed', { error: lastError || 'Node failed' })
+    }
+
+    const runNode = async (spec: NodeSpec): Promise<void> => {
+      const state = states.get(spec.nodeKey)!
+      if (state.status === 'success') return
+      const edges = incoming.get(spec.nodeKey) ?? []
+      await Promise.all(
+        edges.map(async (e) => {
+          await nodePromises.get(e.fromNodeKey)
+        }),
+      )
+      if ((state.status as NodeStatus) === 'success') return
+      if (runAbort.aborted) {
+        const reason = runAbort.reason as AbortReason
+        if (reason?.kind === 'run_timeout') {
+          appendLog(state, `[runner] run timed out after ${definition.runTimeoutSeconds}s`)
+          finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
+        } else {
+          appendLog(state, `[runner] run cancelled`)
+          finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+        }
+        return
+      }
+      for (const e of edges) {
+        const src = states.get(e.fromNodeKey)!
+        if (src.status !== 'success') {
+          const reason =
+            src.status === 'failed'
+              ? `upstream node "${src.nodeKey}" failed`
+              : src.status === 'cancelled'
+                ? `upstream node "${src.nodeKey}" was cancelled`
+                : src.status === 'skipped'
+                  ? `upstream node "${src.nodeKey}" was skipped`
+                  : `upstream node "${src.nodeKey}" did not complete`
+          appendLog(state, `[runner] node skipped: ${reason}`)
+          finishNode(state, 'skipped', { error: `Skipped: ${reason}` })
+          return
+        }
+        if (e.condition !== null && e.condition !== undefined && e.condition.trim() !== '') {
+          const scope = makeScope(spec.nodeKey)
+          const ev = evaluateEdgeCondition(e.condition, { ...scope, sourceOutput: src.output })
+          if (!ev.ok) {
+            appendLog(state, `[runner] edge condition not met (${e.fromNodeKey} -> ${spec.nodeKey})${ev.error ? `: ${ev.error}` : ''}`)
+            finishNode(state, 'skipped', { error: `Edge condition not met (${e.fromNodeKey} -> ${spec.nodeKey})${ev.error ? `: ${ev.error}` : ''}` })
+            return
+          }
+        }
+      }
+      let releaseSlot: (() => void) | null = null
+      let releaseResources: (() => void) | null = null
+      try {
+        try {
+          releaseSlot = await semaphore.acquire(runAbort)
+        } catch {
+          const reason = runAbort.reason as AbortReason
+          if (reason?.kind === 'run_timeout') {
+            finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
+          } else {
+            finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+          }
+          return
+        }
+        if (runAbort.aborted) {
+          const reason = runAbort.reason as AbortReason
+          finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : 'Cancelled by user' })
+          return
+        }
+        const resourceKeys = Object.entries(spec.resource ?? {})
+          .filter(([, v]) => typeof v === 'string' && v !== '')
+          .map(([k, v]) => `${k}:${v}`)
+          .sort()
+        if (resourceKeys.length > 0) {
+          try {
+            releaseResources = await this.resources.acquire(resourceKeys, runAbort)
+          } catch {
+            const reason = runAbort.reason as AbortReason
+            finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : 'Cancelled by user' })
+            return
+          }
+        }
+        await executeNode(spec)
+      } finally {
+        releaseResources?.()
+        releaseSlot?.()
+      }
+    }
+
+    // Deferred promises for every node are registered BEFORE any node starts so that a node may
+    // await an upstream that appears later in `graph.nodes` (validation only rejects cycles, it
+    // does not require a topological array order).
+    const nodePromises = new Map<string, Promise<void>>()
+    const resolveNode = new Map<string, () => void>()
+    for (const spec of definition.graph.nodes) {
+      let resolveFn!: () => void
+      nodePromises.set(
+        spec.nodeKey,
+        new Promise<void>((resolve) => {
+          resolveFn = resolve
+        }),
+      )
+      resolveNode.set(spec.nodeKey, resolveFn)
+    }
+    for (const spec of definition.graph.nodes) {
+      void runNode(spec)
+        .catch((err) => {
+          const state = states.get(spec.nodeKey)
+          if (state && state.status !== 'success' && state.status !== 'failed' && state.status !== 'skipped' && state.status !== 'cancelled') {
+            appendLog(state, `[runner] internal error: ${errorMessage(err)}`)
+            finishNode(state, 'failed', { error: errorMessage(err) })
+          }
+        })
+        .finally(() => {
+          resolveNode.get(spec.nodeKey)?.()
+        })
+    }
+
+    let finalStatus: RunStatus = 'failed'
+    let finalError: string | null = null
+    try {
+      await Promise.all([...nodePromises.values()])
+      const abortReason = runAbort.aborted ? (runAbort.reason as AbortReason) : undefined
+      if (abortReason?.kind === 'cancel' || abortReason?.kind === 'shutdown') {
+        finalStatus = 'cancelled'
+        finalError = abortReason.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user'
+      } else if (runTimeoutFired) {
+        finalStatus = 'failed'
+        finalError = `Run timed out after ${definition.runTimeoutSeconds}s`
+      } else {
+        const failedNodes = [...states.values()].filter((n) => n.status === 'failed')
+        if (failedNodes.length > 0) {
+          finalStatus = 'failed'
+          finalError = failedNodes.map((n) => `Node "${n.nodeKey}" failed: ${n.error ?? 'unknown error'}`).join('; ')
+        } else {
+          finalStatus = 'success'
+        }
+      }
+
+      // Hooks run only in real mode; test mode never triggers job-level hooks.
+      const hookErrors: string[] = []
+      if (mode === 'real' && !(runAbort.aborted && ((runAbort.reason as AbortReason)?.kind === 'cancel' || (runAbort.reason as AbortReason)?.kind === 'shutdown'))) {
+        const event = finalStatus === 'success' ? 'on_success' : finalStatus === 'failed' ? 'on_failure' : null
+        if (event) {
+          const hooks = definition.graph.hooks.filter((h) => h.event === event)
+          for (let i = 0; i < hooks.length; i++) {
+            const hook = hooks[i]!
+            const hookKey = `hook:${i}`
+            const hookDef = this.deps.nodes.get(hook.typeCode)
+            if (!hookDef || typeof hookDef.execute !== 'function') {
+              hookErrors.push(`Hook ${event} "${hook.typeCode}" failed: node type is not available`)
+              continue
+            }
+            const allOutputs: Record<string, unknown> = {}
+            for (const [k, st] of states) if (st.status === 'success') allOutputs[k] = st.output
+            const hookScope: VariableScope = { params, builtins, nodes: allOutputs, nodeKeys, runtime: true }
+            const hookSignal = new AbortController().signal
+            const hookState: NodeState = {
+              nodeKey: hookKey,
+              typeCode: hook.typeCode,
+              title: hook.title || hookDef.displayName || hook.typeCode,
+              status: 'running',
+              attempts: 1,
+              startedAt: nowIso(),
+              finishedAt: null,
+              durationMs: null,
+              output: null,
+              error: null,
+              logs: [],
+              startedMs: Date.now(),
+            }
+            const hookAppend = (line: string): void => {
+              const text = line.length > 8000 ? `${line.slice(0, 8000)}…` : line
+              hookState.logs.push(text)
+              this.deps.events.publish('log', { jobCode, runSeq, nodeKey: hookKey, line: text })
+            }
+            const hookLogger: NodeLogger = {
+              debug: (m) => hookAppend(`[debug] ${m}`),
+              info: (m) => hookAppend(`[info] ${m}`),
+              warn: (m) => hookAppend(`[warn] ${m}`),
+              error: (m) => hookAppend(`[error] ${m}`),
+              log: (line) => hookAppend(String(line)),
+            }
+            const hookTimeoutSeconds = definition.nodeTimeoutSeconds > 0 ? definition.nodeTimeoutSeconds : 0
+            const hookAbort = new AbortController()
+            let hookTimer: NodeJS.Timeout | undefined
+            if (hookTimeoutSeconds > 0) {
+              hookTimer = setTimeout(() => hookAbort.abort({ kind: 'node_timeout', timeoutSeconds: hookTimeoutSeconds }), hookTimeoutSeconds * 1000)
+              hookTimer.unref?.()
+            }
+            // User cancellation / shutdown aborts hooks too; a run-timeout still lets on_failure hooks run.
+            const onRunAbortForHook = () => {
+              const kind = (runAbort.reason as AbortReason)?.kind
+              if (kind === 'cancel' || kind === 'shutdown') hookAbort.abort(runAbort.reason)
+            }
+            if (runAbort.aborted) onRunAbortForHook()
+            else runAbort.addEventListener('abort', onRunAbortForHook, { once: true })
+            try {
+              const config = resolveTemplates(hook.config ?? {}, hookScope) as Record<string, unknown>
+              const hctx: NodeExecutionContext = {
+                config,
+                params,
+                variables: { ...builtins, ...params, params, run: builtins.run, ...allOutputs },
+                resolveVariable: (ref) => {
+                  const r = getVariable(hookScope, ref)
+                  if (!r.found) throw new Error(`Unresolved variable "${ref}"`)
+                  return r.value
+                },
+                interpolate: (t) => stringifyValue(resolveTemplateString(t, hookScope)),
+                mode,
+                jobCode,
+                runSeq,
+                nodeKey: hookKey,
+                attempt: 1,
+                signal: hookAbort.signal,
+                logger: hookLogger,
+                secrets: this.deps.secrets,
+                process: this.deps.process,
+                assets: this.deps.assets,
+                userAssets: this.userAssetsFor(effectiveUserId),
+                userId: effectiveUserId,
+                upstream: allOutputs,
+              }
+              await raceWithAbort(
+                Promise.resolve().then(() =>
+                  hookDef.execute!(
+                    {
+                      config,
+                      params,
+                      variables: hctx.variables,
+                      resolveVariable: hctx.resolveVariable,
+                      interpolate: hctx.interpolate,
+                      mode,
+                    },
+                    hctx,
+                  ),
+                ),
+                hookAbort.signal,
+              )
+              this.deps.audit.record({ actor: 'runner', action: 'hook.success', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode } })
+            } catch (err) {
+              const msg = errorMessage(err)
+              hookErrors.push(`Hook ${event} "${hook.typeCode}" failed: ${msg}`)
+              this.deps.audit.record({ actor: 'runner', action: 'hook.failed', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode, error: msg } })
+            } finally {
+              if (hookTimer) clearTimeout(hookTimer)
+              runAbort.removeEventListener('abort', onRunAbortForHook)
+            }
+          }
+        }
+      }
+      if (hookErrors.length > 0 && finalStatus === 'failed') {
+        finalError = `${finalError ?? 'Run failed'}; ${hookErrors.join('; ')}`
+      }
+
+      const finishedMs = Date.now()
+      const startedAtRow = this.getRunRow(jobCode, runSeq)?.started_at
+      const startMs = startedAtRow ? Date.parse(startedAtRow) : startedMs
+      const durationMs = Math.max(0, finishedMs - startMs)
+      this.db.run(
+        "UPDATE runs SET status = ?, finished_at = ?, duration_ms = ?, error = ?, revision_no = ? WHERE job_code = ? AND run_seq = ?",
+        [finalStatus, new Date(finishedMs).toISOString(), durationMs, finalError, runRow.revision_no, jobCode, runSeq],
+      )
+      this.deps.audit.record({
+        actor: 'runner',
+        action: 'run.finish',
+        target: `${jobCode}/${runSeq}`,
+        details: { jobCode, runSeq, status: finalStatus, durationMs },
+      })
+      this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+    } catch (err) {
+      const msg = errorMessage(err)
+      this.failRunUnexpected(jobCode, runSeq, msg)
+    } finally {
+      if (jobTimer) clearTimeout(jobTimer)
+      this.active.delete(key)
+      this.runUserIds.delete(key)
+      try {
+        this.promoteNext(jobCode)
+      } catch {
+        /* promotion failures are surfaced on next trigger */
+      }
+    }
+  }
+
+  // --- stop / retry / recovery --------------------------------------------
+
+  async stopRun(jobCode: string, runSeq: number): Promise<RunDetail> {
+    const row = this.getRunRow(jobCode, runSeq)
+    if (!row) throw ERR.notFound(`Run ${jobCode}/${runSeq} not found`, 'run_not_found')
+    if (row.status === 'success' || row.status === 'failed' || row.status === 'cancelled' || row.status === 'interrupted') {
+      throw new AppError(409, 'conflict', `Run ${jobCode}/${runSeq} is already ${row.status}`)
+    }
+    if (row.status === 'pending') {
+      // Queued but not yet started: cancel directly.
+      const now = nowIso()
+      this.db.transaction(() => {
+        this.db.run(
+          "UPDATE node_runs SET status = 'cancelled', error = 'Cancelled by user', finished_at = ? WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
+          [now, jobCode, runSeq],
+        )
+        this.db.run("UPDATE runs SET status = 'cancelled', finished_at = ?, duration_ms = NULL, error = 'Cancelled by user' WHERE job_code = ? AND run_seq = ?", [
+          now,
+          jobCode,
+          runSeq,
+        ])
+      })
+      this.runUserIds.delete(this.key(jobCode, runSeq))
+      this.deps.audit.record({ actor: 'user', action: 'run.stop', target: `${jobCode}/${runSeq}`, details: { jobCode, runSeq } })
+      const detail = this.getRun(jobCode, runSeq)!
+      this.deps.events.publish('run.updated', detail)
+      this.promoteNext(jobCode)
+      return detail
+    }
+    const entry = this.active.get(this.key(jobCode, runSeq))
+    this.deps.audit.record({ actor: 'user', action: 'run.stop', target: `${jobCode}/${runSeq}`, details: { jobCode, runSeq } })
+    if (entry) {
+      if (!entry.abort.signal.aborted) entry.abort.abort({ kind: 'cancel' })
+      await Promise.race([entry.done.catch(() => undefined), delay(this.cancelledGraceMs)])
+    }
+    return this.getRun(jobCode, runSeq) ?? this.runDetailFromRow(this.getRunRow(jobCode, runSeq)!)
+  }
+
+  async retryFailed(jobCode: string, runSeq: number, actor?: string | null): Promise<RunDetail> {
+    const prior = this.getRunRow(jobCode, runSeq)
+    if (!prior) throw ERR.notFound(`Run ${jobCode}/${runSeq} not found`, 'run_not_found')
+    if (prior.status === 'success') throw new AppError(409, 'nothing_to_retry', `Run ${jobCode}/${runSeq} succeeded; there is nothing to retry`)
+    if (prior.status === 'pending' || prior.status === 'running') {
+      throw new AppError(409, 'conflict', `Run ${jobCode}/${runSeq} is still ${prior.status}; stop or wait for it to finish before retrying`, {
+        reason: 'run_not_terminal',
+        status: prior.status,
+      })
+    }
+    const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
+    if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+    const mode: RunMode = prior.mode
+    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}), '')
+    let definition = draft
+    let revisionNo: number | null = null
+    let pins: Record<string, PluginPin> = {}
+    let effectiveUserId: number | undefined
+    if (mode === 'test') {
+      // Test retries use the retrying user identity (non-user actors → undefined → no execution identity).
+      effectiveUserId = this.resolveUserId(actor)
+      const validation = await this.deps.graph.validate(draft, { userId: effectiveUserId })
+      if (!validation.ok) throw new AppError(422, 'validation_failed', 'Job draft failed validation', { issues: validation.issues })
+      definition = draft
+      revisionNo = null
+      pins = {}
+    } else {
+      const latest = this.db.get<RevisionRow>(
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        [jobCode],
+      )
+      if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
+      this.checkHostVersion(latest.host_version, actor)
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      if (stableStringify(draft) !== stableStringify(revisionDef)) {
+        throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before retrying real runs')
+      }
+      definition = revisionDef
+      revisionNo = Number(latest.rev_no)
+      pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
+      this.verifyPins(definition, pins)
+      // Real retries act as the latest revision's publisher.
+      effectiveUserId = this.resolveUserId(latest.created_by)
+    }
+    const reuse = stableStringify(priorDefinition) === stableStringify(definition)
+    const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
+    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams }
+    const startNow = this.checkConcurrency(jobCode, definition)
+    const created = this.insertRun('retry', {
+      jobCode,
+      mode,
+      triggerType: 'retry',
+      revisionNo,
+      definition,
+      pins,
+      params: mergedParams,
+      reuseFrom: reuse ? { jobCode, runSeq } : undefined,
+    })
+    if (effectiveUserId !== undefined) this.runUserIds.set(this.key(jobCode, created.runSeq), effectiveUserId)
+    else this.runUserIds.delete(this.key(jobCode, created.runSeq))
+    this.deps.audit.record({
+      actor: actor ?? null,
+      action: 'run.retry',
+      target: `${jobCode}/${created.runSeq}`,
+      details: { jobCode, fromRunSeq: runSeq, runSeq: created.runSeq, mode },
+    })
+    this.deps.events.publish('run.updated', created.detail)
+    if (startNow) this.launch(jobCode, created.runSeq)
+    return this.getRun(jobCode, created.runSeq)!
+  }
+
+  recoverInterrupted(): number {
+    const rows = this.db.all<RunRow>("SELECT * FROM runs WHERE status IN ('pending', 'running')")
+    if (rows.length === 0) return 0
+    const now = nowIso()
+    this.db.transaction(() => {
+      for (const row of rows) {
+        this.runUserIds.delete(this.key(row.job_code, row.run_seq))
+        this.db.run(
+          "UPDATE node_runs SET status = 'cancelled', error = COALESCE(error, 'Interrupted by server restart'), finished_at = COALESCE(finished_at, ?), duration_ms = CASE WHEN started_at IS NOT NULL AND duration_ms IS NULL THEN MAX(0, ? - CAST(strftime('%s', started_at) AS INTEGER) * 1000) ELSE duration_ms END WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
+          [now, Date.parse(now), row.job_code, row.run_seq],
+        )
+        const duration = row.started_at ? Math.max(0, Date.parse(now) - Date.parse(row.started_at)) : null
+        this.db.run(
+          "UPDATE runs SET status = 'interrupted', error = 'Interrupted by server restart', finished_at = ?, duration_ms = ? WHERE job_code = ? AND run_seq = ?",
+          [now, duration, row.job_code, row.run_seq],
+        )
+      }
+    })
+    return rows.length
+  }
+
+  async whenIdle(): Promise<void> {
+    for (let guard = 0; guard < 10000; guard++) {
+      if (this.active.size > 0) {
+        await Promise.allSettled([...this.active.values()].map((a) => a.done))
+        continue
+      }
+      // Promote any queued runs left without an active owner.
+      const pending = this.db.all<{ job_code: string; run_seq: number }>(
+        "SELECT job_code, run_seq FROM runs WHERE status = 'pending' ORDER BY created_at ASC, run_seq ASC",
+      )
+      if (pending.length === 0) return
+      for (const p of pending) this.promoteNext(p.job_code)
+      if (this.active.size === 0) return
+    }
+  }
+
+  /** Abort active runs on graceful shutdown and wait briefly for them to settle. */
+  async shutdown(waitMs = 1500): Promise<void> {
+    const entries = [...this.active.values()]
+    for (const entry of entries) {
+      if (!entry.abort.signal.aborted) entry.abort.abort({ kind: 'shutdown' })
+    }
+    await Promise.race([Promise.allSettled(entries.map((e) => e.done)), delay(waitMs)])
+  }
+}
+
+export interface RunnerPluginConfig {
+  hostVersion: string
+  cancelledGraceMs?: number
+  logLineLimit?: number
+}
+
+export const runnerPlugin: Component<RunnerPluginConfig> = {
+  name: 'eps-runner',
+  inject: ['db', 'nodes', 'graph', 'events', 'audit', 'process', 'secrets', 'assets'],
+  apply(ctx: Context, config: RunnerPluginConfig) {
+    const assets = ctx.assets as AssetsService & { forUser?: (userId?: number) => AssetsService }
+    const assetsForUser = typeof assets.forUser === 'function' ? (userId?: number) => assets.forUser!(userId) : undefined
+    const runner = new Runner({
+      db: ctx.db,
+      nodes: ctx.nodes as NodeRegistry,
+      graph: ctx.graph,
+      events: ctx.events,
+      audit: ctx.audit,
+      process: ctx.process,
+      secrets: ctx.secrets,
+      assets: ctx.assets,
+      ...(assetsForUser ? { assetsForUser } : {}),
+      hostVersion: config?.hostVersion ?? '1.0.0',
+      cancelledGraceMs: config?.cancelledGraceMs,
+      logLineLimit: config?.logLineLimit,
+    })
+    ctx.provide('runner', runner)
+    // Unloading the runner fiber aborts active runs and waits briefly so no work leaks past teardown.
+    ctx.effect(() => () => runner.shutdown(1000))
+  },
+}

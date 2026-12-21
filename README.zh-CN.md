@@ -1,0 +1,181 @@
+# EPScheduler
+
+[English](README.md) | 简体中文
+
+一个以插件为先的可视化 DAG 调度器，构建于 [Cordis](https://github.com/cordiverse/cordis)。
+
+EPScheduler 是面向人与智能体（Agent）的调度器。团队可以在画布上绘制工作流，依据 JSON Schema 配置带类型的节点，在安全的测试通道中试运行，发布不可变的修订，并通过 REST API、CLI 或 Webhook 安排调度或触发运行。
+
+> **状态：** 1.0.0 候选发布版。扩展契约见
+> [docs/plugin-spec.md](docs/plugin-spec.zh-CN.md)，
+> 运行时设计见 [docs/architecture.md](docs/architecture.zh-CN.md)，
+> HTTP API 见 [docs/api-contract.md](docs/api-contract.zh-CN.md)，
+> 信任模型见 [SECURITY.md](SECURITY.zh-CN.md)。
+
+## 为什么「一切皆插件」
+
+EPScheduler 只保留最小内核：SQLite 存储、事件、审计、认证与会话、扩展运行时、插件管理器，以及 HTTP、Web 与 CLI 承载壳。业务能力以内置 Cordis 插件提供，共九个：general（`general.*` 节点）、nodes（节点注册表）、assets（代码资源）、jobs（作业、修订、导入导出与 webhook）、runs（运行与日志）、scheduler（定时调度）、catalog（节点与运行时环境目录）、plugins（控制面元数据）与 admin（用户与审计查询）。可停用内置插件的启停状态保存在独立的 `builtin_plugin_state` 表（migration v2），依赖通过 `requires` 声明。`apps/server` 中的组合根只负责装配内核与这些内置插件。节点类型同样是插件：通用节点随本仓库提供，而面向特定组织的节点包可以放在私有 GitHub 仓库中，按 URL 安装。
+
+安装插件即赋予它服务器账号的全部权限；Cordis fiber 只是生命周期边界，不是沙箱。安装第三方代码前请阅读 [SECURITY.md](SECURITY.zh-CN.md)。
+
+## 快速开始
+
+环境要求：Node.js 24+ 与 pnpm 11+。
+
+```bash
+pnpm install
+pnpm build
+pnpm --filter @epscheduler/server start
+```
+
+打开 <http://127.0.0.1:9434>。在全新的数据目录上，本地开发管理员为 `admin` / `admin123`，并会打印一条警告。在将服务暴露到任何网络之前，请先设置 `EPS_ADMIN_USERNAME` 和 `EPS_ADMIN_PASSWORD`。
+
+带自动重建的开发方式：
+
+```bash
+# 终端 1：服务端（构建 SDK/core/general 插件包，并用 tsx 运行）
+pnpm --filter @epscheduler/server dev
+
+# 终端 2：http://127.0.0.1:5173 上的 Vite 开发服务器（代理 /api）
+pnpm --filter @epscheduler/web dev
+```
+
+`pnpm build` 会构建所有工作区包，包括 `apps/web/dist` 中的 Web 控制台。该目录存在时，服务端会托管它，并对非 API 路径应用 SPA 回退。
+
+作业编辑器的节点属性面板为内置 `general.code` 与 `general.script` 隐藏原始 `module_path`/`path` 输入，展示「代码文件 / 脚本文件」区（当前文件名与逻辑路径，或空态），文件位于当前用户的个人作用域。可编辑作业的用户可使用 **上传文件**、**选择已有文件** 或 **在线编辑**（并可通过 **管理我的文件** 前往 `/files`）：本地上传须匹配节点语言的扩展名、为无 NUL 的有效 UTF-8 文本且不超过 512 KiB，保存为 `jobs/<basename>`（代码）或 `scripts/<basename>`（脚本）；同名上传必须经过明确覆盖确认（取消/Esc 不改变文件，确认时使用当前摘要），选择已有文件弹窗通过 `GET /api/assets/code/files` 只列出当前用户自己的文件。作业编辑器中的只读角色只看到当前文件/空态，不显示操作按钮。`general.code` 需要入口函数且只运行该函数；`general.script` 运行整个文件。
+
+**文件管理** 页面（`/files`，导航顺序 35，所有已认证角色）属于内置 `assets` 插件，通过 `web:files` 组件提供（requires `api:assets`）。页面只列出用户自己的文件，支持搜索、加载/错误/重试与空态；包括 viewer、operator 在内的所有角色都可上传到 `files/<basename>`（同样的大小/UTF-8/无 NUL 与同名覆盖确认规则）、按固定路径在线编辑，并在确认后删除（提示使用该文件的作业下次运行可能失败，历史运行不受影响）。`/api/assets/code` 支持自己的文件的 `GET`/`PUT`/`DELETE`，`/api/assets/code/files` 支持 `GET`，均使用 `read` 权限（匿名 401、Cookie 写请求需 CSRF、跨用户访问返回 404 且不泄漏/不修改数据，管理员也一样）；没有独立上传端点；成功 DELETE 审计 `asset.delete`；`web:files`/`api:assets`/assets 插件同时门控页面与 API。测试运行与重试使用发起用户的文件；正式运行与重试（手动、调度器、webhook、retry-failed）及钩子使用最新已发布修订的发布者（`created_by`），与触发者无关。`general.code`/`general.script` 通过 `ctx.userAssets ?? ctx.assets` 解析；提供 `userAssets` 时不会回退到共享/旧文件；发布者已删除或不可用时以 `asset_owner_unavailable` 安全失败。其他节点（例如 `general.command` 的 `cwd`）继续使用共享旧根目录。启动时在管理员种子创建后，会把旧基础根目录文件一次性复制（不覆盖）到符合条件的现有用户（admin/editor 或修订发布者）的个人根，使用标记 `.legacy-assets-migrated-v1`；旧文件保留在磁盘上但个人 API 绝不从基础根目录提供，不新增数据库迁移。文件在运行时读取，因此保存后立即作用于后续运行（包括已发布作业）；在线编辑保留 SHA-256 冲突保护。API、存储、迁移与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#在线代码编辑)。
+
+## CLI
+
+先构建，再运行 `eps` 客户端：
+
+```bash
+pnpm build
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 login \
+  --username admin --password admin123
+
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 health
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 job list
+node apps/cli/bin/eps.js --server http://127.0.0.1:9434 nodetypes
+```
+
+登录会把访问令牌保存到 `~/.eps/config.json`（权限 0600）。CLI 调用同样接受 `EPS_SERVER` 和 `EPS_TOKEN` 环境变量，或者 `--server`/`--token` 参数。用 `eps <command> --help` 查看作业、运行和插件相关操作。如果需要单个二进制文件，可以用 `eps serve` 启动一个服务进程。
+
+CLI 内核提供 `serve`、`login`、`health`、全局 `--server`/`--token` 选项与 `ext` 宿主。内置 CLI 插件模块贡献 `job` 命令组（`jobs`）、`run` 命令组（`runs`）、`nodetypes` 命令（`catalog`）以及 `plugin` 命令组（`plugins`，控制面）。服务端插件可以通过扩展运行时暴露 CLI 命令；用 `eps ext list` 列出，用 `eps ext <pluginId> <command> [args...]` 运行。
+
+内置 CLI 模块的元数据使用英文显示名 `Jobs`、`Runs`、`Catalog` 与 `Plugins`。CLI 面向智能体：帮助文案为简洁的英文祈使句，说明类型、默认值、环境变量与约束；结构化结果输出确定性 JSON（`eps ext` 默认原样打印字符串结果，除非传入 `--json`）；错误保留 HTTP 状态码、稳定错误码与服务端 message，并尽可能附带可操作提示（401 提示登录命令；网络失败提示检查 `--server`/`EPS_SERVER` 及服务是否运行）。命令名、API 端点与 JSON 形状保持不变。
+
+## 插件
+
+- 按 [docs/plugin-spec.md](docs/plugin-spec.zh-CN.md) 的定义，将插件包发布为 GitHub Release，其中包含 `eps-plugins.json`、构建好的 tarball 和 SHA-256 校验和。
+- 先解析仓库，再用确认过的 commit 与摘要安装所选的那一个包：
+
+```bash
+eps plugin resolve https://github.com/acme/eps-plugins
+eps plugin install https://github.com/acme/eps-plugins \
+  --package @acme/eps-plugin-warehouse --ref v1.2.0 \
+  --commit <40-char commit> --sha256 <64-char sha256> --yes
+```
+
+- 一个仓库可以包含同一系列的多个包。安装时始终只选择一个包，绝不会安装整个仓库。
+- 对于无法访问 GitHub 的主机，可以在联网的机器上制作离线包，再到目标主机上安装：
+
+```bash
+eps plugin fetch https://github.com/acme/eps-plugins --ref v1.2.0 --out ./bundle
+eps plugin resolve-bundle ./bundle
+eps plugin install-bundle ./bundle --package @acme/eps-plugin-warehouse \
+  --commit <commit> --sha256 <sha256> --yes
+```
+
+在 Web 控制台中，**插件 → 安装插件**同样支持选择本地离线包文件（`.zip`、`.tgz` 或 `.tar.gz`，最大 64 MiB）。该文件必须包含 `eps-plugins.json` 以及它列出的插件 tarball，可位于压缩包根目录，或位于唯一的顶层文件夹内。选择压缩包并解析后，选择一个包，并在安装前确认来源、版本、校验值与能力说明。
+
+通用飞书集成插件位于 `plugins/feishu`（`@epscheduler/plugin-feishu`），提供 `feishu.message`、`feishu.sheets` 与 `feishu.bitable_read`。它使用 `EPS_FEISHU_APP_ID` 与 `EPS_FEISHU_APP_SECRET` 调用飞书开放平台；配置与节点细节见 [plugins/feishu/README.zh-CN.md](plugins/feishu/README.zh-CN.md)。
+
+Web **插件** 页面仅管理员可访问（其他角色直达时显示无权限视图），只有一个可折叠的 **内置插件** 分组，以扁平列表展示全部九个内置插件（按包名排序）；该分组每次页面加载默认收起（展开状态仅本地、不持久化），折叠按钮使用 `aria-expanded` 并提供键盘支持。第三方插件在其下方直接渲染为扁平、始终可见的列表（按包名排序），没有单独标题或分组；没有时显示轻量提示「还没有安装其他插件」（「安装后会显示在这里。」）。概览文案为「共 N 个插件（内置 M 个）」，有插件失败时追加「，有插件暂不可用」。点击 **详情** 打开抽屉，查看元数据、权限、`requires` 依赖、提供的节点与操作。`PluginInfo.builtin` / `PluginInfo.canDisable` 表达生命周期：对内置插件执行 `rollback` 与 `remove` 始终返回 409 `plugin.builtin_readonly`；仅当 `canDisable: true`（assets、jobs、runs、scheduler、catalog、admin）时允许 `enable`/`disable`，状态持久化到 `builtin_plugin_state`（默认启用；重启后恢复用户选择）。内置插件声明 `requires` 依赖 id：缺少活动依赖时启用返回 409 `plugin.dependency_unavailable`；仍被活动插件依赖时停用返回 409 `plugin.required_by`，不会级联停用。停用内置插件会释放派生 id，因此不同包名但派生 id 相同的外部包（例如 `@acme/plugin-jobs` → `jobs`）可以替换它；替换插件只提供自己的 `/api/ext/api/<id>/*` 路由、`/ext/<id>/*` 页面与 `eps ext` 命令，不恢复内置宿主路由或编译页面。外部替换插件活动期间重新启用该内置插件返回 409 `plugin.extension_id_conflict`；同名包安装仍返回 409 `plugin.builtin_name_reserved`。插件详情抽屉列出 `requires` 依赖（只读内置插件也显示），依赖/冲突错误展示后端 message 与 details。`GET /api/plugins` 对所有已登录角色可读；插件生命周期写操作仍仅限 admin。
+
+详情抽屉还包含 **组件**（`plugin-components`）区域，按 node、web、api、cli 显示每个组件的 label、类型标签（节点/页面/接口/命令）、id 与开关。组件来自节点定义（`node:<code>`）、扩展 Web 页面（`web:<pageId>`）、扩展 CLI 命令（`cli:<name>`）、API 路由组（`api:<first segment>`，需要时显式归组）与声明式内置 Web 页面；每个 `PluginInfo` 共 17 个字段（含 `components`），每个组件包含 `requires` 在内的 6 个字段。组件依赖默认规则：同插件存在 `api:<suffix>` 时 `web:<suffix>` 依赖它，`node:*` 依赖同插件全部 `api:*`；贡献可额外声明 `componentRequires`。开关调用 `POST /api/plugins/components/enable|disable`（仅 admin；请求体 `{name, component}`），不会卸载父插件，状态持久化在 `plugin_component_state`（migration v3；默认启用，重启恢复，父插件停用/启用后保持；v3 之后不再新增 migration）。组件启停带依赖与占用校验：停用仍被启用组件依赖的组件返回 409 `plugin.component_required_by`；停用被任何已发布修订或 pending/running 运行引用的节点组件返回 409 `plugin.component_in_use`（不终止运行）；启用缺少依赖返回 409 `plugin.component_dependency_unavailable`；插件级启停也校验组件依赖（`plugin.required_by` 带 `componentDependents`，`plugin.dependency_unavailable` 的 API details 包含 `componentMissing`；Web toast 仅拼接 `缺少依赖：missing`，missing 已包含组件 id）。停用组件会立即隐藏其 Web/CLI/API/节点目录接口面，启用后恢复；只读组件（例如 `web:plugins`）显示「不可停用（只读）」，父插件停用时开关禁用并提示先启用插件，错误展示 message 与 details。组件行显示 `依赖：<labels/ids>`（只读插件也显示）。依赖校验也会在 `install`/`install-bundle`/`install-upload` 激活包时、`rollback` 以及启动时执行：安装失败回滚为可移除的 failed/非活动记录，回滚失败恢复上一活动版本，启动时缺少依赖的外部插件置为 failed/disabled，缺少依赖的内置组件在 `plugin_component_state` 中持久化为 disabled。
+
+插件还可以通过宿主 `ctx.extensions` 服务提供运行时扩展：`/api/ext/api/<pluginId>/*` 下的 HTTP API 路由、由插件包 `web/` 目录提供并在控制台 iframe 中显示的 Web 页面、通过 `eps ext list` 列出并用 `eps ext <pluginId> <command> [args...]` 运行的 CLI 命令，以及通过 `ctx.extensions.registerSettings` 贡献、由插件自身 Web 页面承载的设置分区。内置插件可通过 `ctx.extensions.registerHostRoute` 注册原始 `/api/*` 路径（以及公共 webhook 路径）的完整宿主路由；外部插件不能。Web 控制台在外部插件 iframe 页面旁保留 jobs、runs、catalog、assets（文件管理）、plugins 与 admin 内置插件的编译期 React 页面（`/jobs`、`/jobs/new`、`/runs`、`/catalog`、`/files`、`/plugins`、`/settings`）；设置页（`/settings`，导航「设置」；旧 `/system` 链接重定向到 `/settings` 并保留查询参数与 hash）在 `admin` 内置插件及其 `web:system` 组件启用时对所有已登录角色可用；内部页面 id 仍为 `system`，归 admin 插件所有。admin 看到内置分区系统概览、用户管理、操作记录及插件设置分区；非 admin 只看到插件设置分区，默认选中第一个插件分区，`?tab=info|users|audit`（以及未知或隐藏的 tab）回退到第一个插件分区；没有插件分区时显示 `settings-empty` 状态（「暂无可配置的设置」/「目前没有可配置的插件设置。」）且不发起管理 API 调用。所有已登录用户都可以在右上角用户菜单通过 **修改密码** 修改自己的登录密码：校验原密码，新密码只要求至少 6 个字符；当前会话保持有效、该用户其他会话全部失效，并记录 `auth.password.change` 审计。插件分区由 `GET /api/ext/settings` 列出（仅活动插件且被引用 Web 页面组件启用），在 iframe 中嵌入插件自有页面，设置 UI 与持久化归插件所有。被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，在设置页可用且设置列表成功加载后隐藏于主导航；设置加载失败或 admin 插件 / `web:system` 不可用时外部导航 fail-open（入口保持显示）。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面不受导航隐藏影响，未被引用的外部页面仍在导航中。插件生命周期/组件操作与用户切换后刷新设置与扩展页面缓存。插件提供的账号设置（如「账号设置」）通过「设置 → 账号设置」进入，不再新增主导航账号入口；该整合不新增数据库、密钥或账号迁移。账号设置页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）。根路径 `/` 与不可用页面会依次兜底到当前角色与插件状态下第一个可用内置页、第一个外部 iframe 页，全部没有时显示内核空态。内置页面只有父插件 active 且 `web:<pageId>` 组件启用时才可用（例如 `web:jobs`、`web:job-editor`、`web:files`、`web:system`；`web:plugins` 只读）。组件门控还会过滤扩展页面与 CLI 命令，并使停用的 API/节点组件返回 404 或报告 `node_type_unknown`。个人账号不再属于核心功能；提供账号类能力的插件自行负责其存储、API 与页面。扩展契约见 [docs/plugin-spec.md](docs/plugin-spec.zh-CN.md#扩展运行时)，内核与内置插件布局见 [docs/architecture.md](docs/architecture.zh-CN.md#内置插件)，端点、错误码与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件扩展)，组件控制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件组件)。
+
+私有仓库需要在获取端机器上配置 `EPS_GITHUB_TOKEN`（或使用系统 git 凭据助手）；令牌绝不会写入离线包、数据库或日志。迁移旧部署及插件编写资料见 [docs/migration.md](docs/migration.zh-CN.md)，相关资料位于 [packages/plugin-kit/README.zh-CN.md](packages/plugin-kit/README.zh-CN.md) 与 [plugins/general/README.zh-CN.md](plugins/general/README.zh-CN.md)。
+
+## Cron 调度与节点提示
+
+调度器的 `cron` 调度类型使用 croner：支持标准 5 段（分 时 日 月 周）与 croner 可选的 6 段（含秒），表达式按作业时区运行；7 段或非法表达式会以 `invalid_cron` issue 拒绝。启用作业现在会校验当前草稿的调度：Cron 非法或时区未知时返回 422 `validation_failed`（`details.issues` 分别为 `invalid_cron` / `invalid_timezone`），作业保持禁用且不产生 `nextRunAt`。调度器以事务方式认领到期的 cron 运行，启动真实运行、推进 `nextRunAt`，并避免同一发生的重复触发。作业编辑器中的运行方式明确提供 **Cron 定时** 选项；选中后始终显示 Cron 表达式输入（含快捷预设与所选时区下未来三次运行预览）。非法 Cron 表达式或时区会在 Web 端阻止保存、检查、发布与运行。
+
+节点配置 Schema 的 `description` 是面向智能体/API/CLI 的完整技术文档，Web 表单与 Tooltip 都不渲染它；可选字符串扩展 `x-help` 承载可操作的简洁 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明；在字段 label 旁以信息图标和 hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填星号、校验错误与 loading 状态仍就地展示。general 的 7 个节点共提供 60 处 `x-help`，`@epscheduler/plugin-feishu` 1.0.3 的 3 个节点共提供 24 处 `x-help`；完整 `description` 保留给智能体。账号设置类插件在帮助文案与空态链接中指向「设置 → 账号设置」，并用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区。外部插件若希望 Web 显示提示需自行添加 `x-help`。Web 文案面向人工操作者，使用简洁的简体中文，统一术语为作业/节点/运行/修订/连线/插件/设置（画布节点称「节点」而非「步骤」）；CLI 文案面向智能体，使用英文。具体约定见 [docs/architecture.md](docs/architecture.zh-CN.md#web-与-cli-承载壳)。
+
+## 配置
+
+服务端环境变量：
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `EPS_DATA_DIR` | `./data` | SQLite 数据库、日志、产物、已安装的插件 |
+| `EPS_ASSETS_DIR` | `<dataDir>/assets` | 资产根目录：`users/<userId>/` 下的个人文件，以及共享资产消费者使用的旧版共享根目录 |
+| `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP 监听地址与端口 |
+| `EPS_WEB_DIST` | 自动探测 `apps/web/dist` | 构建好的 Web 控制台目录 |
+| `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123`（仅限本地） | 首次启动时的管理员；任何真实部署都应修改 |
+| `EPS_COOKIE_SECURE` | 未设置 | 通过 HTTPS 提供服务时设为 `1` |
+| `EPS_VERSION` | `1.0.0` | 上报的主机版本与插件兼容性判断基准 |
+| `EPS_TIMEZONE` | `Asia/Shanghai` | 默认调度时区 |
+| `EPS_GITHUB_TOKEN` | 未设置 | 用于读取私有 GitHub 插件仓库的只读令牌 |
+| `EPS_GITHUB_API_BASE` | `https://api.github.com` | 兼容 GitHub 的 API 基址（测试 / 企业镜像） |
+| `EPS_SCHEDULER_DISABLED` | 未设置 | 设为 `1` 后启动时不运行调度循环 |
+| `EPS_SCHEDULER_TICK_MS` | `1000` | 调度器轮询间隔 |
+| `EPS_PLUGIN_ACTIVATION_TIMEOUT_MS` | `10000` | 插件 fiber 激活超时时间 |
+| `EPS_TRUST_PROXY` | 未设置 | 位于可信反向代理之后时设为 `1`（或可信代理列表），以便正确记录客户端 IP 并执行限流 |
+| `EPS_PYTHON` | `python3`（Windows 上为 `python`） | `general.code` / `general.script` 节点默认使用的 Python 解释器 |
+| `EPS_NODE` | 运行服务端的 Node.js 二进制文件 | JavaScript / TypeScript 代码与脚本默认使用的 Node.js 运行时 |
+| `EPS_RUNTIME_ENVS` | 未设置 | 节点表单可选命名运行环境的 JSON 映射，例如 `{"python":{"生产环境":"/opt/app/venv/bin/python"},"node":{"Node 20":"/usr/local/bin/node20"}}` |
+| `EPS_FEISHU_APP_ID` / `EPS_FEISHU_APP_SECRET` | 未设置 | 通用飞书插件（`@epscheduler/plugin-feishu`）使用的飞书应用凭据 |
+| `EPS_FEISHU_BASE_URL` | `https://open.feishu.cn` | 飞书插件使用的飞书/Lark 开放平台 API 基址 |
+| `EPS_SECRET_<KEY>` | 未设置 | 供 `secret://<key>` 引用的密钥值（例如 `EPS_SECRET_WAREHOUSE_TOKEN`） |
+
+节点的 `secret` 引用可写成 `secret://name`、`secret:name` 或纯 `name`。密钥值从内存或环境变量中解析，绝不持久化；不要把密钥写进节点输出、日志或导出的作业 YAML。
+
+`general.code` 与 `general.script` 节点支持 Python、JavaScript 和 TypeScript。可以选择语言，并可选地指定已配置的运行环境（例如 Python 虚拟环境）；运行环境留空时使用 `EPS_PYTHON` / `EPS_NODE` 或平台默认值。TypeScript 通过 Node 24 内置的类型转换运行，因此不支持 `tsconfig` 路径别名与 JSX。选定的运行环境是一个可执行文件名或路径（不是带附加参数的 shell 命令）。
+
+## API 与实时事件
+
+完整的 HTTP 契约见 [docs/api-contract.md](docs/api-contract.zh-CN.md)。浏览器端认证使用 HttpOnly 会话 Cookie 加 CSRF 请求头，CLI 与智能体使用 Bearer 令牌。运行、节点、日志和插件的实时更新通过 `GET /api/events`（SSE）提供。最小内核提供健康检查、认证、插件目录与管理、扩展端点、系统信息/统计和事件；其余宿主路由由内置插件注册（assets 代码资源与个人文件管理、jobs 作业/修订/导入/webhook、runs 运行、catalog 节点与运行时环境目录、admin 用户/审计；scheduler 无路由，plugins 仅元数据），内置插件停用后其路由返回 404。`/api/health`、`POST /api/auth/login` 与携带 token 的 webhook 是公开端点；其余所有 API 端点都要求已认证的会话。
+
+## 仓库结构
+
+| 路径 | 用途 |
+|---|---|
+| `packages/sdk` | 公共类型：领域契约、节点定义、插件清单 |
+| `packages/core` | 最小内核、九个内置插件、插件管理器、HTTP API 与各功能服务实现 |
+| `packages/plugin-kit` | 插件清单 / 索引校验、tarball 安全打包与解压、作者测试辅助工具 |
+| `plugins/general` | 默认的通用工作流节点包（内置 general 插件） |
+| `plugins/feishu` | 通用飞书集成节点包（消息、电子表格、多维表格读取） |
+| `examples` | 单包与多包插件仓库模板 |
+| `apps/server` | 服务端组合根 |
+| `apps/cli` | `eps` CLI 内核与内置 `jobs`/`runs`/`catalog`/`plugins` 命令模块 |
+| `apps/web` | React + Vite 控制台壳、内置插件页注册表与外部 iframe 宿主 |
+| `tests` | 独立的黑盒、插件、迁移与 Playwright 测试 |
+| `docs` | 架构、API 契约、插件规范、迁移指南 |
+
+## 测试
+
+```bash
+pnpm install
+pnpm build                 # 构建工作区包与 apps/web/dist
+pnpm typecheck
+pnpm test                 # 包测试 + 独立黑盒测试套件
+pnpm scan:public          # 发布卫生扫描（可通过环境变量提供可选的私有拒绝词清单）
+
+# 浏览器端到端测试（在 tests/ 下安装自己的测试依赖）
+cd tests && npm ci && npm run e2e
+```
+
+运行 `pnpm scan:public` 或在公开发布前执行带 `--history` 的扫描时，可以把 `EPS_DENYLIST_FILE`（位于本仓库之外）设为一个私有用语清单，每行一个词。私有迁移演练见 [docs/migration.md](docs/migration.zh-CN.md)，使用外部的私有输入。
+
+## 贡献与安全
+
+开发流程见 [CONTRIBUTING.md](CONTRIBUTING.zh-CN.md)，信任模型与漏洞报告流程见 [SECURITY.md](SECURITY.zh-CN.md)。
+
+## 许可证
+
+[MIT](LICENSE)

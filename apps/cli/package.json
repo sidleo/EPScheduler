@@ -1,0 +1,30 @@
+{
+  "name": "@epscheduler/cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "eps command line client for EPScheduler",
+  "bin": {
+    "eps": "./bin/eps.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run --root ../.. apps/cli/tests"
+  },
+  "dependencies": {
+    "@epscheduler/server": "workspace:*",
+    "commander": "^15.1.0",
+    "@epscheduler/core": "workspace:*",
+    "@epscheduler/sdk": "workspace:*"
+  }
+}

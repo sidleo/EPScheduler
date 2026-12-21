@@ -1,0 +1,73 @@
+{
+  "name": "@epscheduler/plugin-general",
+  "version": "1.0.0",
+  "description": "EPScheduler general purpose workflow nodes",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "epscheduler": ">=1.0.0 <2"
+  },
+  "epscheduler": {
+    "apiVersion": 1,
+    "displayName": "通用节点",
+    "description": "提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点",
+    "permissions": [
+      "subprocess",
+      "network"
+    ],
+    "nodes": [
+      {
+        "code": "general.noop",
+        "displayName": "空操作"
+      },
+      {
+        "code": "general.condition",
+        "displayName": "条件判断"
+      },
+      {
+        "code": "general.glue",
+        "displayName": "汇合"
+      },
+      {
+        "code": "general.http_request",
+        "displayName": "HTTP 请求"
+      },
+      {
+        "code": "general.code",
+        "displayName": "代码"
+      },
+      {
+        "code": "general.script",
+        "displayName": "脚本"
+      },
+      {
+        "code": "general.command",
+        "displayName": "命令"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@epscheduler/plugin-kit": "workspace:*",
+    "@epscheduler/sdk": "workspace:*",
+    "@types/node": "^24.19.5",
+    "cordis": "4.0.0-rc.16",
+    "typescript": "5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,161 @@
+/* EPScheduler 设计令牌 —— 暖纸编辑风与 DESIGN.md 一一对应，组件样式不写裸色值 */
+:root {
+  /* 暖纸画布与表面 */
+  --color-bg: #fcfaf8;
+  --color-bg-subtle: #f7f3ef;
+  --color-surface: #ffffff;
+  --color-surface-hover: #f7f3ef;
+  --color-surface-active: #f0ebe5;
+  --color-border: #f0ebe5;
+  --color-border-strong: #e8e2da;
+  --color-control-border: #8f877f;
+
+  /* 墨色文本阶梯（保证正文/说明对比度，不把浅灰用于正文） */
+  --color-text: #1a1a1a;
+  --color-text-secondary: #4a4a4a;
+  --color-text-tertiary: #666666;
+  --color-text-disabled: #6b6b6b;
+  --color-text-inverse: #ffffff;
+
+  /* 主强调：墨黑药丸主操作；橙色只用于焦点与点缀 */
+  --color-primary: #111111;
+  --color-primary-hover: #2b2b2b;
+  --color-primary-active: #000000;
+  --color-primary-soft: #f0ebe5;
+  --color-primary-border: #d8d1c8;
+  --color-focus: #fb8147;
+
+  /* 语义色（浅底 + 可读深色文字） */
+  --color-danger: #c0362c;
+  --color-danger-hover: #a62d25;
+  --color-danger-active: #8f241e;
+  --color-danger-soft: #fcedea;
+  --color-danger-border: #f1bdb6;
+
+  --color-warning: #8a5300;
+  --color-warning-hover: #744600;
+  --color-warning-soft: #fff4e2;
+  --color-warning-border: #f0d39a;
+
+  --color-success: #1f6f2e;
+  --color-success-hover: #195b25;
+  --color-success-soft: #edf6ea;
+  --color-success-border: #cfe8c8;
+
+  --color-info: #1d4ed8;
+  --color-info-hover: #1a44bb;
+  --color-info-soft: #eef4ff;
+  --color-info-border: #c7d8fb;
+
+  --color-neutral: #4a4a4a;
+  --color-neutral-soft: #f0ede8;
+  --color-neutral-border: #ddd6cc;
+
+  --color-overlay: rgba(20, 16, 12, 0.42);
+  --color-mask: rgba(20, 16, 12, 0.42);
+  --color-disabled-bg: #f2eee9;
+  --color-disabled-text: #6b6b6b;
+  --color-disabled-border: #e8e2da;
+  --color-topbar: rgba(252, 250, 248, 0.92);
+  --color-hover-wash: rgba(20, 16, 12, 0.04);
+  --color-code-inline-bg: #eceeef;
+  --color-code-inline-text: #3f4046;
+  --color-code-text: #383a42;
+  --color-login-wash: #f5eee6;
+  --color-shadow-button: rgba(20, 16, 12, 0.18);
+  --color-shadow-danger: rgba(192, 54, 44, 0.22);
+  --color-table-head: #faf7f3;
+
+  /* 字型：系统无衬线 + 等宽数字，不引入外部字体 */
+  --font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "MiSans", "Noto Sans SC",
+    "Microsoft YaHei", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", "SF Mono", "Cascadia Mono", Consolas,
+    "Liberation Mono", Menlo, monospace;
+  --font-display: "LXGW WenKai TC", "Kaiti SC", "STKaiti", "PingFang SC", serif;
+
+  --text-page-title: 30px;
+  --text-section: 18px;
+  --text-subsection: 14px;
+  --text-body: 14px;
+  --text-small: 13px;
+  --text-caption: 12px;
+  --text-code: 12px;
+
+  /* 间距（4px 基准） */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* 圆角：小控件 8–12，卡片 16–24，pill 999 */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  /* 阴影：静止卡片扁平无重影，悬停/浮层才抬起 */
+  --shadow-xs: 0 1px 2px rgba(26, 22, 18, 0.03);
+  --shadow-sm: 0 8px 28px rgba(26, 22, 18, 0.08);
+  --shadow-md: 0 4px 24px rgba(20, 16, 12, 0.08), 0 1px 4px rgba(20, 16, 12, 0.04);
+  --shadow-focus: 0 0 0 3px rgba(251, 129, 71, 0.28);
+
+  /* 布局 */
+  --layout-sidebar: 216px;
+  --layout-sidebar-collapsed: 60px;
+  --layout-topbar: 56px;
+  --layout-page-pad: 24px;
+  --layout-editor-palette: 220px;
+  --layout-editor-inspector: 330px;
+  --layout-content-max: 1600px;
+  --z-header: 20;
+
+  /* 动效 */
+  --motion-fast: 140ms ease;
+  --motion-base: 220ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* React Flow 变量对接：暖纸画布、白卡、墨色选中 */
+  --xy-background-color: #faf7f3;
+  --xy-edge-stroke-default: #c9c0b5;
+  --xy-edge-stroke-selected-default: #1a1a1a;
+  --xy-connectionline-stroke-default: #fb8147;
+  --xy-node-background-color-default: #ffffff;
+  --xy-node-border-default: 1px solid #e8e2da;
+  --xy-node-boxshadow-selected-default: 0 0 0 2px #1a1a1a;
+  --xy-controls-button-background-color-default: #ffffff;
+  --xy-controls-button-background-color-hover-default: #f7f3ef;
+  --xy-controls-button-color-default: #4a4a4a;
+  --xy-controls-button-border-color-default: #e8e2da;
+  --xy-minimap-background-color-default: #ffffff;
+  --xy-minimap-mask-background-color-default: rgba(26, 22, 18, 0.08);
+  --xy-minimap-mask-stroke-color-default: #d8d1c8;
+  --xy-attribution-background-color-default: transparent;
+  --xy-selection-background-color-default: rgba(251, 129, 71, 0.1);
+  --xy-selection-border-default: 1px dashed #fb8147;
+}
+
+@media (max-width: 1199px) {
+  :root {
+    --layout-page-pad: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms linear;
+    --motion-base: 0ms linear;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

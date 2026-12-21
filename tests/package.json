@@ -1,0 +1,16 @@
+{
+  "name": "epscheduler-blackbox-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "独立黑盒契约 / 插件安装 / Playwright E2E / 迁移对拍测试（不属于 pnpm workspace，不参与产品构建）",
+  "scripts": {
+    "install:browsers-check": "playwright --version",
+    "e2e": "node ./e2e/run-e2e.mjs",
+    "e2e:raw": "playwright test -c ./playwright.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.60.0",
+    "yaml": "^2.9.1"
+  }
+}
