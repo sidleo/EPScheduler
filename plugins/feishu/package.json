@@ -1,6 +1,6 @@
 {
   "name": "@epscheduler/plugin-feishu",
-  "version": "1.0.3",
+  "version": "1.2.1",
   "description": "Generic Feishu workflow nodes for EPScheduler",
   "license": "MIT",
   "type": "module",
@@ -21,7 +21,7 @@
   "epscheduler": {
     "apiVersion": 1,
     "displayName": "飞书节点",
-    "description": "发送飞书消息、读写飞书电子表格与读取多维表格的通用节点",
+    "description": "发送飞书消息、读写飞书电子表格与读写飞书多维表格的通用节点",
     "permissions": [
       "network",
       "host-environment"
@@ -38,6 +38,10 @@
       {
         "code": "feishu.bitable_read",
         "displayName": "读取飞书多维表格"
+      },
+      {
+        "code": "feishu.bitable_write",
+        "displayName": "写入飞书多维表格"
       }
     ]
   },

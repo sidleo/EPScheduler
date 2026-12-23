@@ -77,7 +77,7 @@ describe('个人资源运行时身份隔离（test=发起人 / real=revision pub
 
     const draft = makeDraft({
       graph: {
-        nodes: [{ nodeKey: 'code', typeCode: 'general.code', title: 'shared path code', config: { language: 'python', module_path: rel, entry: 'run' } }],
+        nodes: [{ nodeKey: 'code', typeCode: 'general.code', title: 'shared path code', config: { language: 'python', module_path: rel, entry: 'run', test_mode: 'execute' } }],
         edges: [],
         hooks: [],
       },

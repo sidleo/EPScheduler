@@ -181,10 +181,20 @@ confirm the source, version, checksum and capabilities before installation.
 
 A generic Feishu integration plugin lives in `plugins/feishu`
 (`@epscheduler/plugin-feishu`) and provides `feishu.message`,
-`feishu.sheets` and `feishu.bitable_read`. It calls the Feishu Open Platform
-with `EPS_FEISHU_APP_ID` and `EPS_FEISHU_APP_SECRET`; see
+`feishu.sheets`, `feishu.bitable_read` and `feishu.bitable_write`. It calls the Feishu Open Platform
+with `EPS_FEISHU_APP_ID` and `EPS_FEISHU_APP_SECRET`. `feishu.bitable_write` writes an upstream object array; full mode rejects an empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental mode rejects rows with missing/empty update keys, before reading or modifying the target table. Its test channel runs the same local checks and only previews. See
 [plugins/feishu/README.md](plugins/feishu/README.md) for setup and node
 details.
+
+The built-in general node pack in `plugins/general` (`@epscheduler/plugin-general` 1.2.1)
+provides thirteen nodes: no-op, condition, field mapping (`general.glue`), HTTP request,
+code, script, command, personal file list/read/write, table row transforms, and
+synchronous sub-job `job_call`/`foreach` nodes. `general.code` previews by default in
+the test channel (`test_mode=skip`); `general.script` injects `EPS_PARAM_*` variables
+only when `pass_params_env=true`, optionally restricted by `params_env_keys`.
+`general.http_request` supports secret-backed `auth` (`bearer`/`basic`/`header`/`query`)
+resolved through `ctx.secrets`, never plaintext tokens in headers. See
+[plugins/general/README.md](plugins/general/README.md) for node details.
 
 The Web **Plugins** page (admin-only; direct access by other roles shows the
 no-permission view) has one collapsible **内置插件** group containing all
@@ -345,9 +355,10 @@ tooltip guidance (format, example, default or consequence), a single line
 typically at most 60 characters rather than a paragraph, and is shown next to
 the field label as an info icon with a Tooltip on hover/focus; optional short
 `placeholder` text provides inline examples, while required markers,
-validation errors and loading states stay inline. The seven general nodes
-provide 60 `x-help` entries, and `@epscheduler/plugin-feishu` 1.0.3 provides
-24 `x-help` entries across its three nodes, while full
+validation errors and loading states stay inline. The thirteen general nodes
+provide 98 runtime `x-help` entries (96 definitions; shared language/runtime hints
+counted on both code and script), and `@epscheduler/plugin-feishu` 1.2.1 provides
+39 `x-help` entries across its four nodes, while full
 `description` text is preserved for agents. Account-settings plugins point
 their help text and empty-state links to 设置 → 账号设置 via
 `/settings?tab=plugin:<pluginId>:<id>`. External plugins should add
@@ -418,8 +429,8 @@ webhooks are public; all other API endpoints require an authenticated session.
 | `packages/sdk` | Public types: domain contract, node definitions, plugin manifest |
 | `packages/core` | Minimal kernel, nine built-in plugins, plugin manager, HTTP API and feature service implementations |
 | `packages/plugin-kit` | Plugin manifest/index validation, safe tarball packing/extraction, author test helpers |
-| `plugins/general` | Default generic workflow node pack (built-in general plugin) |
-| `plugins/feishu` | Generic Feishu integration node pack (messages, sheets, Bitable read) |
+| `plugins/general` | Default generic workflow node pack (built-in general plugin, 13 nodes) |
+| `plugins/feishu` | Generic Feishu integration node pack (messages, sheets, Bitable read/write, 4 nodes) |
 | `examples` | Single- and multi-package plugin repository templates |
 | `apps/server` | Server composition root |
 | `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules |

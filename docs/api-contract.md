@@ -424,8 +424,8 @@ inline. `x-help` is actionable, concise tooltip guidance (format, example,
 default or consequence), a single line typically at most 60 characters rather
 than a paragraph. Optional short `placeholder` values give inline examples
 (for example a URL, path or identifier). Built-in schemas use `x-help`
-(general's seven nodes: 60 entries; `@epscheduler/plugin-feishu` 1.0.3's
-three nodes: 24 entries), while full `description` text is preserved;
+(general's thirteen nodes: 98 entries [96 definitions; shared language/runtime hints
+counted on both code and script]; `@epscheduler/plugin-feishu` 1.2.1's four nodes: 39 entries), while full `description` text is preserved;
 external plugins add `x-help` when they want Web hints.
 These hints do not change JSON Schema validation. Node validation and
 execution contexts receive `userId` (the acting user for validation and test
@@ -447,7 +447,7 @@ return 401). All other plugin management endpoints require `admin`.
   `enabled`/`status` reflect their current state (default enabled/active) and
   persist for disableable built-ins. They are never written to `plugins` or
   `plugin_versions`. Default built-ins are
-  `@epscheduler/plugin-general` (order 0, `canDisable: false`, seven
+  `@epscheduler/plugin-general` (order 0, `canDisable: false`, thirteen
   `general.*` nodes), `@epscheduler/plugin-nodes` (order 10,
   `canDisable: false`), `@epscheduler/plugin-assets` (order 20, `canDisable: true`),
   `@epscheduler/plugin-jobs` (order 30, `canDisable: true`, requires `nodes`,
@@ -675,8 +675,10 @@ Component ids and dependencies are derived from contributions:
 The default built-ins expose:
 
 - general: `node:general.code`, `node:general.command`,
-  `node:general.condition`, `node:general.glue`, `node:general.http_request`,
-  `node:general.noop`, `node:general.script` (all `requires: []`);
+  `node:general.condition`, `node:general.file_list`, `node:general.file_read`,
+  `node:general.file_write`, `node:general.foreach`, `node:general.glue`,
+  `node:general.http_request`, `node:general.job_call`, `node:general.noop`,
+  `node:general.rows_transform`, `node:general.script` (all `requires: []`);
 - nodes and scheduler: no components;
 - assets: `web:files` ("文件管理") requires `['api:assets']`; `api:assets`
   has `requires: []`;

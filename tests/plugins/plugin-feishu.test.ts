@@ -5,7 +5,7 @@
  * - 覆盖：清单/节点目录/schema、feishu.message 校验与 skip/send/真实发送/错误映射/脱敏、
  *   feishu.sheets metainfo/read/replace/clear（值转换、range 优先级、last_col 清理旧行、skip_if_same、
  *   min/max、sync_filter_range、测试通道预览不发请求）、feishu.bitable_read（field_names/filter/分页/max_records/
- *   output_key/重复 token 终止）、缺凭据与 token 缓存。
+ *   output_key/重复 token 终止）、feishu.bitable_write（新节点 schema/空行拒绝/测试预览）、缺凭据与 token 缓存。
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -18,7 +18,7 @@ import { REPO_ROOT, startInstance, TEST_ADMIN, waitFor, type ServerInstance } fr
 import { startFakeFeishu, type FakeFeishu } from '../helpers/fake-feishu.ts'
 
 const PKG = '@epscheduler/plugin-feishu'
-const VERSION = '1.0.3'
+const VERSION = '1.2.1'
 const APP_ID = 'cli_fake_test_app'
 const APP_SECRET = 'fake_app_secret_value_9f3a7c'
 const TOKEN_PREFIX = 'fake-tenant-token'
@@ -198,7 +198,7 @@ function expectNoSecretOrToken(errorText: string): void {
 }
 
 describe('插件安装与节点目录（飞书）', () => {
-  it('离线安装 1.0.3：安装信息、3 个 feishu 节点、展示名/sideEffects/plugin meta、严格 schema 且无 lark_app', async () => {
+  it('离线安装 1.2.1：安装信息、4 个 feishu 节点、展示名/sideEffects/plugin meta、严格 schema 且无 lark_app', async () => {
     const plugins = await admin.get('/api/plugins')
     expect(plugins.status, describeResponse(plugins)).toBe(200)
     const info = plugins.body.items.find((p: any) => p.name === PKG)
@@ -211,15 +211,15 @@ describe('插件安装与节点目录（飞书）', () => {
       status: 'active',
       error: null,
       displayName: '飞书节点',
-      description: '发送飞书消息、读写飞书电子表格与读取多维表格的通用节点',
+      description: '发送飞书消息、读写飞书电子表格与读写飞书多维表格的通用节点',
       permissions: ['network', 'host-environment'],
     })
-    expect([...info.nodes].map((n: any) => n.code).sort()).toEqual(['feishu.bitable_read', 'feishu.message', 'feishu.sheets'])
+    expect([...info.nodes].map((n: any) => n.code).sort()).toEqual(['feishu.bitable_read', 'feishu.bitable_write', 'feishu.message', 'feishu.sheets'])
 
     const nt = await admin.get('/api/nodetypes')
     expect(nt.status, describeResponse(nt)).toBe(200)
     const feishuNodes = nt.body.items.filter((i: any) => String(i.code).startsWith('feishu.'))
-    expect(feishuNodes.map((i: any) => i.code).sort()).toEqual(['feishu.bitable_read', 'feishu.message', 'feishu.sheets'])
+    expect(feishuNodes.map((i: any) => i.code).sort()).toEqual(['feishu.bitable_read', 'feishu.bitable_write', 'feishu.message', 'feishu.sheets'])
 
     const expected: Record<string, { displayName: string; sideEffects: boolean; props: string[] }> = {
       'feishu.message': {
@@ -240,6 +240,14 @@ describe('插件安装与节点目录（飞书）', () => {
         sideEffects: false,
         props: ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key'],
       },
+      'feishu.bitable_write': {
+        displayName: '写入飞书多维表格',
+        sideEffects: true,
+        props: [
+          'rows', 'app_token', 'table_id', 'write_mode', 'update_keys', 'sort_field', 'sort_desc',
+          'expect_rows', 'min_rows', 'max_rows', 'allow_empty', 'preview_limit', 'timezone',
+        ],
+      },
     }
     for (const item of feishuNodes) {
       const exp = expected[item.code]!
@@ -259,11 +267,12 @@ describe('插件安装与节点目录（飞书）', () => {
       expect(JSON.stringify(item.configSchema), `${item.code} schema 不应含 lark_app`).not.toContain('lark_app')
     }
 
-    // task-87：3 个 feishu 节点关键字段含精简 x-help（非空单行 <=60 字）；完整技术 description 保留
+    // task-87：4 个 feishu 节点关键字段含精简 x-help（非空单行 <=60 字）；完整技术 description 保留
     const helpFields: Record<string, string[]> = {
       'feishu.message': ['chat_id', 'text', 'card', 'test_mode'],
       'feishu.sheets': ['spreadsheet_token', 'sheet_name', 'op', 'range', 'values', 'min_rows', 'max_rows'],
       'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key'],
+      'feishu.bitable_write': ['rows', 'app_token', 'table_id', 'write_mode', 'update_keys', 'expect_rows', 'min_rows', 'max_rows', 'allow_empty', 'timezone'],
     }
     for (const item of feishuNodes) {
       const props = item.configSchema.properties ?? {}
@@ -279,6 +288,20 @@ describe('插件安装与节点目录（飞书）', () => {
         expect(prop.description, `${item.code}.${field} description 不应被 x-help 替换`).not.toBe(prop['x-help'])
       }
     }
+    function countHelpKeys(value: unknown): number {
+      if (Array.isArray(value)) return value.reduce((sum, item) => sum + countHelpKeys(item), 0)
+      if (value && typeof value === 'object') {
+        return Object.entries(value as Record<string, unknown>).reduce(
+          (sum, [key, child]) => sum + (key === 'x-help' ? 1 : 0) + countHelpKeys(child),
+          0,
+        )
+      }
+      return 0
+    }
+    expect(
+      countHelpKeys(feishuNodes.map((item: any) => item.configSchema)),
+      'feishu 4 节点运行时下发 x-help 字段总数',
+    ).toBe(39)
 
     // 旧含 lark_app 草稿校验应失败（not allowed）
     const jobCode = uniqueCode('feishu-larkapp')
@@ -287,6 +310,7 @@ describe('插件安装与节点目录（飞书）', () => {
       { typeCode: 'feishu.message', config: { chat_id: 'oc_x', text: 'hi', lark_app: 'legacy' } },
       { typeCode: 'feishu.sheets', config: { spreadsheet_token: 'sht_x', sheet_name: 'S', op: 'metainfo', lark_app: 'legacy' } },
       { typeCode: 'feishu.bitable_read', config: { app_token: 'app_x', table_id: 'tbl_x', lark_app: 'legacy' } },
+      { typeCode: 'feishu.bitable_write', config: { rows: [{ name: 'a' }], app_token: 'app_x', table_id: 'tbl_x', lark_app: 'legacy' } },
     ]
     for (const lc of legacyCases) {
       const res = await validateNode(admin, jobCode, lc)
@@ -1158,5 +1182,72 @@ describe('feishu.bitable_read 校验、分页与输出', () => {
     expect(r.errorText).toContain('permission denied')
     expect(r.errorText).toContain('log_id=log_bitable_err')
     expectNoSecretOrToken(r.errorText)
+  })
+})
+
+describe('feishu.bitable_write 校验与测试通道预览', () => {
+  it('validate 拒绝空 rows 与非对象行；测试通道只预览不读取/写入多维表格', async () => {
+    const jobCode = uniqueCode('feishu-bw-validate')
+    expect((await admin.post('/api/jobs', { code: jobCode, name: 'bitable write validate' })).status).toBe(201)
+    const invalid: { name: string; config: Record<string, unknown> }[] = [
+      { name: '缺 rows', config: { app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'rows 为空字符串', config: { rows: '', app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'rows 为空白字符串', config: { rows: '   ', app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'rows 行不是对象', config: { rows: ['x'], app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'full 模式 rows 空数组', config: { rows: [], app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'full 模式 rows JSON 空数组', config: { rows: '[]', app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: 'allow_empty 非布尔', config: { rows: [], allow_empty: 'yes', app_token: 'app_x', table_id: 'tbl_x' } },
+      { name: '缺 app_token', config: { rows: [{ name: 'a' }], table_id: 'tbl_x' } },
+      { name: '缺 table_id', config: { rows: [{ name: 'a' }], app_token: 'app_x' } },
+      { name: 'incremental 缺 update_keys', config: { rows: [{ name: 'a' }], app_token: 'app_x', table_id: 'tbl_x', write_mode: 'incremental' } },
+      { name: '非法时区', config: { rows: [{ name: 'a' }], app_token: 'app_x', table_id: 'tbl_x', timezone: 'Mars/Olympus' } },
+    ]
+    for (const c of invalid) {
+      const res = await validateNode(admin, jobCode, { typeCode: 'feishu.bitable_write', config: c.config })
+      expect(res.status, `${c.name} validate：${describeResponse(res)}`).toBe(200)
+      expect(res.body.ok, `${c.name} 应校验失败：${res.text}`).toBe(false)
+      expect((res.body.issues ?? []).some((i: any) => i.level === 'error'), `${c.name} 应有 error issue：${res.text}`).toBe(true)
+    }
+    const valid = await validateNode(admin, jobCode, {
+      typeCode: 'feishu.bitable_write',
+      config: { rows: [{ name: 'a' }], app_token: 'app_x', table_id: 'tbl_x', expect_rows: 1 },
+    })
+    expect(valid.status, describeResponse(valid)).toBe(200)
+    expect(valid.body.ok, `合法配置应通过校验：${valid.text}`).toBe(true)
+    for (const config of [
+      { rows: [], allow_empty: true, app_token: 'app_x', table_id: 'tbl_x' },
+      { rows: [], expect_rows: 0, app_token: 'app_x', table_id: 'tbl_x' },
+    ]) {
+      const res = await validateNode(admin, jobCode, { typeCode: 'feishu.bitable_write', config })
+      expect(res.status, describeResponse(res)).toBe(200)
+      expect(res.body.ok, `显式允许清空的配置应通过校验：${res.text}`).toBe(true)
+    }
+
+    // 测试运行：rows 模板引用上游 rows；测试通道只做本地预览，不发出任何网络请求
+    fake.clearRequests()
+    const previewDraft = makeDraft({
+      graph: {
+        nodes: [
+          { nodeKey: 'seed', typeCode: 'general.noop', title: 'seed', config: { message: 'seed', output: { rows: [{ name: 'a' }] } } },
+          {
+            nodeKey: 'write',
+            typeCode: 'feishu.bitable_write',
+            title: 'write',
+            config: { rows: '${seed.data.rows}', app_token: 'app_test', table_id: 'tbl_test', preview_limit: 1 },
+          },
+        ],
+        edges: [{ fromNodeKey: 'seed', toNodeKey: 'write' }],
+        hooks: [],
+      },
+    })
+    const previewJob = uniqueCode('feishu-bw-preview')
+    expect((await admin.post('/api/jobs', { code: previewJob, name: 'bitable write preview' })).status).toBe(201)
+    expect((await admin.put(`/api/jobs/${previewJob}`, previewDraft)).status).toBe(200)
+    const run = await runAndWait(admin, previewJob, 'test')
+    expect(run.status, `bitable_write 测试预览应成功：${JSON.stringify(run)}`).toBe('success')
+    const writeOut = run.nodes.find((n: any) => n.nodeKey === 'write')?.output
+    expect(writeOut).toMatchObject({ skipped: true, rows: 1, write_mode: 'full', app_token: 'app_test', table_id: 'tbl_test' })
+    expect(writeOut.sample).toEqual([{ name: 'a' }])
+    expect(fake.requests.filter((q) => q.path.includes('/bitable/')), '测试通道预览不得请求多维表格').toHaveLength(0)
   })
 })

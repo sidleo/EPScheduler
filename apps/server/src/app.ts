@@ -304,7 +304,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         .map((d) => d.code)
         .filter((c) => !before.has(c))
       const providerName = typeof mod.PLUGIN_NAME === 'string' ? mod.PLUGIN_NAME : '@epscheduler/plugin-general'
-      const providerVersion = typeof mod.PLUGIN_VERSION === 'string' ? mod.PLUGIN_VERSION : '1.0.0'
+      const providerVersion = typeof mod.PLUGIN_VERSION === 'string' ? mod.PLUGIN_VERSION : '1.2.1'
       ;(ctx.nodes as unknown as { stampProvider: (codes: string[], p: { name: string; version: string }) => boolean }).stampProvider(newCodes, {
         name: providerName,
         version: providerVersion,
@@ -314,7 +314,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         name: providerName,
         version: providerVersion,
         displayName: '通用节点',
-        description: '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点',
+        description: '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点',
         permissions: ['subprocess', 'network'],
         nodes: newCodes.map((code) => ({ code, displayName: ctx.nodes.getInfo(code)?.displayName ?? code })),
         canDisable: false,

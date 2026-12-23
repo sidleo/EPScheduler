@@ -7,14 +7,21 @@ import { buildBundleTgz, buildRelease, echoNode } from '../../../tests/helpers/p
 
 const ADMIN_PASS = 'Builtin-Plugins-Pass-2026!'
 const BUILTIN = '@epscheduler/plugin-general'
-const BUILTIN_DESCRIPTION = '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点'
+const BUILTIN_GENERAL_VERSION = '1.2.1'
+const BUILTIN_DESCRIPTION = '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点'
 const GENERAL_CODES = [
   'general.code',
   'general.command',
   'general.condition',
+  'general.file_list',
+  'general.file_read',
+  'general.file_write',
+  'general.foreach',
   'general.glue',
   'general.http_request',
+  'general.job_call',
   'general.noop',
+  'general.rows_transform',
   'general.script',
 ]
 
@@ -118,9 +125,9 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
     const info = res.body.items[0]
     expect(info).toMatchObject({
       name: BUILTIN,
-      version: '1.0.0',
-      activeVersion: '1.0.0',
-      installedVersions: ['1.0.0'],
+      version: BUILTIN_GENERAL_VERSION,
+      activeVersion: BUILTIN_GENERAL_VERSION,
+      installedVersions: [BUILTIN_GENERAL_VERSION],
       enabled: true,
       status: 'active',
       error: null,
@@ -180,7 +187,7 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
     for (const [action, body] of [
       ['enable', { name: BUILTIN }],
       ['disable', { name: BUILTIN }],
-      ['rollback', { name: BUILTIN, version: '1.0.0' }],
+      ['rollback', { name: BUILTIN, version: BUILTIN_GENERAL_VERSION }],
       ['remove', { name: BUILTIN }],
     ] as const) {
       const res = await api(server.url, admin.token, 'POST', `/api/plugins/${action}`, body)
@@ -310,7 +317,7 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
     // The built-in entry and node catalog are unchanged; nothing reserved was written to the DB.
     const list = await api(server.url, admin.token, 'GET', '/api/plugins')
     expect(list.body.items).toHaveLength(9)
-    expect(list.body.items[0]).toMatchObject({ name: BUILTIN, version: '1.0.0', builtin: true, canDisable: false, enabled: true, status: 'active' })
+    expect(list.body.items[0]).toMatchObject({ name: BUILTIN, version: BUILTIN_GENERAL_VERSION, builtin: true, canDisable: false, enabled: true, status: 'active' })
     expect(server.ctx.db.all('SELECT name FROM plugins')).toEqual([])
     expect(server.ctx.db.all('SELECT name FROM plugin_versions')).toEqual([])
     expect((await api(server.url, admin.token, 'GET', '/api/nodetypes/general.noop')).status).toBe(200)

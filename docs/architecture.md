@@ -113,7 +113,7 @@ runs `web:runs`/`web:run-detail`, catalog `web:catalog`, plugins `web:plugins`
 `web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`; runs
 `web:runs`/`web:run-detail` → `['api:runs']`; catalog `web:catalog` →
 `['api:catalog']`; admin `web:system` → `['api:audits', 'api:users']`; API
-groups, assets `api:assets`, plugins `web:plugins` and general's seven
+groups, assets `api:assets`, plugins `web:plugins` and general's thirteen
 `node:*` components are `[]`. See
 [api-contract.md](api-contract.md#plugin-components) for the toggle API and
 error codes.
@@ -134,7 +134,7 @@ package with a built-in's package name still returns 409
 Default built-ins:
 
 - `@epscheduler/plugin-general` (id `general`, "通用节点", order 0,
-  `canDisable: false`) — metadata for the seven `general.*` nodes; the server
+  `canDisable: false`) — metadata for the thirteen `general.*` nodes; the server
   loads its component directly and it stays active.
 - `@epscheduler/plugin-nodes` (id `nodes`, "节点注册表", order 10,
   `canDisable: false`, `requires: []`) — the `nodesPlugin` component, providing
@@ -194,8 +194,9 @@ string extension `x-help` provides actionable, concise tooltip guidance
 characters rather than a paragraph, displayed next to the field label as an
 info icon with a Tooltip on hover/focus; optional short `placeholder` values
 give inline examples, while required markers, errors and loading remain
-inline. The seven general nodes carry 60 runtime `x-help` entries and
-`@epscheduler/plugin-feishu` 1.0.3 carries 24 across three nodes. Full
+inline. The thirteen general nodes carry 98 runtime `x-help` field entries (96 definitions;
+shared language/runtime hints counted on both code and script) and
+`@epscheduler/plugin-feishu` 1.2.1 carries 39 across four nodes. Full
 `description` text is preserved, and external plugins add `x-help` when they
 want Web hints.
 

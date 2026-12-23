@@ -133,12 +133,15 @@ describe('general.code', () => {
     await host5.dispose()
   })
 
-  it('test_mode: execute (default) runs the entry with channel=test, check only verifies import/entry, skip previews', async () => {
+  it('test_mode: skip (default) previews; execute runs the entry with channel=test, check verifies import/entry', async () => {
     const assetsService = assets({
       'jobs/echo.py': 'def main(params):\n    return {"_result": {"env": params.get("env"), "channel": params.get("_eps", {}).get("channel")}}\n',
     })
     const host = await makeHost({ process: realProcess, params: { env: 'prod' } })
-    const ran = await host.runNode('general.code', { module_path: 'jobs/echo.py', entry: 'main' }, { assets: assetsService })
+    const defaultSkipped = await host.runNode('general.code', { module_path: 'jobs/echo.py', entry: 'main' }, { assets: assetsService })
+    expect(defaultSkipped.status).toBe('success')
+    expect(defaultSkipped.output).toMatchObject({ dryRun: true, skipped: true, test_mode: 'skip' })
+    const ran = await host.runNode('general.code', { module_path: 'jobs/echo.py', entry: 'main', test_mode: 'execute' }, { assets: assetsService })
     expect(ran.status).toBe('success')
     expect(ran.output).toEqual({ _result: { env: 'prod', channel: 'test' } })
 
@@ -238,10 +241,10 @@ describe.skipIf(!hasPython)('general.code real Python execution', () => {
     const stringResult = await host.runNode('general.code', { module_path: 'jobs/basic.py', entry: 'string_result' }, { mode: 'real', assets: assetsService })
     expect(stringResult.output).toMatchObject({ _result: 'plain' })
     expect(Object.keys(stringResult.output as object).sort()).toEqual(['_result', 'duration_ms'])
-    const noneResult = await host.runNode('general.code', { module_path: 'jobs/basic.py', entry: 'none_result' }, { assets: assetsService })
+    const noneResult = await host.runNode('general.code', { module_path: 'jobs/basic.py', entry: 'none_result', test_mode: 'execute' }, { assets: assetsService })
     expect(noneResult.status).toBe('success')
     expect(noneResult.output).toEqual({})
-    const asyncResult = await host.runNode('general.code', { module_path: 'jobs/basic.py', entry: 'async_entry' }, { assets: assetsService })
+    const asyncResult = await host.runNode('general.code', { module_path: 'jobs/basic.py', entry: 'async_entry', test_mode: 'execute' }, { assets: assetsService })
     expect(asyncResult.output).toEqual({ _result: 'async' })
     await host.dispose()
   })
@@ -397,7 +400,7 @@ describe.skipIf(!hasPython)('general.script real Python execution', () => {
     const host = await makeHost({ process: realProcess, params: { env: 'prod', x: 5 }, upstream: { A: { id: 1 } } })
     const result = await host.runNode(
       'general.script',
-      { path: 'scripts/hello.py', args: ['--flag', 'v'], parse_stdout_json: true },
+      { path: 'scripts/hello.py', args: ['--flag', 'v'], parse_stdout_json: true, pass_params_env: true, params_env_keys: ['env', 'x', 'A'] },
       { mode: 'real', assets: assetsService },
     )
     expect(result.status).toBe('success')
@@ -422,6 +425,29 @@ describe.skipIf(!hasPython)('general.script real Python execution', () => {
     expect(envJson.env).toBeNull()
     expect(envJson.x).toBeNull()
     expect(envJson.job).toBe('test-job')
+    await host.dispose()
+  })
+
+  it('script env injection is opt-in, allowlisted by params_env_keys, and rejects missing/colliding keys', async () => {
+    const host = await makeHost({ process: realProcess, params: { env: 'prod', x: 5, Foo: 'a', foo: 'b' }, upstream: { A: { id: 1 } } })
+    const base = { path: 'scripts/hello.py', parse_stdout_json: true }
+    const defaultRun = await host.runNode('general.script', base, { mode: 'real', assets: assetsService })
+    expect(defaultRun.status).toBe('success')
+    const defaultJson = (defaultRun.output as Record<string, any>).json
+    expect(defaultJson.env).toBeNull()
+    expect(defaultJson.x).toBeNull()
+    expect(defaultJson.job).toBe('test-job')
+    const allow = await host.runNode('general.script', { ...base, pass_params_env: true, params_env_keys: ['x'] }, { mode: 'real', assets: assetsService })
+    expect(allow.status).toBe('success')
+    const allowJson = (allow.output as Record<string, any>).json
+    expect(allowJson.env).toBeNull()
+    expect(allowJson.x).toBe('5')
+    const missing = await host.runNode('general.script', { ...base, pass_params_env: true, params_env_keys: ['nope'] }, { mode: 'real', assets: assetsService })
+    expect(missing.status).toBe('failed')
+    expect(missing.error).toContain('params_env_keys')
+    const collision = await host.runNode('general.script', { ...base, pass_params_env: true, params_env_keys: ['Foo', 'foo'] }, { mode: 'real', assets: assetsService })
+    expect(collision.status).toBe('failed')
+    expect(collision.error).toContain('冲突')
     await host.dispose()
   })
 
@@ -720,10 +746,10 @@ describe('general.code JavaScript / TypeScript', () => {
     expect((noContext.output as Record<string, any>).extra).toBe('only')
     expect((noContext.output as Record<string, any>).eps).toMatchObject({ channel: 'real' })
 
-    // Test-channel default test_mode=execute runs the Python/JS entry with channel=test and no duration_ms.
+    // Explicit test_mode=execute runs the JS entry with channel=test and no duration_ms.
     const testChannel = await host.runNode(
       'general.code',
-      { module_path: 'jobs/basic.mjs', entry: 'main', language: 'javascript', params: { items: [4] } },
+      { module_path: 'jobs/basic.mjs', entry: 'main', language: 'javascript', params: { items: [4] }, test_mode: 'execute' },
       { assets: codeAssets },
     )
     expect(testChannel.status).toBe('success')
@@ -746,7 +772,7 @@ describe('general.code JavaScript / TypeScript', () => {
       [{ module_path: 'jobs/basic.mjs', entry: 'arr', language: 'javascript' }, { _result: [1, 2] }],
     ]
     for (const [config, expected] of cases) {
-      const result = await host.runNode('general.code', config, { assets: codeAssets })
+      const result = await host.runNode('general.code', { ...config, test_mode: 'execute' }, { assets: codeAssets })
       expect(result.status, JSON.stringify(config)).toBe('success')
       expect(result.output, JSON.stringify(config)).toEqual(expected)
     }
@@ -782,7 +808,9 @@ describe('general.code JavaScript / TypeScript', () => {
     })
     expect(existsSync(jsMarker)).toBe(false)
 
-    const ran = await host.runNode('general.code', config, { assets: codeAssets })
+    const defaultSkipped = await host.runNode('general.code', config, { assets: codeAssets })
+    expect(defaultSkipped.output).toMatchObject({ dryRun: true, skipped: true, test_mode: 'skip' })
+    const ran = await host.runNode('general.code', { ...config, test_mode: 'execute' }, { assets: codeAssets })
     expect(ran.status).toBe('success')
     expect(ran.output).toEqual({ _result: 'ran' })
     expect(existsSync(jsMarker)).toBe(true)
@@ -854,11 +882,11 @@ describe('general.code JavaScript / TypeScript', () => {
     })
     expect(typeof output.duration_ms).toBe('number')
 
-    const scalar = await host.runNode('general.code', { module_path: 'jobs/types.ts', entry: 'scalar', language: 'typescript' }, { assets: codeAssets })
+    const scalar = await host.runNode('general.code', { module_path: 'jobs/types.ts', entry: 'scalar', language: 'typescript', test_mode: 'execute' }, { assets: codeAssets })
     expect(scalar.status).toBe('success')
     expect(scalar.output).toEqual({ _result: 'ts-scalar' })
 
-    const typeImport = await host.runNode('general.code', { module_path: 'jobs/type-import.ts', entry: 'main', language: 'typescript' }, { assets: codeAssets })
+    const typeImport = await host.runNode('general.code', { module_path: 'jobs/type-import.ts', entry: 'main', language: 'typescript', test_mode: 'execute' }, { assets: codeAssets })
     expect(typeImport.status).toBe('success')
     expect(typeImport.output).toEqual({ thing: { ok: true, label: 'prod' } })
 
@@ -994,7 +1022,7 @@ describe('general.script JavaScript / TypeScript', () => {
     const host = await makeHost({ process: realProcess, params: { env: 'prod', x: 5 }, upstream: { A: { id: 1 } } })
     const result = await host.runNode(
       'general.script',
-      { path: 'scripts/hello.mjs', language: 'javascript', args: ['--flag', 'v'], parse_stdout_json: true },
+      { path: 'scripts/hello.mjs', language: 'javascript', args: ['--flag', 'v'], parse_stdout_json: true, pass_params_env: true, params_env_keys: ['env', 'x', 'A'] },
       { mode: 'real', assets: scriptAssets },
     )
     expect(result.status).toBe('success')
@@ -1091,7 +1119,7 @@ describe('general.script JavaScript / TypeScript', () => {
     const host = await makeHost({ process: realProcess, params: { env: 'prod', x: 5 }, upstream: { A: { id: 1 } } })
     const result = await host.runNode(
       'general.script',
-      { path: 'scripts/hello.ts', language: 'typescript', args: ['--flag', 'v'], parse_stdout_json: true },
+      { path: 'scripts/hello.ts', language: 'typescript', args: ['--flag', 'v'], parse_stdout_json: true, pass_params_env: true, params_env_keys: ['env', 'x', 'A'] },
       { mode: 'real', assets: scriptAssets },
     )
     expect(result.status).toBe('success')

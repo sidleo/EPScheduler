@@ -4,6 +4,10 @@ import { errorMessage, isPlainObject, redactHeaders, truncate } from './util.js'
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
 
+const SENSITIVE_HEADER_NAMES = /authorization|cookie|token|secret|api[-_]?key|password/i
+const SENSITIVE_QUERY_NAMES = /authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|signature|^key$|^auth$/i
+const MAX_REDIRECTS = 10
+
 export interface HttpRequestConfig {
   method: string
   url: string
@@ -15,6 +19,17 @@ export interface HttpRequestConfig {
   expect_status?: number | number[] | string
   parse_json?: boolean
   test_method?: string
+  auth?: HttpAuthConfig
+}
+
+export interface HttpAuthConfig {
+  type: 'bearer' | 'basic' | 'header' | 'query'
+  secret?: string
+  username_secret?: string
+  password_secret?: string
+  header_name?: string
+  query_name?: string
+  prefix?: string
 }
 
 export interface HttpRequestOutput {
@@ -62,6 +77,7 @@ export function parseExpectStatus(spec: unknown): Array<(status: number) => bool
           if (!range) throw new Error(`expect_status 无法解析: ${JSON.stringify(item)}`)
           const low = Number(range[1])
           const high = Number(range[2])
+          if (low < 100 || high > 599 || low > high) throw new Error(`expect_status 范围非法: ${part}`)
           tests.push((status) => status >= low && status <= high)
         }
       }
@@ -73,6 +89,77 @@ export function parseExpectStatus(spec: unknown): Array<(status: number) => bool
   return tests
 }
 
+function validateAuthShape(auth: unknown): HttpAuthConfig | undefined {
+  if (auth === undefined || auth === null) return undefined
+  if (!isPlainObject(auth)) throw new Error('auth 必须是对象')
+  const type = auth.type
+  if (!['bearer', 'basic', 'header', 'query'].includes(String(type))) throw new Error('auth.type 只支持 bearer、basic、header、query')
+  const requireString = (field: string): string => {
+    const value = auth[field]
+    if (typeof value !== 'string' || value.trim() === '') throw new Error(`auth.${field} 必须是非空字符串（密钥名称）`)
+    return value.trim()
+  }
+  if (type === 'bearer') {
+    requireString('secret')
+    if (auth.prefix !== undefined && typeof auth.prefix !== 'string') throw new Error('auth.prefix 必须是字符串')
+  } else if (type === 'basic') {
+    requireString('username_secret')
+    requireString('password_secret')
+  } else if (type === 'header') {
+    requireString('secret')
+    if (auth.header_name !== undefined && (typeof auth.header_name !== 'string' || auth.header_name.trim() === '')) throw new Error('auth.header_name 必须是非空字符串')
+    if (auth.prefix !== undefined && typeof auth.prefix !== 'string') throw new Error('auth.prefix 必须是字符串')
+  } else if (type === 'query') {
+    requireString('secret')
+    if (auth.query_name !== undefined && (typeof auth.query_name !== 'string' || auth.query_name.trim() === '')) throw new Error('auth.query_name 必须是非空字符串')
+    if (auth.prefix !== undefined && typeof auth.prefix !== 'string') throw new Error('auth.prefix 必须是字符串')
+  }
+  return auth as unknown as HttpAuthConfig
+}
+
+function applyAuth(url: URL, headers: Record<string, string>, auth: HttpAuthConfig, secrets: { require(name: string): string }): void {
+  if (auth.type === 'bearer') {
+    headers.Authorization = `${auth.prefix ?? 'Bearer '}${secrets.require(auth.secret!)}`
+    return
+  }
+  if (auth.type === 'basic') {
+    const username = secrets.require(auth.username_secret!)
+    const password = secrets.require(auth.password_secret!)
+    headers.Authorization = `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`
+    return
+  }
+  if (auth.type === 'header') {
+    headers[auth.header_name?.trim() || 'X-API-Key'] = `${auth.prefix ?? ''}${secrets.require(auth.secret!)}`
+    return
+  }
+  if (auth.type === 'query') {
+    const name = auth.query_name?.trim() || 'api_key'
+    url.searchParams.set(name, `${auth.prefix ?? ''}${secrets.require(auth.secret!)}`)
+  }
+}
+
+function redactQueryPreview(query: Record<string, unknown>, sensitiveNames: ReadonlySet<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(query)) {
+    out[key] = sensitiveNames.has(key) || SENSITIVE_QUERY_NAMES.test(key) ? '***' : value
+  }
+  return out
+}
+
+/** Redact URL userinfo and sensitive query parameters so secrets never reach logs, previews or outputs. */
+export function redactUrl(value: string | URL, sensitiveNames: ReadonlySet<string> = new Set()): string {
+  let url: URL
+  try { url = new URL(value.toString()) } catch { return String(value) }
+  if (url.username !== '' || url.password !== '') {
+    url.username = ''
+    url.password = ''
+  }
+  for (const key of [...new Set(url.searchParams.keys())]) {
+    if (sensitiveNames.has(key) || SENSITIVE_QUERY_NAMES.test(key)) url.searchParams.set(key, '***')
+  }
+  return url.toString()
+}
+
 interface PreparedRequest {
   method: string
   url: URL
@@ -81,9 +168,13 @@ interface PreparedRequest {
   timeoutSeconds: number
   expectStatus: Array<(status: number) => boolean> | null
   parseJson: boolean
+  /** Query parameter names supplied by auth=query (redacted in logs/previews/outputs). */
+  sensitiveQueryNames: Set<string>
+  /** Header names that carry credentials (stripped on cross-origin redirects). */
+  sensitiveHeaderNames: Set<string>
 }
 
-function prepareRequest(config: HttpRequestConfig, methodOverride?: string): PreparedRequest {
+function prepareRequest(config: HttpRequestConfig, methodOverride?: string, secrets?: { require(name: string): string }): PreparedRequest {
   const rawUrl = typeof config.url === 'string' ? config.url.trim() : ''
   if (rawUrl === '') throw new Error('general.http_request 需要 url')
   let url: URL
@@ -131,9 +222,20 @@ function prepareRequest(config: HttpRequestConfig, methodOverride?: string): Pre
       if (!hasContentType) headers['content-type'] = 'application/json'
     }
   }
+  const auth = validateAuthShape(config.auth)
+  const sensitiveQueryNames = new Set<string>()
+  const sensitiveHeaderNames = new Set<string>()
+  if (auth) {
+    if (auth.type === 'query') sensitiveQueryNames.add(auth.query_name?.trim() || 'api_key')
+    if (auth.type === 'header') sensitiveHeaderNames.add((auth.header_name?.trim() || 'X-API-Key').toLowerCase())
+    if (auth.type === 'bearer' || auth.type === 'basic') sensitiveHeaderNames.add('authorization')
+    if (secrets) applyAuth(url, headers, auth, secrets)
+  }
   const timeoutRaw = config.timeout_seconds
-  const timeoutSeconds =
-    typeof timeoutRaw === 'number' && Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : timeoutRaw === 0 ? 0 : 30
+  if (timeoutRaw !== undefined && timeoutRaw !== null && (typeof timeoutRaw !== 'number' || !Number.isFinite(timeoutRaw) || timeoutRaw < 0)) {
+    throw new Error('timeout_seconds 必须是非负数字')
+  }
+  const timeoutSeconds = timeoutRaw === undefined || timeoutRaw === null ? 30 : timeoutRaw
   return {
     method,
     url,
@@ -142,6 +244,8 @@ function prepareRequest(config: HttpRequestConfig, methodOverride?: string): Pre
     timeoutSeconds,
     expectStatus: parseExpectStatus(config.expect_status),
     parseJson: config.parse_json !== false,
+    sensitiveQueryNames,
+    sensitiveHeaderNames,
   }
 }
 
@@ -187,17 +291,66 @@ async function performRequest(
     }, prepared.timeoutSeconds * 1000)
   }
   const startedAt = Date.now()
-  ctx.logger.info(`HTTP ${method} ${prepared.url.toString()}`)
+  const safeUrl = (url: URL): string => redactUrl(url, prepared.sensitiveQueryNames)
+  ctx.logger.info(`HTTP ${method} ${safeUrl(prepared.url)}`)
   try {
     let response: Response
+    let currentUrl = prepared.url
+    let currentMethod = method
+    let bodyText = prepared.bodyText
+    let headers = { ...prepared.headers }
     try {
-      response = await fetch(prepared.url, {
-        method,
-        headers: prepared.headers,
-        body: method === 'GET' || method === 'HEAD' ? undefined : prepared.bodyText,
-        signal: controller.signal,
-        redirect: 'follow',
-      })
+      for (let hop = 0; ; hop += 1) {
+        response = await fetch(currentUrl, {
+          method: currentMethod,
+          headers,
+          body: currentMethod === 'GET' || currentMethod === 'HEAD' ? undefined : bodyText,
+          signal: controller.signal,
+          redirect: 'manual',
+        })
+        const location = response.headers.get('location')
+        const isRedirect = [301, 302, 303, 307, 308].includes(response.status) && location !== null && location !== ''
+        if (!isRedirect) break
+        if (hop >= MAX_REDIRECTS) {
+          if (response.body) await response.body.cancel().catch(() => undefined)
+          throw new Error(`HTTP 重定向次数超过上限（${MAX_REDIRECTS}）`)
+        }
+        let nextUrl: URL
+        try {
+          nextUrl = new URL(location, currentUrl)
+        } catch {
+          if (response.body) await response.body.cancel().catch(() => undefined)
+          throw new Error('HTTP 重定向地址无效')
+        }
+        if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+          if (response.body) await response.body.cancel().catch(() => undefined)
+          throw new Error(`重定向只支持 http/https 协议（当前: ${nextUrl.protocol}）`)
+        }
+        const crossOrigin = nextUrl.origin !== currentUrl.origin
+        const nextHeaders = { ...headers }
+        if (crossOrigin) {
+          for (const name of Object.keys(nextHeaders)) {
+            if (SENSITIVE_HEADER_NAMES.test(name) || prepared.sensitiveHeaderNames.has(name.toLowerCase())) delete nextHeaders[name]
+          }
+          for (const key of [...new Set(nextUrl.searchParams.keys())]) {
+            if (SENSITIVE_QUERY_NAMES.test(key) || prepared.sensitiveQueryNames.has(key)) nextUrl.searchParams.delete(key)
+          }
+        }
+        const methodRewrite =
+          response.status === 303
+            ? currentMethod !== 'HEAD'
+            : (response.status === 301 || response.status === 302) && currentMethod === 'POST'
+        if (methodRewrite) {
+          currentMethod = 'GET'
+          bodyText = undefined
+          for (const name of Object.keys(nextHeaders)) {
+            if (/^content-(?:length|type)$/i.test(name)) delete nextHeaders[name]
+          }
+        }
+        if (response.body) await response.body.cancel().catch(() => undefined)
+        currentUrl = nextUrl
+        headers = nextHeaders
+      }
     } catch (error) {
       if (timedOut) throw new Error(`HTTP 请求超时（${prepared.timeoutSeconds}s）`)
       if (ctx.signal.aborted) throw new Error('HTTP 请求已取消')
@@ -212,7 +365,7 @@ async function performRequest(
       throw new Error(`读取 HTTP 响应失败: ${errorMessage(error)}`)
     }
     const elapsed = Date.now() - startedAt
-    ctx.logger.info(`HTTP ${method} ${prepared.url.toString()} -> ${response.status}（${elapsed}ms）`)
+    ctx.logger.info(`HTTP ${currentMethod} ${safeUrl(currentUrl)} -> ${response.status}（${elapsed}ms）`)
     if (prepared.expectStatus && !prepared.expectStatus.some((test) => test(response.status))) {
       throw new Error(`HTTP 状态码 ${response.status} 不符合 expect_status（${truncate(text.trim(), 500)}）`)
     }
@@ -228,7 +381,7 @@ async function performRequest(
       status: response.status,
       body: text,
       json,
-      url: response.url || prepared.url.toString(),
+      url: safeUrl(currentUrl),
       elapsed_ms: elapsed,
       request_id: traceField(json, ['request_id', 'requestId'], response.headers, ['x-request-id', 'request-id']),
       log_id: traceField(json, ['log_id', 'logId'], response.headers, ['x-log-id', 'log-id']),
@@ -242,9 +395,11 @@ async function performRequest(
 function previewOf(config: HttpRequestConfig, prepared?: PreparedRequest): Record<string, unknown> {
   let method = typeof config.method === 'string' ? config.method.toUpperCase() : ''
   let url = typeof config.url === 'string' ? config.url : ''
+  let sensitiveQueryNames: ReadonlySet<string> = new Set()
   if (prepared) {
     method = prepared.method
-    url = prepared.url.toString()
+    url = redactUrl(prepared.url, prepared.sensitiveQueryNames)
+    sensitiveQueryNames = prepared.sensitiveQueryNames
   }
   let testMethod = 'SKIP'
   try {
@@ -257,13 +412,23 @@ function previewOf(config: HttpRequestConfig, prepared?: PreparedRequest): Recor
     method,
     url,
     headers: redactHeaders(isPlainObject(config.headers) ? config.headers : undefined),
-    query: isPlainObject(config.query) ? config.query : {},
+    query: isPlainObject(config.query) ? redactQueryPreview(config.query, sensitiveQueryNames) : {},
     bodyType: config.raw_body === true || typeof config.body === 'string' ? 'raw' : 'json',
     hasBody: typeof config.raw_body === 'string' || (config.body !== undefined && config.body !== null),
     timeout_seconds: config.timeout_seconds ?? 30,
     expect_status: config.expect_status ?? null,
     parse_json: config.parse_json !== false,
     test_method: testMethod,
+    ...(isPlainObject(config.auth) ? {
+      auth: {
+        type: config.auth.type,
+        ...(typeof config.auth.secret === 'string' ? { secret_name: config.auth.secret } : {}),
+        ...(typeof config.auth.username_secret === 'string' ? { username_secret_name: config.auth.username_secret } : {}),
+        ...(typeof config.auth.password_secret === 'string' ? { password_secret_name: config.auth.password_secret } : {}),
+        ...(typeof config.auth.header_name === 'string' ? { header_name: config.auth.header_name } : {}),
+        ...(typeof config.auth.query_name === 'string' ? { query_name: config.auth.query_name } : {}),
+      },
+    } : {}),
   }
 }
 
@@ -303,6 +468,22 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
         description: '键值对；Authorization、Cookie、Token、API Key 等敏感头在日志与预览中打码为 ***',
         'x-help': '请求头（键值对），如 X-Client: eps；敏感值会打码。',
       },
+      auth: {
+        type: 'object',
+        additionalProperties: false,
+        title: '认证凭据',
+        description: '从服务端密钥存储（ctx.secrets / EPS_SECRET_<NAME> 环境变量）引用凭据，不要把 token 写进 headers。type=bearer 需 secret；basic 需 username_secret/password_secret；header 需 secret（header_name 默认 X-API-Key）；query 需 secret（query_name 默认 api_key）；prefix 可选。密钥值不会出现在日志、预览与 output.url；跨源重定向会剥离认证头与敏感查询参数',
+        'x-help': '认证引用：bearer/basic/header/query；密钥名由服务端 secrets 解析，不写明文。',
+        properties: {
+          type: { type: 'string', enum: ['bearer', 'basic', 'header', 'query'], title: '认证类型', description: 'bearer=Authorization: Bearer；basic=用户名/密码 Base64；header=自定义请求头；query=查询参数' },
+          secret: { type: 'string', title: '密钥名', description: '秘密名称（ctx.secrets 解析；如 secret://token 或名字），供 bearer/header/query 使用' },
+          username_secret: { type: 'string', title: '用户名密钥名', description: 'basic 认证的用户名密钥名' },
+          password_secret: { type: 'string', title: '密码密钥名', description: 'basic 认证的密码密钥名' },
+          header_name: { type: 'string', title: '认证请求头名', description: 'header 类型写入的请求头名，默认 X-API-Key' },
+          query_name: { type: 'string', title: '认证查询参数名', description: 'query 类型写入的参数名，默认 api_key' },
+          prefix: { type: 'string', title: '值前缀', description: 'header/query/bearer 的值前缀；bearer 默认 "Bearer "（含空格），其余默认空字符串' },
+        },
+      },
       query: {
         type: 'object',
         title: '查询参数',
@@ -316,7 +497,7 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
       },
       raw_body: {
         title: '原始请求体',
-        description: '为 true 时 body 按原文发送；或直接填字符串作为原始请求体（两者不同时存在时以 body 为准）',
+        description: '为 true 时 body 按原文发送；或直接填字符串作为原始请求体（此时即使同时提供 body 也以 raw_body 为准）',
         'x-help': '开启后按原文发送请求体；仅在需要非 JSON 原文时使用。',
       },
       timeout_seconds: {
@@ -353,12 +534,14 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
     '',
     '兼容旧版配置字段：`method`、`url`（必填）、`headers`、`query`、`body`、`raw_body`、`timeout_seconds`、`expect_status`、`parse_json`、`test_method`。',
     '',
+    '- `auth`：从 `ctx.secrets`（核心实现读取 `EPS_SECRET_<NAME>` 环境变量或内存注册）引用凭据：`type=bearer` 需 `secret`（写入 `Authorization: Bearer <token>`，可用 `prefix` 改前缀）；`basic` 需 `username_secret`/`password_secret`；`header` 需 `secret`（`header_name` 默认 `X-API-Key`）；`query` 需 `secret`（`query_name` 默认 `api_key`）。不要把 token 明文写进 `headers`；密钥缺失会失败，日志、预览与 `output.url` 不显示密钥值（query 认证参数与敏感 query 参数脱敏为 `***`，URL userinfo 移除）。',
+    '- 重定向默认最多跟随 10 跳；跨源重定向会剥离 `Authorization`/`Cookie`/自定义认证头及 token/secret/api_key/password 等敏感请求头与敏感查询参数；只允许重定向到 http/https，301/302/303 按标准把 POST/非 HEAD 改为 GET，307/308 保留方法与请求体。',
     '- 输出总是包含：`status`、`body`（响应文本）、`json`（`parse_json` 开启且能解析时的值，否则 `null`）、`url`（最终 URL）、`elapsed_ms`、`request_id`、`log_id`（trace id 取不到时为空串 `""`）。',
     '- `body` 为字符串或 `raw_body: true` 时按原文发送；否则对象按 JSON 序列化并自动补 `content-type: application/json`。`raw_body` 为字符串时也可直接作为原始请求体。',
     '- `timeout_seconds` 默认 30（0 表示不额外计时，仅受运行器节点超时/取消信号约束）；超时、取消、网络错误都会抛错。',
     '- `expect_status` 未配置时**不拒绝非 2xx**，照常返回输出；配置后（整数、整数数组或 "200-299"/"2xx"/"200,201" 字符串）不匹配会抛错。',
     '- 副作用节点（`sideEffects: true`）。测试通道：`test_method` 默认 `SKIP` 只返回预览（不发送请求）；`test_method` 为 `GET`/`HEAD` 时用该方法真实探测 `url`（不带请求体，不做 `expect_status` 拒绝，返回真实 outputs）；其它值校验报错。',
-    '- 日志只记录方法/URL/状态码/耗时；预览中的敏感请求头显示为 `***`。',
+    '- 日志只记录方法/脱敏 URL/状态码/耗时；预览中的敏感请求头与敏感查询参数显示为 `***`，URL userinfo 移除。',
   ].join('\n'),
   validate(config, ctx) {
     const issues: Issue[] = []
@@ -390,7 +573,7 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
     let prepared: PreparedRequest
     try {
       testMethod = normalizeTestMethod(config.test_method)
-      prepared = prepareRequest(config)
+      prepared = prepareRequest(config, undefined, testMethod === 'GET' || testMethod === 'HEAD' ? ctx.secrets : undefined)
     } catch (error) {
       const message = errorMessage(error)
       logs.push(`[dryRun] ${message}`)
@@ -401,7 +584,7 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
       // Legacy test-channel probe: GET/HEAD are considered safe to actually call.
       const probe = { ...prepared, expectStatus: null }
       try {
-        logs.push(`[dryRun] test_method=${testMethod} 真实探测 ${prepared.url.toString()}`)
+        logs.push(`[dryRun] test_method=${testMethod} 真实探测 ${redactUrl(prepared.url, prepared.sensitiveQueryNames)}`)
         const output = await performRequest(probe, ctx, testMethod)
         return { ok: true, output, preview, logs }
       } catch (error) {
@@ -410,13 +593,13 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
         return { ok: false, message, preview, logs }
       }
     }
-    logs.push(`[dryRun] 跳过请求（test_method=SKIP）: ${prepared.method} ${prepared.url.toString()}`)
+    logs.push(`[dryRun] 跳过请求（test_method=SKIP）: ${prepared.method} ${redactUrl(prepared.url, prepared.sensitiveQueryNames)}`)
     ctx.logger.info(logs[0]!)
     return { ok: true, preview, output: preview, logs }
   },
   async execute(input, ctx): Promise<HttpRequestOutput> {
     const config = input.config ?? ({} as HttpRequestConfig)
-    const prepared = prepareRequest(config)
+    const prepared = prepareRequest(config, undefined, ctx.secrets)
     return await performRequest(prepared, ctx)
   },
 }

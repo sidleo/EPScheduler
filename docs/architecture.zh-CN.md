@@ -88,7 +88,7 @@ runs `web:runs`/`web:run-detail`、catalog `web:catalog`、plugins `web:plugins`
 `['api:assets']`；jobs `web:jobs` → `['api:jobs']`、`web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`；
 runs `web:runs`/`web:run-detail` → `['api:runs']`；catalog `web:catalog` →
 `['api:catalog']`；admin `web:system` → `['api:audits', 'api:users']`；API 组、assets
-`api:assets`、plugins `web:plugins` 与 general 的 7 个 `node:*` 均为 `[]`。启停 API 与错误码见
+`api:assets`、plugins `web:plugins` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API 与错误码见
 [api-contract.md](api-contract.zh-CN.md#插件组件)。
 
 停用的内置插件释放其派生插件 id，因此不同包名但相同派生 id 的外部包（例如
@@ -103,7 +103,7 @@ runs `web:runs`/`web:run-detail` → `['api:runs']`；catalog `web:catalog` →
 默认内置插件：
 
 - `@epscheduler/plugin-general`（id `general`，显示名「通用节点」，order 0，
-  `canDisable: false`）— 7 个 `general.*` 节点的元数据；服务端直接加载其组件并保持活跃。
+  `canDisable: false`）— 13 个 `general.*` 节点的元数据；服务端直接加载其组件并保持活跃。
 - `@epscheduler/plugin-nodes`（id `nodes`，显示名「节点注册表」，order 10，
   `canDisable: false`，`requires: []`）— `nodesPlugin` 组件，提供 `ctx.nodes`。
 - `@epscheduler/plugin-assets`（id `assets`，显示名「代码资源」，order 20，
@@ -148,8 +148,8 @@ Schema 的 `description` 是面向智能体、API 与 CLI 的详细技术文档�
 不渲染它。可选字符串扩展 `x-help` 提供可操作的简洁 Tooltip 指引（格式、示例、默认值或
 后果），单行且通常不超过 60 字，而不是一段长说明；在字段 label 旁以信息图标和
 hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填星号、错误与 loading
-状态仍就地展示。general 的 7 个节点共 60 处运行时 `x-help` 条目，`@epscheduler/plugin-feishu`
-1.0.3 的 3 个节点共 24 处。完整 `description` 保留，外部插件若希望显示 Web 提示需自行添加 `x-help`。
+状态仍就地展示。general 的 13 个节点共 98 处运行时 `x-help` 字段条目（96 个定义处，code/script 共享的 language/runtime 提示各计一次），`@epscheduler/plugin-feishu`
+1.2.1 的 4 个节点共 39 处。完整 `description` 保留，外部插件若希望显示 Web 提示需自行添加 `x-help`。
 
 ## 持久化
 

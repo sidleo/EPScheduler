@@ -84,8 +84,8 @@ export function glueOutputsFromConfig(config: unknown): string[] {
 export const glueNode: NodeDefinition<GlueConfig, Record<string, unknown>> = {
   code: 'general.glue',
   category: CATEGORY,
-  displayName: '汇合',
-  description: '对上上游与参数构成的扁平 scope 做提取、重命名、模板、类型转换与字段白名单过滤，输出新的数据对象',
+  displayName: '字段映射',
+  description: '字段映射节点：对上游与参数构成的扁平 scope 做重命名、提取、类型转换、模板与字段白名单过滤（不是多分支 join；表格行变换用 general.rows_transform）',
   version: NODE_VERSION,
   plugin: PLUGIN_META,
   outputsFromConfig: glueOutputsFromConfig,
@@ -93,7 +93,7 @@ export const glueNode: NodeDefinition<GlueConfig, Record<string, unknown>> = {
   configSchema: {
     type: 'object',
     additionalProperties: false,
-    title: '汇合（字段整理）配置',
+    title: '字段映射配置',
     properties: {
       rename: {
         type: 'object',
@@ -132,7 +132,7 @@ export const glueNode: NodeDefinition<GlueConfig, Record<string, unknown>> = {
     },
   },
   docs: [
-    '## 汇合 / 字段整理（general.glue）',
+    '## 字段映射（general.glue）',
     '',
     '兼容旧版配置字段：`rename`、`extract`、`template`、`cast`、`keep_only`（均可选）。',
     '',

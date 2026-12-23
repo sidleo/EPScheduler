@@ -68,6 +68,43 @@ conditions, hooks and schedule; additional provider validations run where a
 plugin implements them. Compare validation results during migration and
 migrate any missing provider-level rule into the private plugin.
 
+## Behavior changes in 1.2.1
+
+Upgrading to `@epscheduler/plugin-general` 1.2.1 changes two safe defaults.
+Review jobs that rely on the previous behavior before cutover:
+
+- `general.code` now defaults to `test_mode=skip` in the test channel (preview
+  only, no entry execution). Set `test_mode: execute` explicitly on code nodes
+  whose test runs must execute the entry function; `check` only imports the
+  module and verifies the entry is callable (module top-level code still runs).
+  Real runs are not affected by `test_mode`.
+- `general.script` now defaults to `pass_params_env=false`; parameter values
+  are no longer injected as `EPS_PARAM_<NAME>` variables unless
+  `pass_params_env: true` is set. When enabled, `params_env_keys` restricts
+  injection to the listed keys (an empty list keeps the legacy inject-all
+  behavior); declared keys that are missing or collide after case folding fail
+  validation rather than being silently dropped. `EPS_JOB_CODE`,
+  `EPS_RUN_SEQ`, `EPS_NODE_KEY` and `EPS_CHANNEL` are always injected.
+
+`@epscheduler/plugin-general` 1.2.1 also adds six nodes (`general.file_list`,
+`general.file_read`, `general.file_write`, `general.rows_transform`,
+`general.job_call`, `general.foreach`) and renames the display name of
+`general.glue` to 字段映射. `general.job_call`/`general.foreach` require the
+server runtime `subjobs` capability; older servers fail with a clear error.
+The built-in general plugin cannot be installed or replaced as an external
+package (`plugin.builtin_name_reserved`), so these nodes require the matching
+server release. `general.http_request` supports `auth` (`bearer`/`basic`/
+`header`/`query`) resolved from `ctx.secrets` (`EPS_SECRET_<NAME>`), never
+plaintext tokens in headers.
+
+`@epscheduler/plugin-feishu` 1.2.1 adds `feishu.bitable_write` (full or
+incremental table writes with row-count assertions, 500-record batches, and a
+preview-only test channel) and table output formats for `feishu.sheets` and
+`feishu.bitable_read`. `feishu.bitable_write` rejects non-object rows, full-mode
+empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental rows
+with missing/empty update keys in validation, test previews and real runs
+before reading or modifying the target table.
+
 ## Private providers
 
 A private plugin repository publishes one `eps-plugins.json` and one tarball

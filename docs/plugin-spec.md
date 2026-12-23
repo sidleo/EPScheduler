@@ -401,7 +401,7 @@ The built-in matrix is: assets `web:files` → `['api:assets']`; jobs `web:jobs`
 `[]`; runs `web:runs` and `web:run-detail` → `['api:runs']`, `api:runs` `[]`;
 catalog `web:catalog` → `['api:catalog']`, `api:catalog` `[]`; admin
 `web:system` → `['api:audits', 'api:users']`, `api:audits` and `api:users` `[]`;
-assets `api:assets` `[]`; plugins `web:plugins` `[]`; general's seven
+assets `api:assets` `[]`; plugins `web:plugins` `[]`; general's thirteen
 `node:*` components `[]`; nodes and scheduler have no components. The default
 static Web components are assets `web:files` ("文件管理"), jobs `web:jobs`
 ("作业列表") and `web:job-editor` ("在线编辑器"), runs `web:runs` ("运行历史")
@@ -433,8 +433,8 @@ also returns 409 `plugin.extension_id_conflict` with details
 
 The default built-ins are:
 
-- `@epscheduler/plugin-general` (id `general`, "通用节点", version `1.0.0`,
-  order 0, `canDisable: false`): metadata for the seven `general.*` nodes and
+- `@epscheduler/plugin-general` (id `general`, "通用节点", version `1.2.1`,
+  order 0, `canDisable: false`): metadata for the thirteen `general.*` nodes and
   permissions `subprocess` and `network`. The server composition root loads
   its component itself and registers the built-in metadata.
 - `@epscheduler/plugin-nodes` (id `nodes`, "节点注册表", order 10,
@@ -526,9 +526,9 @@ guidance (format, example, default or consequence), a single line typically
 at most 60 characters rather than a paragraph, shown next to the field label
 as an info icon with a Tooltip on hover and keyboard focus; optional short
 `placeholder` values give inline examples, while required markers, validation
-errors and loading states stay inline. The seven general nodes provide 60
-`x-help` entries and `@epscheduler/plugin-feishu` 1.0.3 provides 24 entries
-across its three nodes while full `description` text is preserved. External
+errors and loading states stay inline. The thirteen general nodes provide 98
+`x-help` entries (96 definitions; shared language/runtime hints counted on both code and script) and `@epscheduler/plugin-feishu` 1.2.1 provides 39 entries
+across its four nodes while full `description` text is preserved. External
 plugins add `x-help` when they want Web hints. These hints
 do not change JSON Schema validation.
 

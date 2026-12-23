@@ -177,24 +177,24 @@ test.describe('节点目录、插件管理、系统管理', () => {
     await expect(row).toContainText('通用节点')
     await expect(row).toContainText('@epscheduler/plugin-general')
     await expect(row).toContainText('内置')
-    await expect(row).toContainText('1.0.0')
+    await expect(row).toContainText('1.2.1')
     await expect(row).toContainText(/已启用|active/i)
-    await expect(row).toContainText('提供空操作、条件判断、汇合、HTTP 请求')
+    await expect(row).toContainText('提供空操作、条件判断、字段映射、HTTP 请求')
     await expect(page.getByTestId(`plugin-detail-${builtinId}`)).toBeVisible()
     for (const action of ['enable', 'disable', 'rollback', 'remove']) {
       await expect(page.getByTestId(`plugin-${action}-${builtinId}`), `内置行不应有 ${action} 按钮`).toHaveCount(0)
     }
 
-    // 点击详情 → 抽屉显示完整描述、来源、能力说明与 7 个 general 节点；无任何操作按钮
+    // 点击详情 → 抽屉显示完整描述、来源、能力说明与 13 个 general 节点；无任何操作按钮
     await page.getByTestId(`plugin-detail-${builtinId}`).click()
     const drawer = page.getByTestId('plugin-detail-drawer')
     await expect(drawer).toBeVisible()
     await expect(drawer).toContainText('通用节点')
     await expect(drawer).toContainText('@epscheduler/plugin-general')
     await expect(drawer).toContainText('内置')
-    await expect(drawer).toContainText('1.0.0')
+    await expect(drawer).toContainText('1.2.1')
     await expect(drawer).toContainText(
-      '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点',
+      '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点',
     )
     await expect(drawer).toContainText('内置插件，随调度器提供')
     await expect(drawer).toContainText('访问网络（network）')
@@ -202,11 +202,17 @@ test.describe('节点目录、插件管理、系统管理', () => {
     for (const [code, name] of [
       ['general.noop', '空操作'],
       ['general.condition', '条件判断'],
-      ['general.glue', '汇合'],
+      ['general.glue', '字段映射'],
       ['general.http_request', 'HTTP 请求'],
       ['general.code', '代码'],
       ['general.script', '脚本'],
       ['general.command', '命令'],
+      ['general.file_list', '列出文件'],
+      ['general.file_read', '读取文件'],
+      ['general.file_write', '写入文件'],
+      ['general.rows_transform', '表格行变换'],
+      ['general.job_call', '调用作业'],
+      ['general.foreach', '遍历调用作业'],
     ] as const) {
       await expect(drawer, `详情应含节点 ${code}`).toContainText(code)
       await expect(drawer, `详情应含节点名 ${name}`).toContainText(name)
@@ -220,7 +226,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     for (const [path, body] of [
       ['/api/plugins/disable', { name: '@epscheduler/plugin-general' }],
       ['/api/plugins/enable', { name: '@epscheduler/plugin-general' }],
-      ['/api/plugins/rollback', { name: '@epscheduler/plugin-general', version: '1.0.0' }],
+      ['/api/plugins/rollback', { name: '@epscheduler/plugin-general', version: '1.2.1' }],
       ['/api/plugins/remove', { name: '@epscheduler/plugin-general' }],
     ] as const) {
       const res = await request.post(path, { headers: bearer(token), data: body })

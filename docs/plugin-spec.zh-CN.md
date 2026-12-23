@@ -271,7 +271,7 @@ requires 合并声明值与默认推断：同插件存在 `api:<suffix>` 时 `we
 API 组 `[]`；runs `web:runs` 与 `web:run-detail` → `['api:runs']`、`api:runs` `[]`；
 catalog `web:catalog` → `['api:catalog']`、`api:catalog` `[]`；admin `web:system` →
 `['api:audits', 'api:users']`、`api:audits` 与 `api:users` `[]`；assets `api:assets`
-`[]`；plugins `web:plugins` `[]`；general 的 7 个 `node:*` `[]`；nodes 与 scheduler 无
+`[]`；plugins `web:plugins` `[]`；general 的 13 个 `node:*` `[]`；nodes 与 scheduler 无
 组件。默认静态 Web 组件为 assets `web:files`（「文件管理」）、jobs `web:jobs`（「作业列表」）
 与 `web:job-editor`（「在线编辑器」）、runs `web:runs`（「运行历史」）与
 `web:run-detail`（「运行详情」）、catalog `web:catalog`（「节点目录」）、plugins
@@ -294,8 +294,8 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
 
 默认内置插件：
 
-- `@epscheduler/plugin-general`（id `general`，显示名「通用节点」，版本 `1.0.0`，order 0，
-  `canDisable: false`）：提供 7 个 `general.*` 节点的元数据与 `subprocess`、`network`
+- `@epscheduler/plugin-general`（id `general`，显示名「通用节点」，版本 `1.2.1`，order 0，
+  `canDisable: false`）：提供 13 个 `general.*` 节点的元数据与 `subprocess`、`network`
   权限。服务端组合根自行加载其组件并注册内置元数据。
 - `@epscheduler/plugin-nodes`（id `nodes`，显示名「节点注册表」，order 10，
   `canDisable: false`，`requires: []`）：组件为 `nodesPlugin`，提供节点注册表服务
@@ -359,8 +359,8 @@ jobs、runs、catalog、assets、plugins 与 admin 页面，`apps/cli` 提供 `j
 智能体/API/CLI 的详细技术文档，Web 表单与 Tooltip 都不渲染它。可选字符串扩展 `x-help`
 是可操作的简洁 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是
 一段长说明；在字段 label 旁以信息图标和 hover/键盘聚焦 Tooltip 展示；可选短
-`placeholder` 提供就地示例；必填星号、校验错误与 loading 状态仍就地展示。general 的 7 个
-节点共提供 60 处 `x-help`，`@epscheduler/plugin-feishu` 1.0.3 的 3 个节点共提供 24 处
+`placeholder` 提供就地示例；必填星号、校验错误与 loading 状态仍就地展示。general 的 13 个
+节点共提供 98 处 `x-help`（96 个定义处，code/script 共享的 language/runtime 提示各计一次），`@epscheduler/plugin-feishu` 1.2.1 的 4 个节点共提供 39 处
 `x-help`，同时保留完整 `description` 文本；外部插件若要显示 Web 提示需自行添加 `x-help`。这些提示不改变 JSON
 Schema 校验行为。
 

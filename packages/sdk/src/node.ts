@@ -103,13 +103,58 @@ export interface NodeValidateContext {
   userId?: number
 }
 
+/** Internal host capability used by generic subflow / foreach nodes. */
+export interface SubjobCallInput {
+  jobCode: string
+  params?: Record<string, unknown>
+  timeoutSeconds?: number
+}
+
+export type SubjobTerminalStatus = 'success' | 'failed' | 'cancelled' | 'interrupted'
+
+export type SubjobErrorCode =
+  | 'subjob_parent_aborted'
+  | 'subjob_parent_inactive'
+  | 'subjob_cycle'
+  | 'subjob_depth_exceeded'
+  | 'subjob_target_busy'
+  | 'subjob_timeout'
+  | 'subjob_failed'
+  | 'subjob_cancelled'
+  | 'subjob_interrupted'
+
+/**
+ * Rejection shape of `SubjobService.call`. Non-success child outcomes (failed / cancelled /
+ * interrupted), timeouts, cycle/depth guards and inactive callers reject with an Error carrying
+ * this stable `code`; the message also includes the code so node failures keep it in run.error.
+ */
+export interface SubjobCallError extends Error {
+  code: SubjobErrorCode | string
+  details?: unknown
+}
+
+/**
+ * Result of a successful subjob call. Failed, cancelled and interrupted child runs (and
+ * timeouts) reject with a SubjobCallError instead of resolving; `status` is always `'success'`.
+ */
+export interface SubjobCallResult {
+  jobCode: string
+  runSeq: number
+  status: 'success'
+  outputs: Record<string, unknown>
+}
+
+export interface SubjobService {
+  call(input: SubjobCallInput): Promise<SubjobCallResult>
+}
+
 export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeTemplateScope<C> {
   jobCode: string
   runSeq: number
   nodeKey: string
   /** 1-based attempt number (retries increment it). */
   attempt: number
-  /** Aborted on run cancellation, job timeout or node timeout. */
+  /** Aborted on run cancellation, job timeout, node timeout, or when this node attempt settles (rejecting/cancelling detached subjob calls). */
   signal: AbortSignal
   logger: NodeLogger
   secrets: SecretsService
@@ -131,6 +176,8 @@ export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeT
   userId?: number
   /** Ancestor outputs keyed by node key: `{ data?, value?, branch? }`. */
   upstream: Record<string, unknown>
+  /** Optional host subjob capability; provided by the core runner. */
+  subjobs?: SubjobService
 }
 
 /**

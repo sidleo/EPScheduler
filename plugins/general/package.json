@@ -1,7 +1,7 @@
 {
   "name": "@epscheduler/plugin-general",
-  "version": "1.0.0",
-  "description": "EPScheduler general purpose workflow nodes",
+  "version": "1.2.1",
+  "description": "EPScheduler general purpose workflow nodes (files, table rows, code/script/command, HTTP, control flow)",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,7 +21,7 @@
   "epscheduler": {
     "apiVersion": 1,
     "displayName": "通用节点",
-    "description": "提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点",
+    "description": "通用工作流节点（HTTP、Python/JavaScript/TypeScript 代码/脚本/命令、文件读写、表格行变换、条件与空操作）",
     "permissions": [
       "subprocess",
       "network"
@@ -37,7 +37,7 @@
       },
       {
         "code": "general.glue",
-        "displayName": "汇合"
+        "displayName": "字段映射"
       },
       {
         "code": "general.http_request",
@@ -54,6 +54,30 @@
       {
         "code": "general.command",
         "displayName": "命令"
+      },
+      {
+        "code": "general.file_list",
+        "displayName": "列出文件"
+      },
+      {
+        "code": "general.file_read",
+        "displayName": "读取文件"
+      },
+      {
+        "code": "general.file_write",
+        "displayName": "写入文件"
+      },
+      {
+        "code": "general.rows_transform",
+        "displayName": "表格行变换"
+      },
+      {
+        "code": "general.job_call",
+        "displayName": "调用作业"
+      },
+      {
+        "code": "general.foreach",
+        "displayName": "遍历调用作业"
       }
     ]
   },

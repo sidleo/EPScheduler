@@ -154,6 +154,22 @@ describe('feishu.sheets read', () => {
     await host.dispose()
   })
 
+  it('returns standardized table rows and columns when output_format=table', async () => {
+    installFetchStub(sheetRouter({
+      read: () => toolOutput({ ranges: [{ cells: [['名称', '数量', '日期'], ['苹果', '12', '2026-12-23'], ['梨', null, '2026-12-24']] }] }),
+    }))
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(result.status).toBe('success')
+    expect(result.output).toEqual({
+      rows: [{ 名称: '苹果', 数量: '12', 日期: '2026-12-23' }, { 名称: '梨', 数量: '', 日期: '2026-12-24' }],
+      columns: ['名称', '数量', '日期'],
+      rowcount: 2,
+      sheet_id: 's1',
+    })
+    await host.dispose()
+  })
+
   it('supports explicit range and start_row/last_col/end_row auto range', async () => {
     const inputs: any[] = []
     installFetchStub(
@@ -679,6 +695,207 @@ describe('feishu.sheets error mapping', () => {
     const malformed = await host.runNode('feishu.sheets', config, { mode: 'real' })
     expect(malformed.status).toBe('failed')
     expect(malformed.error).toContain('ranges[0].cells')
+    await host.dispose()
+  })
+})
+
+describe('feishu.sheets table output and filter sync fixes', () => {
+  it('trims trailing empty header cells in table mode and ignores data columns past the header', async () => {
+    installFetchStub(
+      sheetRouter({
+        read: () =>
+          toolOutput({
+            ranges: [
+              {
+                cells: [
+                  ['名称', '数量', '', ''],
+                  ['苹果', 12, '', ''],
+                  ['梨', null, '', ''],
+                ],
+              },
+            ],
+          }),
+      }),
+    )
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(result.status).toBe('success')
+    expect(result.output).toEqual({
+      rows: [
+        { 名称: '苹果', 数量: '12' },
+        { 名称: '梨', 数量: '' },
+      ],
+      columns: ['名称', '数量'],
+      rowcount: 2,
+      sheet_id: 's1',
+    })
+    await host.dispose()
+  })
+
+  it('rejects middle blank or duplicate headers, and returns empty table output for empty or header-only sheets', async () => {
+    let cells: unknown[][] = [['名称', '', '数量'], ['A', 'x', '1']]
+    installFetchStub(sheetRouter({ read: () => toolOutput({ ranges: [{ cells }] }) }))
+    const host = await makeHost()
+    const middleBlank = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(middleBlank.status).toBe('failed')
+    expect(middleBlank.error).toContain('每个列名都不能为空')
+    cells = [['名称', '名称'], ['A', 'B']]
+    const duplicate = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(duplicate.status).toBe('failed')
+    expect(duplicate.error).toContain('不能重复')
+    cells = []
+    const empty = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(empty.status).toBe('success')
+    expect(empty.output).toEqual({ rows: [], columns: [], rowcount: 0, sheet_id: 's1' })
+    cells = [['名称', '数量', '']]
+    const headerOnly = await host.runNode('feishu.sheets', { spreadsheet_token: TOKEN, sheet_name: 'Sheet1', op: 'read', output_format: 'table' })
+    expect(headerOnly.status).toBe('success')
+    expect(headerOnly.output).toEqual({ rows: [], columns: ['名称', '数量'], rowcount: 0, sheet_id: 's1' })
+    await host.dispose()
+  })
+
+  it('sync_filter_range skips when the target sheet has no filter instead of updating another sheet filter', async () => {
+    const calls: StubCall[] = []
+    installFetchStub(
+      sheetRouter({
+        read: (call) => {
+          calls.push(call)
+          return toolOutput({
+            sheets: [
+              { sheet_id: 's1', filters: [{ filter_id: 's1', details: { rules: [{ field: 'a' }] } }] },
+            ],
+          })
+        },
+        write: (call) => {
+          calls.push(call)
+          return toolOutput({})
+        },
+      }),
+    )
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', {
+      spreadsheet_token: TOKEN,
+      sheet_name: 'Other',
+      op: 'replace',
+      skip_if_same: false,
+      sync_filter_range: true,
+      values: [['a', 'b']],
+    }, { mode: 'real' })
+    expect(result.status).toBe('success')
+    expect(result.output).toMatchObject({ changed: true, range: 'A1:B1', sheet_id: 's2' })
+    expect(calls.some((call) => call.body?.tool_name === 'manage_filter_object')).toBe(false)
+    expect(calls.filter((call) => call.body?.tool_name === 'get_filter_objects')).toHaveLength(1)
+    await host.dispose()
+  })
+
+  it('sync_filter_range picks the filter owned by the current sheet across multiple sheets', async () => {
+    const calls: StubCall[] = []
+    installFetchStub(
+      sheetRouter({
+        read: (call) => {
+          calls.push(call)
+          return toolOutput({
+            sheets: [
+              { sheet_id: 's2', filters: [{ filter_id: 's2', details: { rules: [{ field: 'other' }] } }] },
+              { sheet_id: 's1', filters: [{ filter_id: 's1', details: { rules: [{ field: 'a' }] } }] },
+            ],
+          })
+        },
+        write: (call) => {
+          calls.push(call)
+          return toolOutput({})
+        },
+      }),
+    )
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', {
+      spreadsheet_token: TOKEN,
+      sheet_name: 'Sheet1',
+      op: 'replace',
+      skip_if_same: false,
+      sync_filter_range: true,
+      values: [['a', 'b']],
+    }, { mode: 'real' })
+    expect(result.status).toBe('success')
+    const manage = calls.find((call) => call.body?.tool_name === 'manage_filter_object')
+    expect(toolInput(manage!)).toEqual({
+      operation: 'update',
+      excel_id: TOKEN,
+      sheet_id: 's1',
+      filter_id: 's1',
+      properties: { range: 'A1:B1', rules: [{ field: 'a' }] },
+    })
+    await host.dispose()
+  })
+
+  it('sync_filter_range skips updating when rules are missing to avoid wiping filter rules', async () => {
+    const calls: StubCall[] = []
+    installFetchStub(
+      sheetRouter({
+        read: (call) => {
+          calls.push(call)
+          return toolOutput({ sheets: [{ sheet_id: 's1', filters: [{ filter_id: 's1', details: {} }] }] })
+        },
+        write: (call) => {
+          calls.push(call)
+          return toolOutput({})
+        },
+      }),
+    )
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', {
+      spreadsheet_token: TOKEN,
+      sheet_name: 'Sheet1',
+      op: 'replace',
+      skip_if_same: false,
+      sync_filter_range: true,
+      values: [['a', 'b']],
+    }, { mode: 'real' })
+    expect(result.status).toBe('success')
+    expect(calls.some((call) => call.body?.tool_name === 'manage_filter_object')).toBe(false)
+    await host.dispose()
+  })
+
+  it('still syncs the filter range when skip_if_same skips the write', async () => {
+    const calls: StubCall[] = []
+    let readCall = 0
+    installFetchStub(
+      sheetRouter({
+        read: (call) => {
+          calls.push(call)
+          readCall += 1
+          if (readCall === 1) return toolOutput({ ranges: [{ cells: [['A', '1']] }] })
+          return toolOutput({
+            sheets: [{ sheet_id: 's1', filters: [{ filter_id: 's1', details: { rules: [{ field: 'a' }], range: 'A1:B5' } }] }],
+          })
+        },
+        write: (call) => {
+          calls.push(call)
+          return toolOutput({})
+        },
+      }),
+    )
+    const host = await makeHost()
+    const result = await host.runNode('feishu.sheets', {
+      spreadsheet_token: TOKEN,
+      sheet_name: 'Sheet1',
+      op: 'replace',
+      skip_if_same: true,
+      sync_filter_range: true,
+      values: [['A', '1']],
+    }, { mode: 'real' })
+    expect(result.status).toBe('success')
+    expect(result.output).toMatchObject({ changed: false, rows_written: 0, range: 'A1:B1', sheet_id: 's1' })
+    const tools = calls.map((call) => call.body?.tool_name).filter(Boolean)
+    expect(tools).toEqual(['get_cell_ranges', 'get_filter_objects', 'manage_filter_object'])
+    const manage = calls.find((call) => call.body?.tool_name === 'manage_filter_object')
+    expect(toolInput(manage!)).toEqual({
+      operation: 'update',
+      excel_id: TOKEN,
+      sheet_id: 's1',
+      filter_id: 's1',
+      properties: { range: 'A1:B1', rules: [{ field: 'a' }] },
+    })
     await host.dispose()
   })
 })

@@ -174,9 +174,15 @@ describe('plugin component metadata, toggles, gates and persistence', () => {
         'node:general.code',
         'node:general.command',
         'node:general.condition',
+        'node:general.file_list',
+        'node:general.file_read',
+        'node:general.file_write',
+        'node:general.foreach',
         'node:general.glue',
         'node:general.http_request',
+        'node:general.job_call',
         'node:general.noop',
+        'node:general.rows_transform',
         'node:general.script',
       ])
       expect(byName.get('@epscheduler/plugin-general')!.components.every((c: any) => c.type === 'node' && c.enabled === true && c.canDisable === true && c.label.length > 0 && Array.isArray(c.requires) && c.requires.length === 0)).toBe(true)

@@ -3,6 +3,7 @@ import { Context } from 'cordis'
 import type { NodeDefinition } from '@epscheduler/sdk'
 import plugin, {
   bitableReadNode,
+  bitableWriteNode,
   bitableOutputsFromConfig,
   definitions,
   inject,
@@ -16,12 +17,13 @@ import plugin, {
 } from '../src/index.js'
 import { MANIFEST, makeHost } from './helpers.js'
 
-const EXPECTED_CODES = ['feishu.message', 'feishu.sheets', 'feishu.bitable_read']
+const EXPECTED_CODES = ['feishu.message', 'feishu.sheets', 'feishu.bitable_read', 'feishu.bitable_write']
 
 const EXPECTED_CATALOG = [
   { code: 'feishu.message', displayName: '发送飞书消息' },
   { code: 'feishu.sheets', displayName: '飞书电子表格' },
   { code: 'feishu.bitable_read', displayName: '读取飞书多维表格' },
+  { code: 'feishu.bitable_write', displayName: '写入飞书多维表格' },
 ]
 
 describe('feishu node pack', () => {
@@ -29,7 +31,7 @@ describe('feishu node pack', () => {
     expect(name).toBe('feishu')
     expect(inject).toEqual(['nodes'])
     expect(PLUGIN_NAME).toBe('@epscheduler/plugin-feishu')
-    expect(PLUGIN_VERSION).toBe('1.0.3')
+    expect(PLUGIN_VERSION).toBe('1.2.1')
     expect(MANIFEST.name).toBe(PLUGIN_NAME)
     expect(MANIFEST.version).toBe(PLUGIN_VERSION)
     expect(MANIFEST.license).toBe('MIT')
@@ -39,7 +41,7 @@ describe('feishu node pack', () => {
     expect(MANIFEST.epscheduler).toMatchObject({
       apiVersion: 1,
       displayName: '飞书节点',
-      description: '发送飞书消息、读写飞书电子表格与读取多维表格的通用节点',
+      description: '发送飞书消息、读写飞书电子表格与读写飞书多维表格的通用节点',
       permissions: ['network', 'host-environment'],
     })
     expect(MANIFEST.epscheduler.nodes).toEqual(EXPECTED_CATALOG)
@@ -50,7 +52,7 @@ describe('feishu node pack', () => {
   it('uses the feishu category, version, plugin metadata and strict object schemas without lark_app', () => {
     for (const definition of definitions) {
       expect(definition.category, definition.code).toBe('feishu')
-      expect(definition.version, definition.code).toBe('1.0.3')
+      expect(definition.version, definition.code).toBe('1.2.1')
       expect(definition.plugin, definition.code).toEqual({ name: PLUGIN_NAME, version: PLUGIN_VERSION })
       expect(definition.plugin, definition.code).toEqual(PLUGIN_META)
       expect(definition.configSchema.type, definition.code).toBe('object')
@@ -66,6 +68,8 @@ describe('feishu node pack', () => {
     expect(sheetsNode.sideEffects).toBe(true)
     expect(bitableReadNode.sideEffects).toBe(false)
     expect(bitableReadNode.configSchema.required).toEqual(['app_token', 'table_id'])
+    expect(bitableWriteNode.sideEffects).toBe(true)
+    expect(bitableWriteNode.outputs).toEqual(['written_count', 'deleted_count', 'rows_affected', 'table_id', 'app_token', 'write_mode'])
   })
 
   it('declares outputs per sheets op and dynamic bitable output_key', () => {
@@ -77,6 +81,8 @@ describe('feishu node pack', () => {
     expect(bitableOutputsFromConfig({})).toEqual(['records', 'record_count', 'records_count', 'rows_affected'])
     expect(bitableOutputsFromConfig({ output_key: 'rows' })).toEqual(['rows', 'record_count', 'rows_count', 'rows_affected'])
     expect(bitableOutputsFromConfig({ output_key: ' rows ' })).toEqual(['rows', 'record_count', 'rows_count', 'rows_affected'])
+    expect(bitableOutputsFromConfig({ output_format: 'table' })).toEqual(['rows', 'columns', 'rowcount', 'record_count', 'rows_count', 'rows_affected'])
+    expect(sheetsOutputsFromConfig({ op: 'read', output_format: 'table' })).toEqual(['rows', 'columns', 'rowcount', 'sheet_id'])
   })
 
   it('adds concise x-help tooltips for key fields while preserving full technical descriptions', () => {
@@ -89,6 +95,7 @@ describe('feishu node pack', () => {
         'spreadsheet_token',
         'sheet_name',
         'op',
+        'output_format',
         'start_row',
         'last_col',
         'end_row',
@@ -100,7 +107,22 @@ describe('feishu node pack', () => {
         'min_rows',
         'max_rows',
       ],
-      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key'],
+      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key', 'output_format'],
+      'feishu.bitable_write': [
+        'rows',
+        'app_token',
+        'table_id',
+        'write_mode',
+        'update_keys',
+        'sort_field',
+        'sort_desc',
+        'expect_rows',
+        'min_rows',
+        'max_rows',
+        'allow_empty',
+        'preview_limit',
+        'timezone',
+      ],
     }
     for (const [code, fields] of Object.entries(expectedHelpFields)) {
       const props = propsOf(code)
@@ -197,6 +219,7 @@ describe('feishu node pack', () => {
       if (code === 'feishu.message') Object.assign(config, { chat_id: 'oc_1', text: 'hi' })
       if (code === 'feishu.sheets') Object.assign(config, { spreadsheet_token: 'shtcn1', sheet_name: 'Sheet1' })
       if (code === 'feishu.bitable_read') Object.assign(config, { app_token: 'app1', table_id: 'tbl1' })
+      if (code === 'feishu.bitable_write') Object.assign(config, { rows: [], app_token: 'app1', table_id: 'tbl1' })
       const result = await host.validateNode(code, config)
       expect(result.some((item) => item.field === 'lark_app' || item.message.includes('lark_app')), code).toBe(true)
     }

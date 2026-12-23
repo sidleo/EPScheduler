@@ -17,17 +17,29 @@ const GENERAL_CODES = [
   'general.code',
   'general.script',
   'general.command',
+  'general.file_list',
+  'general.file_read',
+  'general.file_write',
+  'general.rows_transform',
+  'general.job_call',
+  'general.foreach',
 ]
 
-/** 7 个通用节点的展示名（通用 code/script 节点按内建语言选择执行，展示名保持「代码」「脚本」）。 */
+/** 13 个通用节点的展示名（通用 code/script 节点按内建语言选择执行，展示名保持「代码」「脚本」）。 */
 const GENERAL_DISPLAY_NAMES: Record<string, string> = {
   'general.noop': '空操作',
   'general.condition': '条件判断',
-  'general.glue': '汇合',
+  'general.glue': '字段映射',
   'general.http_request': 'HTTP 请求',
   'general.code': '代码',
   'general.script': '脚本',
   'general.command': '命令',
+  'general.file_list': '列出文件',
+  'general.file_read': '读取文件',
+  'general.file_write': '写入文件',
+  'general.rows_transform': '表格行变换',
+  'general.job_call': '调用作业',
+  'general.foreach': '遍历调用作业',
 }
 
 const LANGUAGES = ['python', 'javascript', 'typescript']
@@ -64,17 +76,17 @@ describe('节点类型目录', () => {
     expect(res.status, `匿名访问节点目录：${describeResponse(res)}`).toBe(401)
   })
 
-  it('GET /api/nodetypes 列出通用节点包全部 7 个节点，NodeTypeInfo 字段齐全且可用', async () => {
+  it('GET /api/nodetypes 列出通用节点包全部 13 个节点，NodeTypeInfo 字段齐全且可用', async () => {
     const res = await admin().get('/api/nodetypes')
     expect(res.status, describeResponse(res)).toBe(200)
     expect(Array.isArray(res.body.items)).toBe(true)
     const byCode = new Map<string, any>(res.body.items.map((i: any) => [i.code, i]))
-    // 目录中 general.* 节点恰好是这 7 个；Python 专属重命名的旧实验 code 不应存在
+    // 目录中 general.* 节点恰好是这 13 个；Python 专属重命名的旧实验 code 不应存在
     const generalCodes = res.body.items
       .map((i: any) => i.code)
       .filter((c: string) => c.startsWith('general.'))
       .sort()
-    expect(generalCodes, `general.* 节点集合应为 7 个：${generalCodes.join(', ')}`).toEqual([...GENERAL_CODES].sort())
+    expect(generalCodes, `general.* 节点集合应为 13 个：${generalCodes.join(', ')}`).toEqual([...GENERAL_CODES].sort())
     for (const removed of ['general.python_code', 'general.python_script']) {
       expect(byCode.has(removed), `不应存在 ${removed}（语言选择内建在 general.code/general.script）`).toBe(false)
     }
@@ -102,10 +114,10 @@ describe('节点类型目录', () => {
       expect(required, `${code} 不应把 language 设为必填`).not.toContain('language')
     }
     // sideEffects 标记：纯节点 false；副作用节点 true
-    for (const pure of ['general.noop', 'general.condition', 'general.glue']) {
+    for (const pure of ['general.noop', 'general.condition', 'general.glue', 'general.file_list', 'general.file_read', 'general.rows_transform']) {
       expect(byCode.get(pure).sideEffects, `${pure}.sideEffects 应为 false`).toBe(false)
     }
-    for (const side of ['general.http_request', 'general.code', 'general.script', 'general.command']) {
+    for (const side of ['general.http_request', 'general.code', 'general.script', 'general.command', 'general.file_write', 'general.job_call', 'general.foreach']) {
       expect(byCode.get(side).sideEffects, `${side}.sideEffects 应为 true`).toBe(true)
     }
     // noop 的 configSchema 是 JSON Schema 对象

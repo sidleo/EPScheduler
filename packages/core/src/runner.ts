@@ -24,6 +24,8 @@ import type {
   RunTriggerType,
   RunnerService,
   SecretsService,
+  SubjobCallInput,
+  SubjobCallResult,
 } from '@epscheduler/sdk'
 import { AppError, ERR, errorMessage } from './errors.js'
 import { computeAncestors } from './graph.js'
@@ -113,7 +115,41 @@ interface NodeState {
   startedMs: number | null
 }
 
-type AbortReason = { kind: 'cancel' | 'shutdown' | 'run_timeout' | 'node_timeout'; timeoutSeconds?: number } | undefined
+type AbortReason =
+  | {
+      kind: 'cancel' | 'shutdown' | 'run_timeout' | 'node_timeout' | 'attempt_settled'
+      timeoutSeconds?: number
+      /** Internal stop cause (e.g. parent_cancelled / parent_timeout / subjob_timeout) for traceable errors. */
+      stopReason?: string
+    }
+  | undefined
+
+interface SubjobLineage {
+  depth: number
+  ancestors: string[]
+  /** Resource keys held by ancestor nodes on this synchronous call chain, mapped to the ResourceGate hold token. */
+  heldResources: Record<string, string>
+}
+
+interface SubjobOrigin {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+}
+
+function isTerminalRunStatus(
+  status: RunStatus | undefined,
+): status is 'success' | 'failed' | 'cancelled' | 'interrupted' {
+  return status === 'success' || status === 'failed' || status === 'cancelled' || status === 'interrupted'
+}
+
+function cancelErrorMessage(reason: AbortReason): string {
+  if (reason?.stopReason === 'subjob_timeout') return 'Stopped: subjob wait timed out (subjob_timeout)'
+  if (reason?.stopReason === 'parent_timeout') return 'Stopped: parent node timed out (parent_timeout)'
+  if (reason?.stopReason === 'parent_settled') return 'Stopped: parent attempt settled (parent_settled)'
+  if (reason?.stopReason) return `Stopped: parent cancelled (${reason.stopReason})`
+  return reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user'
+}
 
 export function abortError(reason: unknown): Error {
   const r = reason as AbortReason
@@ -165,6 +201,23 @@ function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** Abortable poll wait used by callSubjob: resolves after `ms` or immediately on abort without leaking a timer/listener. */
+function waitForSubjobTick(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let timer: NodeJS.Timeout | undefined
+    const finish = () => {
+      signal.removeEventListener('abort', onAbort)
+      if (timer) clearTimeout(timer)
+      resolve()
+    }
+    const onAbort = () => finish()
+    timer = setTimeout(finish, ms)
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 class Semaphore {
   private active = 0
   private readonly waiters: Array<{ signal: AbortSignal; grant: () => void; abort: () => void }> = []
@@ -210,42 +263,72 @@ class Semaphore {
   }
 }
 
-/** Serializes execution per resource key (e.g. `warehouse:account-a`), FIFO across nodes and runs. */
+/**
+ * Serializes execution per resource key (e.g. `warehouse:account-a`), FIFO across nodes and runs.
+ * A node holding keys mints hold tokens passed to its synchronous subjobs: descendants acquire an
+ * already-held key through a per-hold FIFO queue instead of waiting on the ancestor (which cannot
+ * finish until the subjob returns), while sibling nodes still serialize with each other.
+ */
 class ResourceGate {
   private readonly tails = new Map<string, Promise<void>>()
+  private readonly reentrantTails = new Map<string, Promise<void>>()
+  private holdSeq = 0
 
-  async acquire(keys: string[], signal: AbortSignal): Promise<() => void> {
-    const acquired: Array<() => void> = []
+  private async waitOn(tails: Map<string, Promise<void>>, id: string, signal: AbortSignal): Promise<() => void> {
+    if (signal.aborted) throw abortError(signal.reason)
+    const prev = tails.get(id) ?? Promise.resolve()
+    let releaseMine!: () => void
+    const mine = new Promise<void>((resolve) => {
+      releaseMine = resolve
+    })
+    const nextTail = prev.then(() => mine)
+    tails.set(id, nextTail)
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      releaseMine()
+      // An aborted waiter must never unlink earlier holders: `nextTail` resolves only after `prev`
+      // resolves (the previous holder released), so later acquirers still wait behind it.
+      void nextTail.then(() => {
+        if (tails.get(id) === nextTail) tails.delete(id)
+      })
+    }
+    try {
+      await raceWithAbort(prev, signal)
+    } catch (err) {
+      release()
+      throw err
+    }
+    if (signal.aborted) {
+      release()
+      throw abortError(signal.reason)
+    }
+    return release
+  }
+
+  async acquire(
+    keys: string[],
+    signal: AbortSignal,
+    inherited: ReadonlyMap<string, string> = new Map(),
+  ): Promise<{ release: () => void; holds: Map<string, string> }> {
+    const releases: Array<() => void> = []
+    const holds = new Map<string, string>()
     const releaseAll = () => {
-      while (acquired.length > 0) acquired.pop()!()
+      while (releases.length > 0) releases.pop()!()
     }
     try {
       for (const key of keys) {
         if (signal.aborted) throw abortError(signal.reason)
-        const prev = this.tails.get(key) ?? Promise.resolve()
-        let release!: () => void
-        const mine = new Promise<void>((resolve) => {
-          release = resolve
-        })
-        const nextTail = prev.then(() => mine)
-        this.tails.set(key, nextTail)
-        const releaseThis = () => {
-          release()
-          if (this.tails.get(key) === nextTail) this.tails.delete(key)
-        }
-        try {
-          await raceWithAbort(prev, signal)
-        } catch (err) {
-          releaseThis()
-          throw err
-        }
-        if (signal.aborted) {
-          releaseThis()
-          throw abortError(signal.reason)
-        }
-        acquired.push(releaseThis)
+        const inheritedHold = inherited.get(key)
+        const release =
+          inheritedHold !== undefined
+            ? await this.waitOn(this.reentrantTails, inheritedHold, signal)
+            : await this.waitOn(this.tails, key, signal)
+        releases.push(release)
+        holds.set(key, `${key}#${++this.holdSeq}`)
       }
-      return releaseAll
+      return { release: releaseAll, holds }
     } catch (err) {
       releaseAll()
       throw err
@@ -293,6 +376,11 @@ export class Runner implements RunnerService {
    * start/retry time and removed when the run settles (or is cancelled/interrupted).
    */
   private readonly runUserIds = new Map<string, number>()
+  /** Actor recorded for each active/queued run (inherited by synchronous subjobs). */
+  private readonly runActors = new Map<string, string | null>()
+  private readonly subjobLineage = new Map<string, SubjobLineage>()
+  /** Parent run/node that created a subjob run (audit/event provenance while the run is active). */
+  private readonly subjobOrigin = new Map<string, SubjobOrigin>()
   private readonly resources = new ResourceGate()
   private readonly cancelledGraceMs: number
   private readonly logLineLimit: number
@@ -322,6 +410,28 @@ export class Runner implements RunnerService {
 
   private key(jobCode: string, runSeq: number): string {
     return `${jobCode}#${runSeq}`
+  }
+
+  /** Removes all in-memory per-run state; called from every terminal/cancel/recovery path. */
+  private cleanupRunState(key: string): void {
+    this.runUserIds.delete(key)
+    this.runActors.delete(key)
+    this.subjobLineage.delete(key)
+    this.subjobOrigin.delete(key)
+  }
+
+  private parentDetails(origin: SubjobOrigin | undefined): Record<string, unknown> {
+    return origin
+      ? { parentJobCode: origin.jobCode, parentRunSeq: origin.runSeq, parentNodeKey: origin.nodeKey }
+      : {}
+  }
+
+  /** Publish `run.updated`, attaching subjob parent provenance for events emitted while the run is tracked. */
+  private publishRunUpdated(jobCode: string, runSeq: number): void {
+    const detail = this.getRun(jobCode, runSeq)
+    if (!detail) return
+    const origin = this.subjobOrigin.get(this.key(jobCode, runSeq))
+    this.deps.events.publish('run.updated', origin ? { ...detail, ...this.parentDetails(origin) } : detail)
   }
 
   // --- row mapping ---------------------------------------------------------
@@ -557,17 +667,148 @@ export class Runner implements RunnerService {
     return { runSeq: tx, detail }
   }
 
+  /** Execute another job synchronously for general.job_call / general.foreach; internal lineage guards cycles. */
+  private async callSubjob(
+    input: SubjobCallInput,
+    parent: {
+      parentKey: string
+      parentJobCode: string
+      parentRunSeq: number
+      parentNodeKey: string
+      parentMode: RunMode
+      parentTriggerType: RunTriggerType
+      parentActor: string | null
+      parentUserId?: number
+      signal: AbortSignal
+      isActive: () => boolean
+      lineage: SubjobLineage
+      heldResources: Record<string, string>
+    },
+  ): Promise<SubjobCallResult> {
+    const jobCode = typeof input?.jobCode === 'string' ? input.jobCode.trim() : ''
+    if (jobCode === '') throw ERR.invalidRequest('job_code is required')
+    if (input.params !== undefined && !isPlainObject(input.params)) throw ERR.invalidRequest('params must be an object')
+    // The caller may be a node attempt that already timed out / was cancelled / settled (late call).
+    // Reject before touching job state so no child run can be created after cancellation.
+    if (!parent.isActive()) {
+      throw new AppError(409, 'subjob_parent_inactive', `父节点尝试已结束（已取消、超时或完成），不能启动子作业 ${jobCode} (subjob_parent_inactive)`, { jobCode })
+    }
+    if (parent.signal.aborted) {
+      throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
+    }
+    const lineage = parent.lineage
+    const ancestors = [...lineage.ancestors, parent.parentJobCode]
+    if (ancestors.includes(jobCode)) {
+      throw new AppError(409, 'subjob_cycle', `Subjob cycle detected: ${ancestors.join(' -> ')} -> ${jobCode} (subjob_cycle)`, { jobCode, ancestors })
+    }
+    if (lineage.depth + 1 > 8) {
+      throw new AppError(409, 'subjob_depth_exceeded', 'Subjob nesting depth exceeds 8 (subjob_depth_exceeded)', { jobCode })
+    }
+    const timeoutSeconds = typeof input.timeoutSeconds === 'number' && Number.isFinite(input.timeoutSeconds) && input.timeoutSeconds > 0 ? input.timeoutSeconds : 300
+    const origin: SubjobOrigin = { jobCode: parent.parentJobCode, runSeq: parent.parentRunSeq, nodeKey: parent.parentNodeKey }
+    const child = await this.startRun({
+      jobCode,
+      mode: parent.parentMode,
+      triggerType: parent.parentTriggerType,
+      params: input.params ?? {},
+      actor: parent.parentActor,
+      signal: parent.signal,
+      fromSubjob: true,
+      subjobLineage: { depth: lineage.depth + 1, ancestors, heldResources: { ...parent.heldResources } },
+      subjobOrigin: origin,
+    })
+    const startedAt = Date.now()
+    const stopReasonForAbort = (): string => {
+      const kind = (parent.signal.reason as AbortReason)?.kind
+      if (kind === 'node_timeout' || kind === 'run_timeout') return 'parent_timeout'
+      if (kind === 'attempt_settled') return 'parent_settled'
+      return 'parent_cancelled'
+    }
+    for (;;) {
+      if (parent.signal.aborted) {
+        const stopError = await this.stopSubjobChild(jobCode, child.runSeq, stopReasonForAbort(), origin)
+        throw new AppError(409, 'subjob_parent_aborted', `子作业 ${jobCode}/${child.runSeq} 已随父节点取消${stopError ? `（停止子作业失败：${stopError}）` : ''} (subjob_parent_aborted)`, {
+          jobCode,
+          runSeq: child.runSeq,
+          stopError,
+        })
+      }
+      const detail = this.getRun(jobCode, child.runSeq)
+      const status = detail?.status
+      if (isTerminalRunStatus(status)) {
+        const outputs: Record<string, unknown> = {}
+        for (const node of detail?.nodes ?? []) outputs[node.nodeKey] = node.output
+        if (status !== 'success') {
+          const code = `subjob_${status}`
+          throw new AppError(409, code, `子作业 ${jobCode}/${child.runSeq} ${status}: ${detail?.error ?? 'no error detail'} (${code})`, {
+            jobCode,
+            runSeq: child.runSeq,
+            status,
+            childError: detail?.error ?? null,
+          })
+        }
+        return { jobCode, runSeq: child.runSeq, status: 'success', outputs }
+      }
+      if (Date.now() - startedAt > timeoutSeconds * 1000) {
+        const stopError = await this.stopSubjobChild(jobCode, child.runSeq, 'subjob_timeout', origin)
+        throw new AppError(409, 'subjob_timeout', `子作业 ${jobCode}/${child.runSeq} 等待超时（${timeoutSeconds}s）${stopError ? `（停止子作业失败：${stopError}）` : ''} (subjob_timeout)`, {
+          jobCode,
+          runSeq: child.runSeq,
+          timeoutSeconds,
+          stopError,
+        })
+      }
+      await waitForSubjobTick(50, parent.signal)
+    }
+  }
+
+  /** Stop a child run on behalf of the runner (parent cancellation/timeout) with traceable audit. */
+  private async stopSubjobChild(jobCode: string, runSeq: number, reason: string, origin: SubjobOrigin): Promise<string | null> {
+    const row = this.getRunRow(jobCode, runSeq)
+    if (!row || isTerminalRunStatus(row.status)) return null
+    try {
+      await this.stopRun(jobCode, runSeq, { actor: 'runner', reason, origin })
+      return null
+    } catch (err) {
+      const latest = this.getRunRow(jobCode, runSeq)
+      if (latest && isTerminalRunStatus(latest.status)) return null
+      const message = errorMessage(err)
+      this.deps.audit.record({
+        actor: 'runner',
+        action: 'run.stop_failed',
+        target: `${jobCode}/${runSeq}`,
+        details: {
+          jobCode,
+          runSeq,
+          reason,
+          error: message,
+          code: err instanceof AppError ? err.code : 'subjob_stop_failed',
+          ...this.parentDetails(origin),
+        },
+      })
+      return message
+    }
+  }
+
   async startRun(input: {
     jobCode: string
     mode: RunMode
     triggerType: RunTriggerType
     params?: Record<string, unknown>
     actor?: string | null
+    /** Internal: abort if the caller (a parent node attempt) stops waiting before the child is inserted. */
+    signal?: AbortSignal
+    fromSubjob?: boolean
+    subjobLineage?: SubjobLineage
+    subjobOrigin?: SubjobOrigin
   }): Promise<RunDetail> {
     const { jobCode, mode, triggerType } = input
     if (typeof jobCode !== 'string' || jobCode === '') throw ERR.invalidRequest('jobCode is required')
     if (mode !== 'test' && mode !== 'real') throw ERR.invalidRequest('mode must be "test" or "real"')
     if (input.params !== undefined && !isPlainObject(input.params)) throw ERR.invalidRequest('params must be an object')
+    if (input.signal?.aborted) {
+      throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
+    }
     const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
     if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
     const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
@@ -583,6 +824,9 @@ export class Runner implements RunnerService {
       // Test runs act as the initiating user (undefined for non-user actors → no execution identity).
       effectiveUserId = this.resolveUserId(input.actor)
       const validation = await this.deps.graph.validate(draft, { userId: effectiveUserId })
+      if (input.signal?.aborted) {
+        throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
+      }
       if (!validation.ok) {
         throw new AppError(422, 'validation_failed', 'Job draft failed validation', { issues: validation.issues })
       }
@@ -608,7 +852,10 @@ export class Runner implements RunnerService {
     }
 
     const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...(input.params ?? {}) }
-    const startNow = this.checkConcurrency(jobCode, definition)
+    if (input.signal?.aborted) {
+      throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
+    }
+    const startNow = this.checkConcurrency(jobCode, definition, { fromSubjob: input.fromSubjob })
     const { runSeq, detail } = this.insertRun('start', {
       jobCode,
       mode,
@@ -618,17 +865,22 @@ export class Runner implements RunnerService {
       pins,
       params: mergedParams,
     })
-    if (effectiveUserId !== undefined) this.runUserIds.set(this.key(jobCode, runSeq), effectiveUserId)
-    else this.runUserIds.delete(this.key(jobCode, runSeq))
+    const runKey = this.key(jobCode, runSeq)
+    if (effectiveUserId !== undefined) this.runUserIds.set(runKey, effectiveUserId)
+    else this.runUserIds.delete(runKey)
+    this.runActors.set(runKey, input.actor ?? null)
+    if (input.subjobLineage) this.subjobLineage.set(runKey, input.subjobLineage)
+    if (input.subjobOrigin) this.subjobOrigin.set(runKey, input.subjobOrigin)
+    const origin = input.subjobOrigin
     this.deps.audit.record({
       actor: input.actor ?? null,
       action: 'run.start',
       target: `${jobCode}/${runSeq}`,
-      details: { jobCode, runSeq, mode, triggerType, revisionNo, params: mergedParams },
+      details: { jobCode, runSeq, mode, triggerType, revisionNo, params: mergedParams, ...this.parentDetails(origin) },
     })
-    this.deps.events.publish('run.updated', detail)
+    this.publishRunUpdated(jobCode, runSeq)
     if (startNow) this.launch(jobCode, runSeq)
-    else this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+    else this.publishRunUpdated(jobCode, runSeq)
     return this.getRun(jobCode, runSeq)!
   }
 
@@ -652,7 +904,11 @@ export class Runner implements RunnerService {
     })
   }
 
-  private checkConcurrency(jobCode: string, definition: ReturnType<typeof normalizeForComparison>): boolean {
+  private checkConcurrency(
+    jobCode: string,
+    definition: ReturnType<typeof normalizeForComparison>,
+    options: { fromSubjob?: boolean } = {},
+  ): boolean {
     const c = definition.concurrency
     const active = Number(
       this.db.get<{ c: number }>("SELECT COUNT(*) AS c FROM runs WHERE job_code = ? AND status = 'running'", [jobCode])?.c ?? 0,
@@ -666,6 +922,11 @@ export class Runner implements RunnerService {
       throw new AppError(409, 'job_busy', `Job "${jobCode}" already has an active or queued run (concurrency policy: skip)`)
     }
     // queue
+    // A synchronous subjob call must never sit in the queue: the caller node (and its parent run)
+    // blocks until the child finishes, so queued children can deadlock mutually (A<->B) until timeout.
+    if (options.fromSubjob) {
+      throw new AppError(409, 'subjob_target_busy', `Job "${jobCode}" already has an active or queued run; synchronous subjob calls do not queue (subjob_target_busy)`, { jobCode })
+    }
     if (queued >= c.queueLimit) {
       throw new AppError(409, 'queue_full', `Job "${jobCode}" queue is full (queueLimit: ${c.queueLimit})`)
     }
@@ -701,9 +962,8 @@ export class Runner implements RunnerService {
       jobCode,
       runSeq,
     ])
-    const detail = this.getRun(jobCode, runSeq)
-    if (detail) this.deps.events.publish('run.updated', detail)
-    this.runUserIds.delete(this.key(jobCode, runSeq))
+    this.publishRunUpdated(jobCode, runSeq)
+    this.cleanupRunState(this.key(jobCode, runSeq))
     const entry = this.active.get(this.key(jobCode, runSeq))
     if (entry) {
       this.active.delete(this.key(jobCode, runSeq))
@@ -746,10 +1006,14 @@ export class Runner implements RunnerService {
   private async executeRun(jobCode: string, runSeq: number, abort: AbortController): Promise<void> {
     const key = this.key(jobCode, runSeq)
     const effectiveUserId = this.runUserIds.get(key)
+    const runActor = this.runActors.get(key) ?? null
+    const runLineage: SubjobLineage = this.subjobLineage.get(key) ?? { depth: 0, ancestors: [], heldResources: {} }
+    const inheritedHolds = new Map<string, string>(Object.entries(runLineage.heldResources))
+    const runOrigin = this.subjobOrigin.get(key)
     const runRow = this.getRunRow(jobCode, runSeq)
     if (!runRow || runRow.status !== 'pending') {
       this.active.delete(key)
-      this.runUserIds.delete(key)
+      this.cleanupRunState(key)
       return
     }
     const startedMs = Date.now()
@@ -758,7 +1022,7 @@ export class Runner implements RunnerService {
       jobCode,
       runSeq,
     ])
-    this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+    this.publishRunUpdated(jobCode, runSeq)
 
     const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
     const params = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
@@ -912,6 +1176,8 @@ export class Runner implements RunnerService {
       attempt: number,
       signal: AbortSignal,
       logger: NodeLogger,
+      heldResources: Record<string, string>,
+      attemptActive: { active: boolean },
     ): NodeExecutionContext => {
       const variables = makeFlatVariables(scope)
       const resolveVariable = (ref: string): unknown => {
@@ -945,10 +1211,26 @@ export class Runner implements RunnerService {
         userAssets: this.userAssetsFor(effectiveUserId),
         userId: effectiveUserId,
         upstream: scope.nodes,
+        subjobs: {
+          call: (subInput: SubjobCallInput): Promise<SubjobCallResult> => this.callSubjob(subInput, {
+            parentKey: this.key(jobCode, runSeq),
+            parentJobCode: jobCode,
+            parentRunSeq: runSeq,
+            parentNodeKey: spec.nodeKey,
+            parentMode: mode,
+            parentTriggerType: runRow.trigger_type,
+            parentActor: runActor,
+            parentUserId: effectiveUserId,
+            signal: signal,
+            isActive: () => attemptActive.active,
+            lineage: runLineage,
+            heldResources,
+          }),
+        },
       }
     }
 
-    const executeNode = async (spec: NodeSpec): Promise<void> => {
+    const executeNode = async (spec: NodeSpec, heldResources: Record<string, string>): Promise<void> => {
       const state = states.get(spec.nodeKey)!
       if (state.status === 'success') return // reused from an earlier run
       const def = this.deps.nodes.get(spec.typeCode)
@@ -978,7 +1260,7 @@ export class Runner implements RunnerService {
             finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
           } else {
             appendLog(state, `[runner] run cancelled`)
-            finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+            finishNode(state, 'cancelled', { error: cancelErrorMessage(reason) })
           }
           return
         }
@@ -989,6 +1271,12 @@ export class Runner implements RunnerService {
         emitNode(state)
         appendLog(state, `[runner] node "${spec.nodeKey}" attempt ${attempt}/${maxAttempts} started`)
         const attemptAbort = new AbortController()
+        const attemptActive = { active: true }
+        const endAttempt = () => {
+          if (!attemptActive.active) return
+          attemptActive.active = false
+          if (!attemptAbort.signal.aborted) attemptAbort.abort({ kind: 'attempt_settled' })
+        }
         const onRunAbort = () => attemptAbort.abort(runAbort.reason)
         if (runAbort.aborted) onRunAbort()
         else runAbort.addEventListener('abort', onRunAbort, { once: true })
@@ -1005,7 +1293,7 @@ export class Runner implements RunnerService {
           const scope = makeScope(spec.nodeKey)
           const config = resolveTemplates(spec.config ?? {}, scope) as Record<string, unknown>
           const logger = makeLogger(state)
-          const ctx = makeNodeContext(state, spec, scope, config, attempt, attemptAbort.signal, logger)
+          const ctx = makeNodeContext(state, spec, scope, config, attempt, attemptAbort.signal, logger, heldResources, attemptActive)
           const input = {
             config,
             params,
@@ -1048,6 +1336,7 @@ export class Runner implements RunnerService {
           finishNode(state, 'success', { output: normalized, error: null })
           return
         } catch (err) {
+          endAttempt()
           if (runAbort.aborted) {
             const reason = runAbort.reason as AbortReason
             if (reason?.kind === 'run_timeout') {
@@ -1055,7 +1344,7 @@ export class Runner implements RunnerService {
               finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
             } else {
               appendLog(state, `[runner] run cancelled`)
-              finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+              finishNode(state, 'cancelled', { error: cancelErrorMessage(reason) })
             }
             return
           }
@@ -1079,7 +1368,7 @@ export class Runner implements RunnerService {
                 finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
               } else {
                 appendLog(state, `[runner] run cancelled`)
-                finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+                finishNode(state, 'cancelled', { error: cancelErrorMessage(reason) })
               }
               return
             }
@@ -1089,6 +1378,7 @@ export class Runner implements RunnerService {
             return
           }
         } finally {
+          endAttempt()
           if (timeoutTimer) clearTimeout(timeoutTimer)
           runAbort.removeEventListener('abort', onRunAbort)
         }
@@ -1114,7 +1404,7 @@ export class Runner implements RunnerService {
           finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
         } else {
           appendLog(state, `[runner] run cancelled`)
-          finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+          finishNode(state, 'cancelled', { error: cancelErrorMessage(reason) })
         }
         return
       }
@@ -1153,29 +1443,32 @@ export class Runner implements RunnerService {
           if (reason?.kind === 'run_timeout') {
             finishNode(state, 'cancelled', { error: `Run timed out after ${definition.runTimeoutSeconds}s` })
           } else {
-            finishNode(state, 'cancelled', { error: reason?.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user' })
+            finishNode(state, 'cancelled', { error: cancelErrorMessage(reason) })
           }
           return
         }
         if (runAbort.aborted) {
           const reason = runAbort.reason as AbortReason
-          finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : 'Cancelled by user' })
+          finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : cancelErrorMessage(reason) })
           return
         }
         const resourceKeys = Object.entries(spec.resource ?? {})
           .filter(([, v]) => typeof v === 'string' && v !== '')
           .map(([k, v]) => `${k}:${v}`)
           .sort()
+        let heldForChildren = runLineage.heldResources
         if (resourceKeys.length > 0) {
           try {
-            releaseResources = await this.resources.acquire(resourceKeys, runAbort)
+            const acquired = await this.resources.acquire(resourceKeys, runAbort, inheritedHolds)
+            releaseResources = acquired.release
+            heldForChildren = { ...runLineage.heldResources, ...Object.fromEntries(acquired.holds) }
           } catch {
             const reason = runAbort.reason as AbortReason
-            finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : 'Cancelled by user' })
+            finishNode(state, 'cancelled', { error: reason?.kind === 'run_timeout' ? `Run timed out after ${definition.runTimeoutSeconds}s` : cancelErrorMessage(reason) })
             return
           }
         }
-        await executeNode(spec)
+        await executeNode(spec, heldForChildren)
       } finally {
         releaseResources?.()
         releaseSlot?.()
@@ -1218,7 +1511,7 @@ export class Runner implements RunnerService {
       const abortReason = runAbort.aborted ? (runAbort.reason as AbortReason) : undefined
       if (abortReason?.kind === 'cancel' || abortReason?.kind === 'shutdown') {
         finalStatus = 'cancelled'
-        finalError = abortReason.kind === 'shutdown' ? 'Interrupted by server shutdown' : 'Cancelled by user'
+        finalError = cancelErrorMessage(abortReason)
       } else if (runTimeoutFired) {
         finalStatus = 'failed'
         finalError = `Run timed out after ${definition.runTimeoutSeconds}s`
@@ -1249,7 +1542,6 @@ export class Runner implements RunnerService {
             const allOutputs: Record<string, unknown> = {}
             for (const [k, st] of states) if (st.status === 'success') allOutputs[k] = st.output
             const hookScope: VariableScope = { params, builtins, nodes: allOutputs, nodeKeys, runtime: true }
-            const hookSignal = new AbortController().signal
             const hookState: NodeState = {
               nodeKey: hookKey,
               typeCode: hook.typeCode,
@@ -1278,6 +1570,12 @@ export class Runner implements RunnerService {
             }
             const hookTimeoutSeconds = definition.nodeTimeoutSeconds > 0 ? definition.nodeTimeoutSeconds : 0
             const hookAbort = new AbortController()
+            const hookActive = { active: true }
+            const endHook = () => {
+              if (!hookActive.active) return
+              hookActive.active = false
+              if (!hookAbort.signal.aborted) hookAbort.abort({ kind: 'attempt_settled' })
+            }
             let hookTimer: NodeJS.Timeout | undefined
             if (hookTimeoutSeconds > 0) {
               hookTimer = setTimeout(() => hookAbort.abort({ kind: 'node_timeout', timeoutSeconds: hookTimeoutSeconds }), hookTimeoutSeconds * 1000)
@@ -1315,6 +1613,22 @@ export class Runner implements RunnerService {
                 userAssets: this.userAssetsFor(effectiveUserId),
                 userId: effectiveUserId,
                 upstream: allOutputs,
+                subjobs: {
+                  call: (subInput: SubjobCallInput): Promise<SubjobCallResult> => this.callSubjob(subInput, {
+                    parentKey: key,
+                    parentJobCode: jobCode,
+                    parentRunSeq: runSeq,
+                    parentNodeKey: hookKey,
+                    parentMode: mode,
+                    parentTriggerType: runRow.trigger_type,
+                    parentActor: runActor,
+                    parentUserId: effectiveUserId,
+                    signal: hookAbort.signal,
+                    isActive: () => hookActive.active,
+                    lineage: runLineage,
+                    heldResources: runLineage.heldResources,
+                  }),
+                },
               }
               await raceWithAbort(
                 Promise.resolve().then(() =>
@@ -1332,12 +1646,13 @@ export class Runner implements RunnerService {
                 ),
                 hookAbort.signal,
               )
-              this.deps.audit.record({ actor: 'runner', action: 'hook.success', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode } })
+              this.deps.audit.record({ actor: 'runner', action: 'hook.success', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode, ...this.parentDetails(runOrigin) } })
             } catch (err) {
               const msg = errorMessage(err)
               hookErrors.push(`Hook ${event} "${hook.typeCode}" failed: ${msg}`)
-              this.deps.audit.record({ actor: 'runner', action: 'hook.failed', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode, error: msg } })
+              this.deps.audit.record({ actor: 'runner', action: 'hook.failed', target: `${jobCode}/${runSeq}`, details: { event, typeCode: hook.typeCode, error: msg, ...this.parentDetails(runOrigin) } })
             } finally {
+              endHook()
               if (hookTimer) clearTimeout(hookTimer)
               runAbort.removeEventListener('abort', onRunAbortForHook)
             }
@@ -1360,16 +1675,16 @@ export class Runner implements RunnerService {
         actor: 'runner',
         action: 'run.finish',
         target: `${jobCode}/${runSeq}`,
-        details: { jobCode, runSeq, status: finalStatus, durationMs },
+        details: { jobCode, runSeq, status: finalStatus, durationMs, ...this.parentDetails(runOrigin) },
       })
-      this.deps.events.publish('run.updated', this.getRun(jobCode, runSeq)!)
+      this.publishRunUpdated(jobCode, runSeq)
     } catch (err) {
       const msg = errorMessage(err)
       this.failRunUnexpected(jobCode, runSeq, msg)
     } finally {
       if (jobTimer) clearTimeout(jobTimer)
       this.active.delete(key)
-      this.runUserIds.delete(key)
+      this.cleanupRunState(key)
       try {
         this.promoteNext(jobCode)
       } catch {
@@ -1380,37 +1695,55 @@ export class Runner implements RunnerService {
 
   // --- stop / retry / recovery --------------------------------------------
 
-  async stopRun(jobCode: string, runSeq: number): Promise<RunDetail> {
+  async stopRun(
+    jobCode: string,
+    runSeq: number,
+    options?: { actor?: string; reason?: string; origin?: SubjobOrigin },
+  ): Promise<RunDetail> {
     const row = this.getRunRow(jobCode, runSeq)
     if (!row) throw ERR.notFound(`Run ${jobCode}/${runSeq} not found`, 'run_not_found')
     if (row.status === 'success' || row.status === 'failed' || row.status === 'cancelled' || row.status === 'interrupted') {
       throw new AppError(409, 'conflict', `Run ${jobCode}/${runSeq} is already ${row.status}`)
     }
+    const stopActor = options?.actor ?? 'user'
+    const stopOrigin = options?.origin ?? this.subjobOrigin.get(this.key(jobCode, runSeq))
+    const stopDetails = { jobCode, runSeq, ...(options?.reason ? { reason: options.reason } : {}), ...this.parentDetails(stopOrigin) }
+    const stopErrorText =
+      options?.reason === 'subjob_timeout'
+        ? 'Stopped: subjob wait timed out'
+        : options?.reason === 'parent_timeout'
+          ? 'Stopped: parent node timed out'
+          : options?.reason
+            ? 'Stopped: parent cancelled'
+            : 'Cancelled by user'
     if (row.status === 'pending') {
       // Queued but not yet started: cancel directly.
       const now = nowIso()
       this.db.transaction(() => {
         this.db.run(
-          "UPDATE node_runs SET status = 'cancelled', error = 'Cancelled by user', finished_at = ? WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
-          [now, jobCode, runSeq],
+          "UPDATE node_runs SET status = 'cancelled', error = ?, finished_at = ? WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
+          [stopErrorText, now, jobCode, runSeq],
         )
-        this.db.run("UPDATE runs SET status = 'cancelled', finished_at = ?, duration_ms = NULL, error = 'Cancelled by user' WHERE job_code = ? AND run_seq = ?", [
+        this.db.run("UPDATE runs SET status = 'cancelled', finished_at = ?, duration_ms = NULL, error = ? WHERE job_code = ? AND run_seq = ?", [
           now,
+          stopErrorText,
           jobCode,
           runSeq,
         ])
       })
-      this.runUserIds.delete(this.key(jobCode, runSeq))
-      this.deps.audit.record({ actor: 'user', action: 'run.stop', target: `${jobCode}/${runSeq}`, details: { jobCode, runSeq } })
       const detail = this.getRun(jobCode, runSeq)!
-      this.deps.events.publish('run.updated', detail)
+      this.publishRunUpdated(jobCode, runSeq)
+      this.cleanupRunState(this.key(jobCode, runSeq))
+      this.deps.audit.record({ actor: stopActor, action: 'run.stop', target: `${jobCode}/${runSeq}`, details: stopDetails })
       this.promoteNext(jobCode)
       return detail
     }
     const entry = this.active.get(this.key(jobCode, runSeq))
-    this.deps.audit.record({ actor: 'user', action: 'run.stop', target: `${jobCode}/${runSeq}`, details: { jobCode, runSeq } })
+    this.deps.audit.record({ actor: stopActor, action: 'run.stop', target: `${jobCode}/${runSeq}`, details: stopDetails })
     if (entry) {
-      if (!entry.abort.signal.aborted) entry.abort.abort({ kind: 'cancel' })
+      if (!entry.abort.signal.aborted) {
+        entry.abort.abort({ kind: 'cancel', ...(options?.reason ? { stopReason: options.reason } : {}) })
+      }
       await Promise.race([entry.done.catch(() => undefined), delay(this.cancelledGraceMs)])
     }
     return this.getRun(jobCode, runSeq) ?? this.runDetailFromRow(this.getRunRow(jobCode, runSeq)!)
@@ -1475,15 +1808,19 @@ export class Runner implements RunnerService {
       params: mergedParams,
       reuseFrom: reuse ? { jobCode, runSeq } : undefined,
     })
-    if (effectiveUserId !== undefined) this.runUserIds.set(this.key(jobCode, created.runSeq), effectiveUserId)
-    else this.runUserIds.delete(this.key(jobCode, created.runSeq))
+    const retryKey = this.key(jobCode, created.runSeq)
+    if (effectiveUserId !== undefined) this.runUserIds.set(retryKey, effectiveUserId)
+    else this.runUserIds.delete(retryKey)
+    this.runActors.set(retryKey, actor ?? null)
+    this.subjobLineage.delete(retryKey)
+    this.subjobOrigin.delete(retryKey)
     this.deps.audit.record({
       actor: actor ?? null,
       action: 'run.retry',
       target: `${jobCode}/${created.runSeq}`,
       details: { jobCode, fromRunSeq: runSeq, runSeq: created.runSeq, mode },
     })
-    this.deps.events.publish('run.updated', created.detail)
+    this.publishRunUpdated(jobCode, created.runSeq)
     if (startNow) this.launch(jobCode, created.runSeq)
     return this.getRun(jobCode, created.runSeq)!
   }
@@ -1494,7 +1831,7 @@ export class Runner implements RunnerService {
     const now = nowIso()
     this.db.transaction(() => {
       for (const row of rows) {
-        this.runUserIds.delete(this.key(row.job_code, row.run_seq))
+        this.cleanupRunState(this.key(row.job_code, row.run_seq))
         this.db.run(
           "UPDATE node_runs SET status = 'cancelled', error = COALESCE(error, 'Interrupted by server restart'), finished_at = COALESCE(finished_at, ?), duration_ms = CASE WHEN started_at IS NOT NULL AND duration_ms IS NULL THEN MAX(0, ? - CAST(strftime('%s', started_at) AS INTEGER) * 1000) ELSE duration_ms END WHERE job_code = ? AND run_seq = ? AND status IN ('pending', 'running')",
           [now, Date.parse(now), row.job_code, row.run_seq],

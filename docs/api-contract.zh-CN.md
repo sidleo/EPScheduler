@@ -321,8 +321,8 @@ interface NodeTypeInfo {
 Tooltip 展示；必填星号、校验错误与 loading 状态仍就地展示。`x-help` 是可操作的简洁
 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明。
 可选短 `placeholder` 提供就地示例（例如 URL、路径或标识符）。内置 Schema 已使用
-`x-help`（general 7 个节点共 60 处；`@epscheduler/plugin-feishu` 1.0.3 的 3 个节点共
-24 处）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
+`x-help`（general 13 个节点共 98 处 [96 个定义处，code/script 共享的 language/runtime 提示各计一次]；`@epscheduler/plugin-feishu` 1.2.1 的 4 个节点共
+39 处）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
 JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与测试运行使用操作者，真实
 运行使用已发布修订的发布者，非真实用户操作者不存在该值）；执行上下文还接收可选的
 `userAssets`（有效个人资产作用域，见[代码资产](#代码资产)）。完整语义见
@@ -332,7 +332,7 @@ JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与�
 
 `GET /api/plugins` 要求 `read`（任意活跃会话可读；匿名请求返回 401）。其余插件管理端点都要求 `admin`。
 
-- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。默认内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、7 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
+- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。默认内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
 - `POST /api/plugins/resolve` 请求体 `{url, ref?}` → `PluginResolveResult`：`{release: {tag, commit, url}, plugins: PluginCandidate[]}`。`release.commit` 是作为 `expected.commit` 使用的权威完整 commit。
 - `POST /api/plugins/install` 请求体 `{url, ref?, package, confirm: true, expected: {commit, sha256}}` → `PluginInfo`。`expected` 将安装绑定到 resolve 展示的精确发布与 tarball；发布、commit、摘要或清单发生变化都会被拒绝。若安装会激活该包，激活后校验插件级 `requires` 与启用组件的 `requires`；失败会停用并返回 409 `plugin.dependency_unavailable`（见[插件组件](#插件组件)）。`install-bundle` 与 `install-upload` 使用相同的激活路径与校验。
 - `POST /api/plugins/resolve-bundle` 请求体 `{path}` → 针对服务端本地离线 bundle 的 `PluginResolveResult`。bundle 索引中的 commit 作为 `release.commit` 上报（`tag` 为其发布序列名）。
@@ -460,7 +460,9 @@ true；`canDisable: false` 的组件只读且始终启用。每个组件固定�
 默认内置插件暴露的组件：
 
 - general：`node:general.code`、`node:general.command`、`node:general.condition`、
-  `node:general.glue`、`node:general.http_request`、`node:general.noop`、
+  `node:general.file_list`、`node:general.file_read`、`node:general.file_write`、
+  `node:general.foreach`、`node:general.glue`、`node:general.http_request`、
+  `node:general.job_call`、`node:general.noop`、`node:general.rows_transform`、
   `node:general.script`；
 - nodes 与 scheduler：无组件；
 - assets：`web:files`（「文件管理」）requires `['api:assets']`；`api:assets` 的 requires 为 `[]`；

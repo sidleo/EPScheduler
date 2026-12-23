@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearTokenCache } from '../src/client.js'
+import { bitableReadNode } from '../src/bitable.js'
 import { clearFeishuEnv, installFetchStub, makeHost, setFeishuEnv, type StubCall } from './helpers.js'
 
 const PATH = '/open-apis/bitable/v1/apps/app_1/tables/tbl_1/records/search'
@@ -102,6 +103,28 @@ describe('feishu.bitable_read', () => {
     await host.dispose()
   })
 
+  it('returns standardized flat rows and columns when output_format=table', async () => {
+    installFetchStub(() => ({
+      status: 200,
+      body: { code: 0, msg: 'ok', data: { items: [
+        { record_id: 'rec1', fields: { 名称: 'A', 数量: 1 } },
+        { record_id: 'rec2', fields: { 名称: 'B', 备注: 'x' } },
+      ], has_more: false } },
+    }))
+    const host = await makeHost()
+    const result = await host.runNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_format: 'table' })
+    expect(result.status).toBe('success')
+    expect(result.output).toEqual({
+      rows: [{ 名称: 'A', 数量: 1 }, { 名称: 'B', 备注: 'x' }],
+      columns: ['名称', '数量', '备注'],
+      rowcount: 2,
+      record_count: 2,
+      rows_count: 2,
+      rows_affected: 2,
+    })
+    await host.dispose()
+  })
+
   it('caps page_size at 500 and follows has_more until exhausted', async () => {
     let page = 0
     const stub = installFetchStub(() => {
@@ -193,5 +216,39 @@ describe('feishu.bitable_read', () => {
     expect(httpFailure.error).toContain('HTTP 502')
     expect(httpFailure.error).toContain('bad gateway')
     await host.dispose()
+  })
+})
+
+describe('feishu.bitable_read reserved output_key', () => {
+  it('rejects reserved output_key in both records and table formats', async () => {
+    const host = await makeHost()
+    for (const key of ['record_count', 'rows_affected']) {
+      const recordsIssues = await host.validateNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_key: key })
+      expect(recordsIssues.some((issue) => issue.field === 'output_key'), key).toBe(true)
+      const tableIssues = await host.validateNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_format: 'table', output_key: key })
+      expect(tableIssues.some((issue) => issue.field === 'output_key'), key).toBe(true)
+    }
+    for (const key of ['columns', 'rowcount']) {
+      const tableIssues = await host.validateNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_format: 'table', output_key: key })
+      expect(tableIssues.some((issue) => issue.field === 'output_key'), key).toBe(true)
+      const recordsIssues = await host.validateNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_key: key })
+      expect(recordsIssues, key).toEqual([])
+    }
+    const custom = await host.validateNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', output_key: 'items' })
+    expect(custom).toEqual([])
+    await host.dispose()
+  })
+
+  it('refuses reserved output_key at runtime before losing the record array', async () => {
+    const stub = installFetchStub(() => ({
+      status: 200,
+      body: { code: 0, msg: 'ok', data: { items: [{ record_id: 'rec1', fields: { a: 1 } }], has_more: false } },
+    }))
+    const ctx = { signal: new AbortController().signal, logger: { info() {} } } as any
+    await expect(bitableReadNode.execute({ config: { app_token: 'app_1', table_id: 'tbl_1', output_key: 'record_count' } } as any, ctx)).rejects.toThrow(/保留键/)
+    await expect(
+      bitableReadNode.execute({ config: { app_token: 'app_1', table_id: 'tbl_1', output_format: 'table', output_key: 'columns' } } as any, ctx),
+    ).rejects.toThrow(/保留键/)
+    expect(stub.apiCalls()).toHaveLength(0)
   })
 })

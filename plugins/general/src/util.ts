@@ -193,6 +193,7 @@ export function scriptEnv(
   params: Record<string, unknown>,
   upstream: Record<string, unknown>,
   passParamsEnv: boolean,
+  paramsEnvKeys: string[] | undefined,
   extra?: ProcessEnv,
 ): ProcessEnv {
   const env: ProcessEnv = {
@@ -204,18 +205,24 @@ export function scriptEnv(
   }
   if (passParamsEnv) {
     const merged: Record<string, unknown> = { ...(upstream ?? {}), ...(params ?? {}) }
+    const allow = Array.isArray(paramsEnvKeys) && paramsEnvKeys.length > 0 ? [...new Set(paramsEnvKeys)] : undefined
+    if (allow) {
+      const missing = allow.filter((key) => !Object.prototype.hasOwnProperty.call(merged, key))
+      if (missing.length > 0) throw new Error(`params_env_keys 声明了不存在的参数键: ${missing.join(', ')}`)
+    }
+    const emitted = new Map<string, string>()
     for (const [key, value] of Object.entries(merged)) {
+      if (allow && !allow.includes(key)) continue
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
       if (value === undefined || value === null) continue
-      if (typeof value === 'string') env[`EPS_PARAM_${key.toUpperCase()}`] = value
-      else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
-        env[`EPS_PARAM_${key.toUpperCase()}`] = String(value)
-      } else {
-        try {
-          env[`EPS_PARAM_${key.toUpperCase()}`] = JSON.stringify(value)
-        } catch {
-          env[`EPS_PARAM_${key.toUpperCase()}`] = String(value)
-        }
+      const envName = `EPS_PARAM_${key.toUpperCase()}`
+      const previous = emitted.get(envName)
+      if (previous !== undefined && previous !== key) throw new Error(`参数环境变量名冲突: ${previous} 与 ${key} 都映射到 ${envName}`)
+      emitted.set(envName, key)
+      if (typeof value === 'string') env[envName] = value
+      else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') env[envName] = String(value)
+      else {
+        try { env[envName] = JSON.stringify(value) } catch { env[envName] = String(value) }
       }
     }
   }

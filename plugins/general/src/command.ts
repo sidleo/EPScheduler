@@ -46,6 +46,7 @@ interface CommandRunContext {
   runSeq: number
   nodeKey: string
   mode: string
+  attempt?: number
 }
 
 export function commandOutputsFromConfig(config: unknown): string[] {
@@ -96,7 +97,7 @@ function prepareCommand(config: CommandConfig, ctx: CommandRunContext): Prepared
     EPS_RUN_SEQ: String(ctx.runSeq),
     EPS_NODE_KEY: ctx.nodeKey,
     EPS_CHANNEL: ctx.mode,
-    EPS_ATTEMPT: '1',
+    EPS_ATTEMPT: String(ctx.attempt ?? 1),
     EPS_MODE: ctx.mode,
     ...stringifyEnv(config.env),
   }

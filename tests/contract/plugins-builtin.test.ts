@@ -1,7 +1,7 @@
 /**
  * 内置插件契约（task-50 / task-60 / task-63 / task-69 细分 9 内置）：
  * - 列表顺序：general → nodes → assets → jobs → runs → scheduler → catalog → plugins → admin → 外部 DB 插件按 name ASC
- * - 全部内置：builtin:true、version/activeVersion 1.0.0、installedVersions ['1.0.0']、enabled:true/status active、source/error null、installedAt ISO、
+ * - 全部内置：builtin:true、version/activeVersion 与 installedVersions 对应各自版本（general 1.2.1，其余内核内置 1.0.0）、enabled:true/status active、source/error null、installedAt ISO、
  *   requires 暴露（默认声明数组；nodes/general/plugins 等按目录），permissions/nodes（general 除外为 []）
  * - general/nodes/plugins canDisable:false 只读；assets/jobs/runs/scheduler/catalog/admin canDisable:true
  * - general 只读：enable/disable/rollback/remove 409 plugin.builtin_readonly；同名安装 409 plugin.builtin_name_reserved
@@ -25,17 +25,24 @@ const admin = () => adminOf(ctx)
 const BUILTIN = '@epscheduler/plugin-general'
 const ADMIN = '@epscheduler/plugin-admin'
 const BUILTIN_VERSION = '1.0.0'
+const GENERAL_VERSION = '1.2.1'
 const GENERAL_NODES: [string, string][] = [
   ['general.code', '代码'],
   ['general.command', '命令'],
   ['general.condition', '条件判断'],
-  ['general.glue', '汇合'],
+  ['general.file_list', '列出文件'],
+  ['general.file_read', '读取文件'],
+  ['general.file_write', '写入文件'],
+  ['general.foreach', '遍历调用作业'],
+  ['general.glue', '字段映射'],
   ['general.http_request', 'HTTP 请求'],
+  ['general.job_call', '调用作业'],
   ['general.noop', '空操作'],
+  ['general.rows_transform', '表格行变换'],
   ['general.script', '脚本'],
 ]
 const GENERAL_DESCRIPTION =
-  '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点'
+  '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点'
 const ADMIN_DESCRIPTION = '用户管理与系统设置（用户管理、审计查询）'
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
 
@@ -85,9 +92,9 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
     expect(Object.keys(general).sort()).toEqual(PLUGIN_INFO_KEYS)
     expect(general).toMatchObject({
       name: BUILTIN,
-      version: BUILTIN_VERSION,
-      activeVersion: BUILTIN_VERSION,
-      installedVersions: [BUILTIN_VERSION],
+      version: GENERAL_VERSION,
+      activeVersion: GENERAL_VERSION,
+      installedVersions: [GENERAL_VERSION],
       enabled: true,
       status: 'active',
       error: null,
@@ -103,7 +110,7 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
     expect(general.installedAt).toBe(new Date(general.installedAt).toISOString())
     const expectedNodes = GENERAL_NODES.map(([code, displayName]) => ({ code, displayName })).sort((a, b) => a.code.localeCompare(b.code))
     expect([...general.nodes].sort((a: any, b: any) => a.code.localeCompare(b.code))).toEqual(expectedNodes)
-    expect(general.nodes).toHaveLength(7)
+    expect(general.nodes).toHaveLength(13)
 
     // admin 精确字段（description 保持）
     const adminEntry = items.find((p: any) => p.name === ADMIN)
@@ -169,7 +176,7 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
     expect(generalNodes.map((n: any) => n.code)).toEqual(GENERAL_NODES.map(([code]) => code))
     for (const node of generalNodes) {
       expect(node.available, `${node.code} 应可用`).toBe(true)
-      expect(node.plugin).toEqual({ name: BUILTIN, version: BUILTIN_VERSION })
+      expect(node.plugin).toEqual({ name: BUILTIN, version: GENERAL_VERSION })
     }
   })
 
@@ -179,7 +186,7 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
     for (const [path, body] of [
       ['/api/plugins/disable', { name: BUILTIN }],
       ['/api/plugins/enable', { name: BUILTIN }],
-      ['/api/plugins/rollback', { name: BUILTIN, version: BUILTIN_VERSION }],
+      ['/api/plugins/rollback', { name: BUILTIN, version: GENERAL_VERSION }],
       ['/api/plugins/remove', { name: BUILTIN }],
     ] as const) {
       const res = await admin().post(path, body)
@@ -226,10 +233,10 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
       expect(install.body.error.message).toContain('built-in plugin')
 
       const entry = await builtinEntry()
-      expect(entry.version).toBe(BUILTIN_VERSION)
+      expect(entry.version).toBe(GENERAL_VERSION)
       expect(entry.builtin).toBe(true)
       expect(entry.canDisable).toBe(false)
-      expect(entry.nodes).toHaveLength(7)
+      expect(entry.nodes).toHaveLength(13)
       expect(entry.nodes.some((n: any) => n.code === 'fixture.shadow.general')).toBe(false)
       const items = await listPlugins()
       expect(items.filter((p: any) => p.name === BUILTIN)).toHaveLength(1)
@@ -237,12 +244,12 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
       const nodes = await admin().get('/api/nodetypes')
       expect(nodes.body.items.some((i: any) => i.code === 'fixture.shadow.general')).toBe(false)
       const generalNodes = await generalNodeCatalog()
-      expect(generalNodes).toHaveLength(7)
-      for (const n of generalNodes) expect(n.plugin).toEqual({ name: BUILTIN, version: BUILTIN_VERSION })
+      expect(generalNodes).toHaveLength(13)
+      for (const n of generalNodes) expect(n.plugin).toEqual({ name: BUILTIN, version: GENERAL_VERSION })
 
       const versions = await admin().get('/api/plugins')
       const builtin = versions.body.items.find((p: any) => p.name === BUILTIN)
-      expect(builtin.installedVersions).toEqual([BUILTIN_VERSION])
+      expect(builtin.installedVersions).toEqual([GENERAL_VERSION])
     } finally {
       rmSync(shadow.dir, { recursive: true, force: true })
     }

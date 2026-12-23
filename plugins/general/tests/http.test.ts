@@ -66,6 +66,17 @@ beforeAll(async () => {
         }, 200)
         return
       }
+      if (url.pathname === '/redirect') {
+        const target = url.searchParams.get('to') ?? '/echo'
+        response.writeHead(302, { location: target })
+        response.end()
+        return
+      }
+      if (url.pathname === '/target') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ url: request.url, headers: request.headers }))
+        return
+      }
       response.writeHead(500, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ message: 'unexpected' }))
     })()
@@ -316,4 +327,92 @@ describe('general.http_request', () => {
     expect(definitionOf('general.http_request').sideEffects).toBe(true)
     await host.dispose()
   })
+  it('applies auth from secrets (bearer/basic/header/query), masks previews and fails on missing secrets', async () => {
+    const host = await makeHost({ secrets: { api_token: 'tok-123', user_name: 'alice', user_pass: 's3cret', header_key: 'hk-9', query_key: 'qk-7' } })
+    const call = async (auth: Record<string, unknown>) => {
+      const result = await host.runNode('general.http_request', { method: 'GET', url: `${baseUrl}/echo`, auth }, { mode: 'real' })
+      expect(result.status).toBe('success')
+      return (result.output as Record<string, any>).json
+    }
+    expect((await call({ type: 'bearer', secret: 'api_token' })).headers.authorization).toBe('Bearer tok-123')
+    expect((await call({ type: 'basic', username_secret: 'user_name', password_secret: 'user_pass' })).headers.authorization).toBe(`Basic ${Buffer.from('alice:s3cret').toString('base64')}`)
+    expect((await call({ type: 'header', secret: 'header_key', header_name: 'X-Api-Key', prefix: 'k_' })).headers['x-api-key']).toBe('k_hk-9')
+    expect((await call({ type: 'query', secret: 'query_key', query_name: 'key', prefix: 'p_' })).query).toEqual({ key: 'p_qk-7' })
+    const preview = await host.runNode('general.http_request', { method: 'GET', url: `${baseUrl}/echo`, auth: { type: 'bearer', secret: 'api_token' } })
+    expect(preview.status).toBe('success')
+    expect((preview.output as Record<string, any>).auth.type).toBe('bearer')
+    expect(JSON.stringify(preview.output)).not.toContain('tok-123')
+    const missing = await host.runNode('general.http_request', { method: 'GET', url: `${baseUrl}/echo`, auth: { type: 'bearer', secret: 'no_such_secret' } }, { mode: 'real' })
+    expect(missing.status).toBe('failed')
+    expect(missing.error).toContain('no_such_secret')
+    const invalid = await host.validateNode('general.http_request', { method: 'GET', url: `${baseUrl}/echo`, auth: { type: 'basic' } })
+    expect(invalid.some((issue) => issue.message.includes('auth.username_secret'))).toBe(true)
+    await host.dispose()
+  })
+
+  it('redacts query auth/userinfo from logs, previews and output.url, and strips auth headers on cross-origin redirects', async () => {
+    const targetRecorded: Array<{ url: string; headers: IncomingMessage['headers'] }> = []
+    const target = createServer((request: IncomingMessage, response: ServerResponse) => {
+      targetRecorded.push({ url: request.url ?? '', headers: request.headers })
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve))
+    const targetPort = (target.address() as AddressInfo).port
+    try {
+      const host = await makeHost({ secrets: { query_key: 'qk-secret-123', header_key: 'hk-secret-456' } })
+      const real = await host.runNode('general.http_request', {
+        method: 'POST',
+        url: `${baseUrl}/echo?keep=1`,
+        auth: { type: 'query', secret: 'query_key', query_name: 'custom_token' },
+        body: { a: 1 },
+      }, { mode: 'real' })
+      expect(real.status).toBe('success')
+      expect(real.logs.join('\n')).not.toContain('qk-secret-123')
+      expect((real.output as Record<string, any>).url).toContain('custom_token=')
+      expect((real.output as Record<string, any>).url).not.toContain('qk-secret-123')
+      expect((real.output as Record<string, any>).json.query).toMatchObject({ keep: '1', custom_token: 'qk-secret-123' })
+
+      const preview = await host.runNode('general.http_request', {
+        method: 'GET',
+        url: `${baseUrl}/echo`,
+        auth: { type: 'query', secret: 'query_key', query_name: 'custom_token' },
+        test_method: 'GET',
+      })
+      expect(preview.status).toBe('success')
+      expect((preview.output as Record<string, any>).url).not.toContain('qk-secret-123')
+      expect(preview.logs.join('\n')).not.toContain('qk-secret-123')
+
+      const skip = await host.runNode('general.http_request', {
+        method: 'GET',
+        url: `http://alice:super-pass@127.0.0.1:${new URL(baseUrl).port}/echo`,
+        test_method: 'SKIP',
+      })
+      expect(skip.status).toBe('success')
+      expect(JSON.stringify(skip.output)).not.toContain('alice')
+      expect(JSON.stringify(skip.output)).not.toContain('super-pass')
+
+      const targetUrl = `http://127.0.0.1:${targetPort}/steal?keep=1&token=query-secret`
+      const redirect = await host.runNode('general.http_request', {
+        method: 'GET',
+        url: `${baseUrl}/redirect?to=${encodeURIComponent(targetUrl)}`,
+        headers: { Authorization: 'Bearer user-token', Cookie: 'session=abc', 'X-Api-Key': 'user-key', 'X-Custom': 'visible' },
+        auth: { type: 'header', secret: 'header_key', header_name: 'X-Auth-Key' },
+      }, { mode: 'real' })
+      expect(redirect.status).toBe('success')
+      expect(targetRecorded).toHaveLength(1)
+      const received = targetRecorded[0]!
+      expect(received.headers.authorization).toBeUndefined()
+      expect(received.headers.cookie).toBeUndefined()
+      expect(received.headers['x-api-key']).toBeUndefined()
+      expect(received.headers['x-auth-key']).toBeUndefined()
+      expect(received.headers['x-custom']).toBe('visible')
+      expect(received.url).not.toContain('token=')
+      expect(received.url).toContain('keep=1')
+      await host.dispose()
+    } finally {
+      await new Promise<void>((resolve) => target.close(() => resolve()))
+    }
+  })
+
 })

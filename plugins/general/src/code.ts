@@ -405,9 +405,9 @@ export const codeNode: NodeDefinition<CodeConfig, CodeOutput> = {
         type: 'string',
         enum: CODE_TEST_MODES,
         title: '测试通道模式',
-        description: 'execute（默认，测试通道执行入口函数）、check（只导入模块并确认入口为可调用函数，不调用入口；模块顶层代码会被执行，不是纯语法检查）、skip（只返回预览不执行）',
-        'x-help': '试运行时：执行入口 / 仅检查入口 / 跳过，默认执行。',
-        default: 'execute',
+        description: 'skip（默认，只返回预览不执行）、execute（测试通道执行入口函数）、check（只导入模块并确认入口为可调用函数，不调用入口；模块顶层代码会被执行，不是纯语法检查）',
+        'x-help': '测试通道：skip 只预览（默认）/ execute 执行入口 / check 检查入口。',
+        default: 'skip',
       },
     },
   },
@@ -436,7 +436,7 @@ export const codeNode: NodeDefinition<CodeConfig, CodeOutput> = {
     '- `timeout_seconds` 大于 0 时作为节点级超时传给进程服务并抛错；取消信号会终止进程树；非零退出/入口异常会抛错并附带 stderr 摘要。',
     '',
     '### 测试通道',
-    '- `test_mode`：默认 `execute`（测试通道执行入口返回真实输出）；`check` 只导入模块并确认入口为可调用函数，不调用入口（注意：`import` 会执行模块顶层代码，可能产生副作用，**不是纯语法检查**）；`skip` 只返回预览。真实运行不受该字段影响。',
+    '- `test_mode`：默认 `skip`（只返回预览，不执行代码）；`execute` 测试通道执行入口返回真实输出（显式开启，可能产生真实副作用）；`check` 只导入模块并确认入口为可调用函数，不调用入口（注意：`import` 会执行模块顶层代码，可能产生副作用，**不是纯语法检查**）。真实运行不受该字段影响。',
     '- 预览包含 `language`、解析后的 `runtime` 命令、`module_path`、`entry` 等字段。',
   ].join('\n'),
   validate(config, ctx) {
@@ -489,7 +489,7 @@ export const codeNode: NodeDefinition<CodeConfig, CodeOutput> = {
     return issues
   },
   async dryRun(config, ctx): Promise<DryRunResult> {
-    const testMode: CodeTestMode = config.test_mode ?? 'execute'
+    const testMode: CodeTestMode = config.test_mode ?? 'skip'
     const logs: string[] = []
     let language: Language
     try {

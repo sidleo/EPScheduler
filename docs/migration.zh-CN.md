@@ -66,6 +66,36 @@ v1 图校验器检查类型、schema、变量来源、
 相应的提供者校验才会运行。迁移过程中请比对校验结果，并把缺失的
 提供者级规则迁入私有插件。
 
+## 1.2.1 行为变化
+
+升级到 `@epscheduler/plugin-general` 1.2.1 会改变两项安全默认值。切换前请检查
+依赖旧行为的作业：
+
+- `general.code` 的测试通道现在默认 `test_mode=skip`（只预览，不执行入口函数）。
+  需要测试运行时执行入口函数的代码节点，请显式设置 `test_mode: execute`；`check`
+  只导入模块并确认入口可调用（模块顶层代码仍会执行）。真实运行不受 `test_mode`
+  影响。
+- `general.script` 现在默认 `pass_params_env=false`；除非设置
+  `pass_params_env: true`，否则不再把参数值注入 `EPS_PARAM_<NAME>` 环境变量。
+  显式开启后，`params_env_keys` 可限定只注入列出的键（列表为空时保留注入全部合法键
+  的旧行为）；声明的键不存在或大小写折叠后重名会校验失败，不再静默跳过。
+  `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY` 与 `EPS_CHANNEL` 始终注入。
+
+`@epscheduler/plugin-general` 1.2.1 还新增六个节点（`general.file_list`、
+`general.file_read`、`general.file_write`、`general.rows_transform`、
+`general.job_call`、`general.foreach`），并把 `general.glue` 的展示名改为
+「字段映射」。`general.job_call`/`general.foreach` 需要服务端提供 `subjobs`
+运行时能力；旧服务端会以清晰错误失败。内置 general 插件不能作为外部包安装或替换
+（`plugin.builtin_name_reserved`），因此这些节点需要配套的服务端版本。
+`general.http_request` 支持通过 `ctx.secrets`（`EPS_SECRET_<NAME>`）解析的
+`auth`（`bearer`/`basic`/`header`/`query`），不要把明文令牌写进请求头。
+
+`@epscheduler/plugin-feishu` 1.2.1 新增 `feishu.bitable_write`（支持全量/增量写入、
+行数断言、每批 500 条，以及只预览的测试通道），并为 `feishu.sheets` 与
+`feishu.bitable_read` 增加表格对象输出格式。`feishu.bitable_write` 在读取或修改目标表
+前拒绝非对象行、full 模式空 `rows`（除非显式 `allow_empty=true` 或 `expect_rows=0`）
+以及 incremental 模式更新键缺失/为空的行（校验、测试预览与真实运行一致）。
+
 ## 私有提供者
 
 私有插件仓库每次发版发布一个 `eps-plugins.json`，并为每个包发布一个

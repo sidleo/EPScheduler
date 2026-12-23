@@ -95,9 +95,9 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
         expect(Object.keys(entry).sort(), `${spec.name} 16 字段含 requires`).toEqual(PLUGIN_INFO_KEYS)
         expect(entry).toMatchObject({
           name: spec.name,
-          version: '1.0.0',
-          activeVersion: '1.0.0',
-          installedVersions: ['1.0.0'],
+          version: spec.version ?? '1.0.0',
+          activeVersion: spec.version ?? '1.0.0',
+          installedVersions: [spec.version ?? '1.0.0'],
           enabled: true,
           status: 'active',
           error: null,
@@ -110,7 +110,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
         expect(entry.installedAt).toMatch(ISO)
         if (spec.name === GENERAL) {
           expect(entry.permissions).toEqual(['subprocess', 'network'])
-          expect(entry.nodes).toHaveLength(7)
+          expect(entry.nodes).toHaveLength(13)
           expect(typeof entry.description).toBe('string')
         } else {
           expect(entry.permissions).toEqual([])

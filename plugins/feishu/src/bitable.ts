@@ -10,6 +10,7 @@ export interface BitableReadConfig {
   filter_formula?: string
   max_records?: number
   output_key?: string
+  output_format?: 'records' | 'table'
 }
 
 export interface BitableRecord {
@@ -20,9 +21,15 @@ export interface BitableRecord {
 export type BitableReadOutput = Record<string, unknown>
 
 const PAGE_SIZE_LIMIT = 500
+const RESERVED_OUTPUT_KEYS_RECORDS = ['record_count', 'rows_affected']
+const RESERVED_OUTPUT_KEYS_TABLE = ['columns', 'rowcount', ...RESERVED_OUTPUT_KEYS_RECORDS]
 
 export function bitableOutputsFromConfig(config: unknown): string[] {
-  const raw = isPlainObject(config) && typeof config.output_key === 'string' && config.output_key.trim() !== '' ? config.output_key.trim() : 'records'
+  const format = isPlainObject(config) && config.output_format === 'table' ? 'table' : 'records'
+  const raw = isPlainObject(config) && typeof config.output_key === 'string' && config.output_key.trim() !== ''
+    ? config.output_key.trim()
+    : (format === 'table' ? 'rows' : 'records')
+  if (format === 'table') return [...new Set([raw, 'columns', 'rowcount', 'record_count', `${raw}_count`, 'rows_affected'])]
   return [...new Set([raw, 'record_count', `${raw}_count`, 'rows_affected'])]
 }
 
@@ -92,8 +99,16 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
         minLength: 1,
         default: 'records',
         title: '记录输出键',
-        description: '记录数组在输出中的键名（默认 records）；同时输出 record_count、<output_key>_count 与 rows_affected',
-        'x-help': '记录数组的输出键名，默认 records；可改如 rows 以适配下游。',
+        description: '记录数组在输出中的键名（默认 records；output_format=table 时默认 rows）；不能使用保留键 record_count/rows_affected（table 模式还包括 columns/rowcount）',
+        'x-help': '记录数组输出键名；不可用 record_count/rows_affected 等保留键。',
+      },
+      output_format: {
+        type: 'string',
+        enum: ['records', 'table'],
+        default: 'records',
+        title: '输出格式',
+        description: 'records：保留 {record_id, fields} 包装（默认）；table：输出 rows 为扁平字段对象数组，并输出 columns 列名并集与 rowcount，可直接作为 feishu.bitable_write 的 rows',
+        'x-help': 'records=保留记录包装；table=输出 rows/columns 表格式对象数组。',
       },
     },
   },
@@ -112,7 +127,8 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
     '- `field_names`（默认 []）：只读取的字段名列表；为空时不传。',
     '- `filter_formula`（默认 ""）：筛选公式；非空时请求体带 `filter: { conjunction: "and", conditions: [{ formula }] }`。',
     '- `max_records`（默认 5000，1–100000）：最多读取的记录数，达到后停止分页。',
-    '- `output_key`（默认 `records`）：记录数组在输出中的键名。',
+    '- `output_key`（默认 `records`；`output_format=table` 时默认 `rows`）：记录数组在输出中的键名；保留键 `record_count`、`rows_affected`（table 模式另含 `columns`、`rowcount`）不可用。',
+    '- `output_format`：`records`（默认，保留 `{record_id, fields}` 包装）或 `table`（输出扁平字段对象数组 `rows`、列名并集 `columns` 与 `rowcount`，可直接交给 `feishu.bitable_write` 的 `rows`）。',
     '',
     '### 请求与分页',
     '- `POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`。',
@@ -121,8 +137,8 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
     '- 读取响应 `data.items`、`data.has_more`、`data.page_token`，循环直到达到 `max_records` 或无下一页（`has_more=false` / 无 `page_token` / `page_token` 重复）。',
     '',
     '### 输出',
-    '- `{ [output_key]: records, record_count, [output_key]_count, rows_affected }`。',
-    '- `records` 元素为 `{ record_id, fields }`，`fields` 为飞书返回的字段对象（保持原始结构）。',
+    '- `output_format=records`：`{ [output_key]: records, record_count, [output_key]_count, rows_affected }`；`records` 元素为 `{ record_id, fields }`，`fields` 为飞书返回的字段对象（保持原始结构）。',
+    '- `output_format=table`：`{ [output_key]: rows, columns, rowcount, record_count, [output_key]_count, rows_affected }`；`rows` 为扁平 `fields` 对象数组，`columns` 为各记录字段名按首次出现顺序的并集，`rowcount` 为行数。',
     '- `record_count`、`<output_key>_count`、`rows_affected` 都等于读取到的记录数；v1 不提供 `output_ref`，直接返回最多 `max_records` 条记录。',
     '',
     '### 测试通道',
@@ -150,8 +166,16 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
     if (typeof maxRecords !== 'number' || !Number.isInteger(maxRecords) || maxRecords < 1 || maxRecords > 100000) {
       push('max_records 必须是 1–100000 的整数', 'max_records')
     }
+    if (config.output_format !== undefined && config.output_format !== 'records' && config.output_format !== 'table') {
+      push('output_format 只支持 records 或 table', 'output_format')
+    }
     if (config.output_key !== undefined && (typeof config.output_key !== 'string' || config.output_key.trim() === '')) {
       push('output_key 必须是非空字符串', 'output_key')
+    }
+    const format = config.output_format === 'table' ? 'table' : 'records'
+    const key = typeof config.output_key === 'string' && config.output_key.trim() !== '' ? config.output_key.trim() : (format === 'table' ? 'rows' : 'records')
+    if ((format === 'table' ? RESERVED_OUTPUT_KEYS_TABLE : RESERVED_OUTPUT_KEYS_RECORDS).includes(key)) {
+      push(`output_key 不能使用保留键: ${key}`, 'output_key')
     }
     if (config.field_names !== undefined && (!Array.isArray(config.field_names) || config.field_names.some((item) => typeof item !== 'string'))) {
       push('field_names 必须是字符串数组', 'field_names')
@@ -170,7 +194,13 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
       throw new Error('feishu.bitable_read 的 max_records 必须是 1–100000 的整数')
     }
     const maxRecords = maxRecordsRaw
-    const outputKey = typeof config.output_key === 'string' && config.output_key.trim() !== '' ? config.output_key.trim() : 'records'
+    const outputFormat = config.output_format === 'table' ? 'table' : 'records'
+    const outputKey = typeof config.output_key === 'string' && config.output_key.trim() !== ''
+      ? config.output_key.trim()
+      : (outputFormat === 'table' ? 'rows' : 'records')
+    if ((outputFormat === 'table' ? RESERVED_OUTPUT_KEYS_TABLE : RESERVED_OUTPUT_KEYS_RECORDS).includes(outputKey)) {
+      throw new Error(`feishu.bitable_read 的 output_key 不能使用保留键: ${outputKey}`)
+    }
     const fieldNames = Array.isArray(config.field_names) ? config.field_names.filter((item): item is string => typeof item === 'string' && item !== '') : []
     const formula = typeof config.filter_formula === 'string' ? config.filter_formula.trim() : ''
     const body: Record<string, unknown> = {}
@@ -210,7 +240,24 @@ export const bitableReadNode: NodeDefinition<BitableReadConfig, BitableReadOutpu
     }
     ctx.logger.info(`读取多维表格 ${appToken}/${tableId}，共 ${records.length} 条记录`)
     const output: BitableReadOutput = {}
-    output[outputKey] = records
+    if (outputFormat === 'table') {
+      const rows = records.map((record) => record.fields)
+      const columns: string[] = []
+      const seen = new Set<string>()
+      for (const row of rows) {
+        for (const key of Object.keys(row)) {
+          if (!seen.has(key)) {
+            seen.add(key)
+            columns.push(key)
+          }
+        }
+      }
+      output[outputKey] = rows
+      output.columns = columns
+      output.rowcount = rows.length
+    } else {
+      output[outputKey] = records
+    }
     output.record_count = records.length
     output[`${outputKey}_count`] = records.length
     output.rows_affected = records.length

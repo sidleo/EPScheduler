@@ -31,6 +31,7 @@ export interface ScriptConfig {
   path: string
   args?: string[]
   pass_params_env?: boolean
+  params_env_keys?: string[]
   timeout_seconds?: number
   parse_stdout_json?: boolean
   test_mode?: ScriptTestMode
@@ -99,7 +100,8 @@ async function runScript(
     ctx,
     input.params,
     ctx.upstream,
-    config.pass_params_env !== false,
+    config.pass_params_env === true,
+    config.params_env_keys,
     language === 'python'
       ? { PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: pycachePrefix! }
       : undefined,
@@ -236,9 +238,17 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
       pass_params_env: {
         type: 'boolean',
         title: '注入参数环境变量',
-        description: '默认 true：把 { ...upstream, ...params } 的合法键以 EPS_PARAM_<大写> 注入脚本环境变量；另有 EPS_JOB_CODE、EPS_RUN_SEQ、EPS_NODE_KEY、EPS_CHANNEL',
-        'x-help': '开启后把参数写入环境变量（EPS_PARAM_*）供脚本读取。',
-        default: true,
+        description: '默认 false：不注入业务参数（仍注入 EPS_JOB_CODE、EPS_RUN_SEQ、EPS_NODE_KEY、EPS_CHANNEL）；显式开启 true 时按 params_env_keys 白名单注入 EPS_PARAM_<大写>，列表为空时保留旧行为注入全部合法键',
+        'x-help': '默认关闭；开启后按 params_env_keys 白名单注入参数环境变量。',
+        default: false,
+      },
+      params_env_keys: {
+        type: 'array',
+        items: { type: 'string' },
+        default: [],
+        title: '注入的参数键',
+        description: 'pass_params_env=true 时只注入这些参数/上游键（大小写敏感匹配原名）；列表为空时注入全部合法键（兼容旧行为，建议显式列出）',
+        'x-help': '只注入这些键到 EPS_PARAM_*；留空则注入全部合法键。',
       },
       timeout_seconds: {
         type: 'number',
@@ -280,7 +290,7 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
     '- `path` 是执行用户个人资源目录内的逻辑安全相对路径（如 `scripts/job.py`）；运行期经 `ctx.userAssets ?? ctx.assets` 解析：测试运行按发起者、真实运行按已发布修订发布者的个人资源服务。提供 `userAssets` 时优先使用，个人文件缺失或不可用直接失败，不回退全局 `ctx.assets`。Web 隐藏路径输入，通过文件管理器的上传/选择/在线编辑维护个人文件；API/CLI 仍使用逻辑相对路径。',
     '- 实际命令：Python 为 `python -u <解析后的绝对路径> ...args`；JavaScript 为 `<Node.js> <解析后的绝对路径> ...args`；TypeScript 为 `<Node.js> --experimental-transform-types <解析后的绝对路径> ...args`（需 Node.js >= 24）。',
     '- TypeScript 经 Node.js 24 类型转换直接运行（支持 enum/namespace 等）；不支持 tsconfig path alias 与 JSX，脚本需为 Node.js 可运行的 ESM/模块。',
-    '- `pass_params_env` 默认 `true`：把 `{ ...upstream, ...params }` 中合法键名的值注入 `EPS_PARAM_<大写>`（字符串/数字/布尔直接转字符串，对象 JSON 序列化）；同时注入 `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY`、`EPS_CHANNEL`（`test`/`real`）。',
+    '- `pass_params_env` 默认 `false`：不注入业务参数；仍注入 `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY`、`EPS_CHANNEL`（`test`/`real`）。显式开启 `true` 时按 `params_env_keys` 白名单把 `{ ...upstream, ...params }` 的对应值注入 `EPS_PARAM_<大写>`（字符串/数字/布尔直接转字符串，对象 JSON 序列化）；`params_env_keys` 为空时注入全部合法键（兼容旧行为）；大小写折叠后重名的键会报错，声明的键不存在也会报错。',
     '- `timeout_seconds` 大于 0 时作为节点级超时抛错；`parse_stdout_json` 默认 `false`，开启后取 stdout 最后一个非空行解析，仅当结果是 JSON 对象（dict/plain object）时写入 `json`，否则 `json` 为 `null`。',
     '- 输出 `{ returncode, stdout, stderr, json }`。真实运行中脚本非零退出码抛错（带语言与 stderr 摘要）；测试 `run` 时非零退出码返回 `ok: false`。',
     '- 模块/脚本加载失败、入口不存在、运行时无法启动等错误信息会带上语言与 stderr 摘要。',
@@ -325,6 +335,7 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
       if (!Array.isArray(config.args) || config.args.some((item) => typeof item !== 'string')) push('args 必须是字符串数组', 'args')
     }
     if (config.pass_params_env !== undefined && typeof config.pass_params_env !== 'boolean') push('pass_params_env 必须是布尔值', 'pass_params_env')
+    if (config.params_env_keys !== undefined && (!Array.isArray(config.params_env_keys) || config.params_env_keys.some((k) => typeof k !== 'string' || k.trim() === ''))) push('params_env_keys 必须是非空字符串数组', 'params_env_keys')
     if (config.timeout_seconds !== undefined && (typeof config.timeout_seconds !== 'number' || !Number.isFinite(config.timeout_seconds) || config.timeout_seconds < 0)) {
       push('timeout_seconds 必须是非负数字', 'timeout_seconds')
     }
@@ -364,7 +375,8 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
       runtime,
       path: config.path,
       args: Array.isArray(config.args) ? config.args : [],
-      pass_params_env: config.pass_params_env !== false,
+      pass_params_env: config.pass_params_env === true,
+      params_env_keys: config.params_env_keys ?? [],
       timeout_seconds: config.timeout_seconds ?? 0,
       parse_stdout_json: config.parse_stdout_json === true,
     }

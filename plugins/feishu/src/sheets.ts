@@ -19,6 +19,7 @@ export interface SheetsConfig {
   sync_filter_range?: boolean
   min_rows?: number
   max_rows?: number
+  output_format?: 'matrix' | 'table'
 }
 
 export type SheetsOutput = Record<string, unknown>
@@ -32,7 +33,11 @@ const OP_OUTPUTS: Record<SheetsOp, string[]> = {
 
 export function sheetsOutputsFromConfig(config: unknown): string[] {
   const op = (isPlainObject(config) ? config.op : undefined) as SheetsOp | undefined
-  return [...(OP_OUTPUTS[op ?? 'read'] ?? OP_OUTPUTS.read)]
+  const normalized = op ?? 'read'
+  if (normalized === 'read' && isPlainObject(config) && config.output_format === 'table') {
+    return ['rows', 'columns', 'rowcount', 'sheet_id']
+  }
+  return [...(OP_OUTPUTS[normalized] ?? OP_OUTPUTS.read)]
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +376,24 @@ async function readOp(config: SheetsConfig, token: string, ctx: SheetRunContext)
   const range = readRangeForConfig(config, sheet)
   const raw = await readRangeRaw(token, sheet.title, formatA1(range), ctx)
   const rows = trimTrailingEmptyRows(raw)
+  if (config.output_format === 'table') {
+    if (rows.length === 0) return { rows: [], columns: [], rowcount: 0, sheet_id: sheet.sheetId }
+    const columns = (rows[0] ?? []).map((cell) => String(cell ?? '').trim())
+    while (columns.length > 0 && columns[columns.length - 1] === '') columns.pop()
+    if (columns.length === 0 || columns.some((name) => name === '')) {
+      throw new Error('output_format=table 时首行必须是表头，且每个列名都不能为空')
+    }
+    if (new Set(columns).size !== columns.length) {
+      throw new Error('output_format=table 时首行表头列名不能重复')
+    }
+    const objects = rows.slice(1).map((row) => {
+      const item: Record<string, string> = {}
+      for (let index = 0; index < columns.length; index += 1) item[columns[index]!] = row[index] === undefined || row[index] === null ? '' : String(row[index])
+      return item
+    })
+    ctx.logger.info(`读取工作表 "${sheet.title}" 范围 ${formatA1(range)}，得到 ${objects.length} 行（table 模式，列: ${columns.join(', ')}）`)
+    return { rows: objects, columns, rowcount: objects.length, sheet_id: sheet.sheetId }
+  }
   ctx.logger.info(`读取工作表 "${sheet.title}" 范围 ${formatA1(range)}，得到 ${rows.length} 行`)
   return { rows, rowcount: rows.length, sheet_id: sheet.sheetId }
 }
@@ -429,36 +452,57 @@ async function clearReal(config: SheetsConfig, token: string, ctx: SheetRunConte
   return { cleared_range: rangeText, sheet_id: sheet.sheetId }
 }
 
-function extractFilterObjects(output: unknown): Record<string, unknown>[] {
-  const collected: Record<string, unknown>[] = []
-  const visit = (value: unknown): void => {
+interface FilterCandidate {
+  filter: Record<string, unknown>
+  sheetId?: string
+}
+
+function extractFilterObjects(output: unknown): FilterCandidate[] {
+  const collected: FilterCandidate[] = []
+  const seen = new Map<Record<string, unknown>, Set<string>>()
+  const sheetIdOf = (value: Record<string, unknown>): string | undefined => {
+    if (typeof value.sheet_id === 'string' && value.sheet_id !== '') return value.sheet_id
+    if (typeof value.sheetId === 'string' && value.sheetId !== '') return value.sheetId
+    return undefined
+  }
+  const push = (filter: Record<string, unknown>, inheritedSheetId: string | undefined): void => {
+    const sheetId = sheetIdOf(filter) ?? inheritedSheetId
+    const keySet = seen.get(filter) ?? new Set<string>()
+    const key = sheetId ?? ''
+    if (keySet.has(key)) return
+    keySet.add(key)
+    seen.set(filter, keySet)
+    collected.push({ filter, sheetId })
+  }
+  const visit = (value: unknown, inheritedSheetId?: string): void => {
     if (Array.isArray(value)) {
-      for (const item of value) visit(item)
+      for (const item of value) visit(item, inheritedSheetId)
       return
     }
     if (!isPlainObject(value)) return
+    const ownSheetId = sheetIdOf(value) ?? inheritedSheetId
     if (Array.isArray(value.filters)) {
       for (const item of value.filters) {
-        if (isPlainObject(item)) collected.push(item)
+        if (isPlainObject(item)) push(item, ownSheetId)
       }
       return
     }
     for (const key of ['sheets', 'filter_objects', 'items', 'objects']) {
       if (Array.isArray(value[key])) {
-        visit(value[key])
+        visit(value[key], ownSheetId)
         return
       }
     }
     if (isPlainObject(value.filter)) {
-      collected.push(value.filter)
+      push(value.filter, ownSheetId)
       return
     }
-    if ('filter_id' in value || 'range' in value || 'properties' in value || 'details' in value || 'rules' in value) {
-      collected.push(value)
+    if ('filter_id' in value || 'filterId' in value || 'range' in value || 'properties' in value || 'details' in value || 'rules' in value) {
+      push(value, ownSheetId)
     }
   }
-  visit(output)
-  return [...new Set(collected)]
+  visit(output, undefined)
+  return collected
 }
 
 async function syncFilterRange(
@@ -474,20 +518,29 @@ async function syncFilterRange(
     { apiName: '获取筛选信息', token, signal: ctx.signal },
   )
   const candidates = extractFilterObjects(output)
+  const ownCandidates = candidates.filter(
+    (candidate) =>
+      candidate.sheetId === sheet.sheetId ||
+      candidate.filter.filter_id === sheet.sheetId ||
+      candidate.filter.filterId === sheet.sheetId,
+  )
   const filter =
-    candidates.find((item) => item.filter_id === sheet.sheetId) ??
-    candidates.find((item) => item.sheet_id === sheet.sheetId || item.sheetId === sheet.sheetId) ??
-    candidates[0]
+    ownCandidates.find((candidate) => candidate.filter.filter_id === sheet.sheetId || candidate.filter.filterId === sheet.sheetId)?.filter ??
+    ownCandidates[0]?.filter
   if (!filter) {
-    ctx.logger.info(`工作表 "${sheet.title}" 没有筛选，跳过 sync_filter_range`)
+    ctx.logger.info(`工作表 "${sheet.title}" 没有筛选或未找到属于当前工作表的筛选，跳过 sync_filter_range`)
     return
   }
   const details = isPlainObject(filter.details) ? filter.details : {}
   const existingProperties = isPlainObject(filter.properties) ? filter.properties : {}
-  let rules: unknown[] = []
+  let rules: unknown[] | null = null
   if (Array.isArray(details.rules)) rules = details.rules
   else if (Array.isArray(existingProperties.rules)) rules = existingProperties.rules
   else if (Array.isArray(filter.rules)) rules = filter.rules
+  if (rules === null) {
+    ctx.logger.info(`工作表 "${sheet.title}" 的筛选对象缺少 rules，跳过 sync_filter_range（避免覆盖筛选规则）`)
+    return
+  }
   let startCol = 1
   let startRow = 1
   const existingRange = [existingProperties.range, details.range, filter.range].find(
@@ -554,7 +607,12 @@ async function replaceReal(config: SheetsConfig, token: string, ctx: SheetRunCon
         oldComparable.length === region.rows.length &&
         oldComparable.every((row, rowIndex) => row.every((cell, colIndex) => cell === region.rows[rowIndex]![colIndex]))
       if (same) {
-        ctx.logger.info(`新数据与旧区域 ${region.range} 相同，skip_if_same 跳过写入`)
+        if (config.sync_filter_range === true) {
+          ctx.logger.info(`新数据与旧区域 ${region.range} 相同，skip_if_same 跳过写入；按配置继续同步筛选范围`)
+          await syncFilterRange(token, sheet, region, ctx)
+        } else {
+          ctx.logger.info(`新数据与旧区域 ${region.range} 相同，skip_if_same 跳过写入`)
+        }
         return { changed: false, rows_written: 0, rowcount: rows.length, range: region.range, sheet_id: sheet.sheetId }
       }
     }
@@ -685,6 +743,14 @@ export const sheetsNode: NodeDefinition<SheetsConfig, SheetsOutput> = {
         description: 'read（默认）读取区域；replace 批量替换写入；clear 清除区域内容；metainfo 获取表格与工作表元信息',
         'x-help': 'read=读取、replace=覆盖写入、clear=清除内容、metainfo=取元信息。',
       },
+      output_format: {
+        type: 'string',
+        enum: ['matrix', 'table'],
+        default: 'matrix',
+        title: '读取输出格式',
+        description: '仅 op=read 生效：matrix（默认）返回二维数组 rows；table 把首行作为表头（剔除尾部全空表头列），返回对象数组 rows、columns 表头与 rowcount，可直接交给 feishu.bitable_write 的 rows',
+        'x-help': 'read 时选 matrix=二维数组，或 table=首行表头+对象数组。',
+      },
       start_row: {
         type: 'number',
         minimum: 1,
@@ -741,7 +807,7 @@ export const sheetsNode: NodeDefinition<SheetsConfig, SheetsOutput> = {
         type: 'boolean',
         default: false,
         title: '同步筛选范围',
-        description: 'replace 写入成功后读取工作表筛选（get_filter_objects 返回的 sheets[].filters[]，按 filter_id == sheet_id 选取），再用 manage_filter_object 的 properties:{range, rules} 更新范围并原样保留 rules',
+        description: 'replace 写入成功后（skip_if_same 跳过写入时也执行）读取工作表筛选（get_filter_objects 返回的 sheets[].filters[]，只选取属于当前 sheet 的筛选），再用 manage_filter_object 的 properties:{range, rules} 更新范围并原样保留 rules；找不到筛选或 rules 缺失则跳过',
         'x-help': '替换后自动调整筛选范围并保留筛选规则。',
       },
       min_rows: {
@@ -782,7 +848,7 @@ export const sheetsNode: NodeDefinition<SheetsConfig, SheetsOutput> = {
     '- `skip_if_same`（默认 true）、`sync_filter_range`（默认 false）、`min_rows`（默认 0）、`max_rows`（默认 0）。',
     '',
     '### 输出（按 op）',
-    '- `read`：`{ rows, rowcount, sheet_id }`，`rows` 为二维数组（bool→"1"/"0"，null→""），去除尾部全空行；`rowcount` 为去除后的行数。',
+    '- `read`：默认 `{ rows, rowcount, sheet_id }`，`rows` 为二维数组（bool→"1"/"0"，null→""，数字保持数字），去除尾部全空行；`rowcount` 为去除后的行数。`output_format=table` 时首行作为表头（剔除尾部全空列；中间空白列名与重复列名报错），返回 `{ rows, columns, rowcount, sheet_id }`，`rows` 为对象数组、`columns` 为表头列表、`rowcount` 为数据行数（不含表头），超出表头宽度的数据列忽略。',
     '- `replace`：`{ changed, rows_written, rowcount, range, sheet_id }`；`rowcount` 为 values 的行数；写入时 `rows_written=rowcount`，跳过时 `changed=false、rows_written=0`。',
     '- `clear`：`{ cleared_range, sheet_id }`。',
     '- `metainfo`：`{ sheets, sheet_id, row_count, column_count }`；`sheets` 归一化为 `{ sheet_id, title, row_count, column_count }` 列表（由接口的 `sheetId`/`title`/`rowCount`/`columnCount` 映射）。指定 `sheet_name` 时返回该表信息；未指定时按旧行为取第一个工作表（无工作表时 `sheet_id=""`、行列数为 0）。',
@@ -793,12 +859,12 @@ export const sheetsNode: NodeDefinition<SheetsConfig, SheetsOutput> = {
     '  - `get_cell_ranges`（invoke_read）：`{ excel_id, sheet_name, ranges: ["A1:F10"], cell_limit: 1000000000, max_chars: 50000000 }`，解析 `ranges[0].cells`（单元格可为原始值或 `{ value }`；bool→"1"/"0"，null→""）。',
     '  - `set_cell_range`（invoke_write）：`{ excel_id, sheet_name, range, cells }`，每个单元格为 `{"value": "字符串"}`，空单元格为 `{}`（不传原始二维数组，也不传 null）。',
     '  - `clear_cell_range`（invoke_write）：`{ clear_type: "contents", excel_id, sheet_name, range }`。',
-    '  - `get_filter_objects`（invoke_read）：`{ excel_id, sheet_id }`，响应 `data.output` 形如 `{ sheets: [{ sheet_id, filters: [{ filter_id, details: { rules } }] }] }`（同时兼容顶层 `filters` 等形状）。`manage_filter_object`（invoke_write）：`{ operation: "update", excel_id, sheet_id, filter_id, properties: { range, rules } }`；按 `filter_id == sheet_id` 选取筛选，`filter_id` 取自筛选对象（缺省用 sheet_id），`rules` 原样保留（来自 `details.rules`/`properties.rules`/`rules`）。',
+    '  - `get_filter_objects`（invoke_read）：`{ excel_id, sheet_id }`，响应 `data.output` 形如 `{ sheets: [{ sheet_id, filters: [{ filter_id, details: { rules } }] }] }`（同时兼容顶层 `filters` 等形状）。`manage_filter_object`（invoke_write）：`{ operation: "update", excel_id, sheet_id, filter_id, properties: { range, rules } }`；保留筛选对象的 sheet 归属，只选取属于当前 sheet 的筛选（`filter_id == sheet_id` 优先，其次同 sheet_id），找不到则跳过；`filter_id` 取自筛选对象（缺省用 sheet_id）；`rules` 取自 `details.rules`/`properties.rules`/`rules`，三者都不是数组时跳过更新以免清空规则。',
     '',
     '### 各操作语义',
     '- `metainfo`：读取并将工作表归一化为 `{ sheet_id, title, row_count, column_count }` 返回；未指定 `sheet_name` 时取第一个工作表。',
     '- `read`：按显式 `range` 或自动范围调用 `get_cell_ranges`，去掉尾部全空行后返回。',
-    '- `replace`：先用 `skip_if_same`（默认开启）读取旧区域并按字符串比较（忽略尾部空行）；相同则跳过写入。写入区域由 `range` 或 `start_row`/`last_col`/数据尺寸决定；使用 `last_col` 时按该列宽补空串，且无论 `end_row` 都扫描到工作表 `row_count`，若旧数据在写入区域下方还有非空行，会先调用 `clear_cell_range` 清除多余旧行再调用 `set_cell_range` 写入。`min_rows`/`max_rows` 大于 0 时限制数据行数。`sync_filter_range=true` 且写入成功后，读取筛选（若无筛选则跳过），按旧契约把 `properties:{range, rules}` 传给 `manage_filter_object`（`rules` 原样保留；范围起点沿用旧筛选起点、终点更新到本次写入区域末尾）。',
+    '- `replace`：先用 `skip_if_same`（默认开启）读取旧区域并按字符串比较（忽略尾部空行）；相同则跳过写入（`sync_filter_range=true` 时仍会同步筛选范围）。写入区域由 `range` 或 `start_row`/`last_col`/数据尺寸决定；使用 `last_col` 时按该列宽补空串，且无论 `end_row` 都扫描到工作表 `row_count`，若旧数据在写入区域下方还有非空行，会先调用 `clear_cell_range` 清除多余旧行再调用 `set_cell_range` 写入。`min_rows`/`max_rows` 大于 0 时限制数据行数。`sync_filter_range=true` 时（写入成功后或 skip_if_same 命中后），读取当前 sheet 的筛选（找不到则跳过；rules 缺失则跳过），把 `properties:{range, rules}` 传给 `manage_filter_object`（`rules` 原样保留；范围起点沿用旧筛选起点、终点更新到本次写入区域末尾）。',
     '- `clear`：显式 `range` 优先；否则必须提供 `last_col`，从 `start_row` 清到 `end_row`（0 表示工作表 `row_count`），按内容清除（`clear_type: "contents"`）。',
     '',
     '### 测试通道',
@@ -836,6 +902,9 @@ export const sheetsNode: NodeDefinition<SheetsConfig, SheetsOutput> = {
     if (typeof maxRows !== 'number' || !Number.isFinite(maxRows) || maxRows < 0) push('max_rows 必须是非负数字', 'max_rows')
     if (typeof minRows === 'number' && typeof maxRows === 'number' && maxRows > 0 && minRows > maxRows) {
       push(`min_rows (${minRows}) 不能大于 max_rows (${maxRows})`, 'min_rows')
+    }
+    if (config.output_format !== undefined && config.output_format !== 'matrix' && config.output_format !== 'table') {
+      push('output_format 只支持 matrix 或 table', 'output_format')
     }
     if (typeof config.last_col === 'string' && config.last_col.trim() !== '') {
       try {

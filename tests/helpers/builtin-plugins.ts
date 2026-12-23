@@ -8,10 +8,12 @@ export interface BuiltinPluginSpec {
   displayName: string
   canDisable: boolean
   requires: string[]
+  /** Plugin package version when it differs from the 1.0.0 built-in kernel plugins. */
+  version?: string
 }
 
 export const BUILTIN_SPECS: BuiltinPluginSpec[] = [
-  { name: '@epscheduler/plugin-general', id: 'general', displayName: '通用节点', canDisable: false, requires: [] },
+  { name: '@epscheduler/plugin-general', id: 'general', displayName: '通用节点', canDisable: false, requires: [], version: '1.2.1' },
   { name: '@epscheduler/plugin-nodes', id: 'nodes', displayName: '节点注册表', canDisable: false, requires: [] },
   { name: '@epscheduler/plugin-assets', id: 'assets', displayName: '代码资源', canDisable: true, requires: [] },
   { name: '@epscheduler/plugin-jobs', id: 'jobs', displayName: '作业管理', canDisable: true, requires: ['nodes', 'assets'] },
@@ -56,9 +58,15 @@ export const BUILTIN_COMPONENTS: Record<string, ExpectedComponent[]> = {
     node('general.code', '代码'),
     node('general.command', '命令'),
     node('general.condition', '条件判断'),
-    node('general.glue', '汇合'),
+    node('general.file_list', '列出文件'),
+    node('general.file_read', '读取文件'),
+    node('general.file_write', '写入文件'),
+    node('general.foreach', '遍历调用作业'),
+    node('general.glue', '字段映射'),
     node('general.http_request', 'HTTP 请求'),
+    node('general.job_call', '调用作业'),
     node('general.noop', '空操作'),
+    node('general.rows_transform', '表格行变换'),
     node('general.script', '脚本'),
   ],
   '@epscheduler/plugin-nodes': [],

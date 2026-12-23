@@ -22,16 +22,28 @@ const EXPECTED_CODES = [
   'general.code',
   'general.script',
   'general.command',
+  'general.file_list',
+  'general.file_read',
+  'general.file_write',
+  'general.rows_transform',
+  'general.job_call',
+  'general.foreach',
 ]
 
 const EXPECTED_CATALOG = [
   { code: 'general.noop', displayName: '空操作' },
   { code: 'general.condition', displayName: '条件判断' },
-  { code: 'general.glue', displayName: '汇合' },
+  { code: 'general.glue', displayName: '字段映射' },
   { code: 'general.http_request', displayName: 'HTTP 请求' },
   { code: 'general.code', displayName: '代码' },
   { code: 'general.script', displayName: '脚本' },
   { code: 'general.command', displayName: '命令' },
+  { code: 'general.file_list', displayName: '列出文件' },
+  { code: 'general.file_read', displayName: '读取文件' },
+  { code: 'general.file_write', displayName: '写入文件' },
+  { code: 'general.rows_transform', displayName: '表格行变换' },
+  { code: 'general.job_call', displayName: '调用作业' },
+  { code: 'general.foreach', displayName: '遍历调用作业' },
 ]
 
 describe('general node pack', () => {
@@ -39,7 +51,7 @@ describe('general node pack', () => {
     expect(name).toBe('general')
     expect(inject).toEqual(['nodes'])
     expect(PLUGIN_NAME).toBe('@epscheduler/plugin-general')
-    expect(PLUGIN_VERSION).toBe('1.0.0')
+    expect(PLUGIN_VERSION).toBe('1.2.1')
     expect(MANIFEST.name).toBe(PLUGIN_NAME)
     expect(MANIFEST.version).toBe(PLUGIN_VERSION)
     expect(MANIFEST.engines.epscheduler).toBe('>=1.0.0 <2')
@@ -72,7 +84,7 @@ describe('general node pack', () => {
     expect(codeNode.code).toBe('general.code')
     expect(codeNode.displayName).toBe('代码')
     expect(codeNode.category).toBe('general')
-    expect(codeNode.version).toBe('1.0.0')
+    expect(codeNode.version).toBe('1.2.1')
     expect(codeNode.configSchema.title).toBe('代码节点配置')
     expect(Object.keys(codeNode.configSchema.properties as Record<string, unknown>)).toEqual([
       'language',
@@ -106,7 +118,7 @@ describe('general node pack', () => {
     expect(scriptNode.code).toBe('general.script')
     expect(scriptNode.displayName).toBe('脚本')
     expect(scriptNode.category).toBe('general')
-    expect(scriptNode.version).toBe('1.0.0')
+    expect(scriptNode.version).toBe('1.2.1')
     expect(scriptNode.configSchema.title).toBe('脚本节点配置')
     expect(Object.keys(scriptNode.configSchema.properties as Record<string, unknown>)).toEqual([
       'language',
@@ -114,6 +126,7 @@ describe('general node pack', () => {
       'path',
       'args',
       'pass_params_env',
+      'params_env_keys',
       'timeout_seconds',
       'parse_stdout_json',
       'test_mode',
