@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PluginInfo } from '../src/api/types'
 import {
   assertMockPluginWritableForTesting,
+  getMockNodeCatalogForTesting,
   getMockPluginsForTesting,
   setMockBuiltinPluginEnabledForTesting,
   setMockPluginComponentEnabledForTesting,
@@ -193,8 +194,18 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       admin: true,
     })
     const general = builtins[0]
+    expect(general).toMatchObject({
+      builtin: true,
+      enabled: true,
+      status: 'active',
+      version: '1.2.1',
+      activeVersion: '1.2.1',
+      installedVersions: ['1.2.1'],
+      source: null,
+      error: null,
+    })
     expect(general.description).toBe(
-      '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点',
+      '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点',
     )
     expect(general.nodes.map((n) => n.code)).toEqual([
       'general.noop',
@@ -204,7 +215,16 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       'general.code',
       'general.script',
       'general.command',
+      'general.file_list',
+      'general.file_read',
+      'general.file_write',
+      'general.rows_transform',
+      'general.job_call',
+      'general.foreach',
     ])
+    expect(general.nodes).toHaveLength(13)
+    expect(general.nodes.find((n) => n.code === 'general.glue')?.displayName).toBe('字段映射')
+    expect(general.nodes.find((n) => n.code === 'general.rows_transform')?.displayName).toBe('表格行变换')
     expect(general.permissions).toEqual(['subprocess', 'network'])
     for (const plugin of builtins.slice(1)) {
       expect(plugin).toMatchObject({
@@ -237,6 +257,46 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       '@epscheduler/plugin-runs',
       '@epscheduler/plugin-scheduler',
     ])
+    const catalog = getMockNodeCatalogForTesting()
+    const expectedCatalog: Array<[string, string]> = [
+      ['general.noop', '空操作'],
+      ['general.condition', '条件判断'],
+      ['general.glue', '字段映射'],
+      ['general.http_request', 'HTTP 请求'],
+      ['general.code', '代码'],
+      ['general.script', '脚本'],
+      ['general.command', '命令'],
+      ['general.file_list', '列出文件'],
+      ['general.file_read', '读取文件'],
+      ['general.file_write', '写入文件'],
+      ['general.rows_transform', '表格行变换'],
+      ['general.job_call', '调用作业'],
+      ['general.foreach', '遍历调用作业'],
+    ]
+    for (const [code, displayName] of expectedCatalog) {
+      const found = catalog.find((item) => item.code === code)
+      expect(found, `缺少演示节点 ${code}`).toBeTruthy()
+      expect(found!.displayName).toBe(displayName)
+    }
+    const props = (code: string) => {
+      const found = catalog.find((item) => item.code === code)
+      return Object.fromEntries(
+        Object.entries((found?.configSchema.properties as Record<string, Record<string, unknown>> | undefined) ?? {}),
+      )
+    }
+    expect(Object.keys(props('general.glue'))).toEqual(['rename', 'extract', 'template', 'cast', 'keep_only'])
+    expect(Object.keys(props('general.http_request'))).toEqual(expect.arrayContaining(['auth', 'query', 'raw_body', 'timeout_seconds', 'expect_status', 'parse_json', 'test_method']))
+    expect(Object.keys(props('general.code'))).toEqual(expect.arrayContaining(['language', 'runtime', 'module_path', 'entry', 'params', 'output_keys', 'pass_context', 'timeout_seconds', 'test_mode']))
+    expect(props('general.code').test_mode).toMatchObject({ enum: ['execute', 'check', 'skip'], default: 'skip' })
+    expect(Object.keys(props('general.script'))).toEqual(expect.arrayContaining(['language', 'runtime', 'path', 'args', 'pass_params_env', 'params_env_keys', 'timeout_seconds', 'parse_stdout_json', 'test_mode']))
+    expect(props('general.script').pass_params_env).toMatchObject({ default: false })
+    expect(props('general.script').test_mode).toMatchObject({ enum: ['syntax_check', 'skip', 'run'], default: 'syntax_check' })
+    expect(Object.keys(props('general.file_list'))).toEqual(['dir', 'recursive', 'max_entries'])
+    expect(Object.keys(props('general.file_read'))).toEqual(['path', 'format', 'csv_delimiter', 'max_bytes'])
+    expect(Object.keys(props('general.file_write'))).toEqual(['path', 'content', 'format', 'columns', 'csv_delimiter', 'append', 'overwrite'])
+    expect(Object.keys(props('general.rows_transform'))).toEqual(expect.arrayContaining(['rows', 'select', 'rename', 'cast', 'filter', 'sort', 'dedupe_by', 'limit', 'timezone', 'preview_limit']))
+    expect(Object.keys(props('general.job_call'))).toEqual(['job_code', 'params', 'timeout_seconds', 'test_mode'])
+    expect(Object.keys(props('general.foreach'))).toEqual(['items', 'job_code', 'params', 'item_param', 'index_param', 'max_items', 'timeout_seconds', 'test_mode'])
   })
 
   it('写操作规则：canDisable:false 内置(general/nodes/plugins)启停也只读；可停用内置允许启停但不可切换版本/卸载；外部不受保护', () => {
@@ -611,8 +671,24 @@ describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () 
     expect(components('@epscheduler/plugin-nodes')).toEqual([])
     expect(components('@epscheduler/plugin-scheduler')).toEqual([])
     const general = components('@epscheduler/plugin-general')
-    expect(general).toHaveLength(7)
+    expect(general).toHaveLength(13)
     expect(general.every((c) => c.type === 'node' && c.id.startsWith('node:general.') && c.enabled && c.canDisable)).toBe(true)
+    expect(general.map((c) => c.id)).toEqual([
+      'node:general.code',
+      'node:general.command',
+      'node:general.condition',
+      'node:general.file_list',
+      'node:general.file_read',
+      'node:general.file_write',
+      'node:general.foreach',
+      'node:general.glue',
+      'node:general.http_request',
+      'node:general.job_call',
+      'node:general.noop',
+      'node:general.rows_transform',
+      'node:general.script',
+    ])
+    expect(general.find((c) => c.id === 'node:general.glue')?.label).toBe('字段映射')
     const notify = components('@acme/eps-plugin-notify')
     expect(notify.map((c) => `${c.type}:${c.id}`)).toEqual(['node:node:general.webhook_notify', 'node:node:notify.email'])
     const external = plugins.filter((p) => !p.builtin)

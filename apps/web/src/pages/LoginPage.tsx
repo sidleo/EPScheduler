@@ -93,7 +93,7 @@ export function LoginPage() {
       <div className="login-container">
         <div className="login-brand">
           <span className="brand-mark brand-mark--lg" aria-hidden>
-            E
+            <img src="/logo-mark.svg" alt="" />
           </span>
           <div>
             <div className="login-brand__name">EPScheduler</div>

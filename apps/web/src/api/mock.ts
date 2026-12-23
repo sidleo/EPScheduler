@@ -116,6 +116,8 @@ const METRICS_PLUGIN = '@acme/eps-plugin-metrics'
 const EXPORT_PLUGIN = '@acme/eps-plugin-export'
 const WAREHOUSE_PLUGIN = '@acme/eps-plugin-warehouse'
 const QUALITY_PLUGIN = '@acme/eps-plugin-quality'
+const GENERAL_PLUGIN = '@epscheduler/plugin-general'
+const GENERAL_VERSION = '1.2.1'
 
 const SHA_COMMIT_NOTIFY = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 const SHA_COMMIT_METRICS = 'b2c3d4e5f60718293a4b5c6d7e8f9012345678901'
@@ -134,203 +136,424 @@ function buildNodeTypes(): NodeTypeInfo[] {
       code: 'general.noop',
       category: '通用',
       displayName: '空操作',
-      description: '不执行任何实际操作，用于占位、汇合分支或验证连线。',
-      version: '1.0.0',
+      description: '等待指定秒数并把 output 原样输出；message 写入日志。常用于调试、占位或连接上下游',
+      version: GENERAL_VERSION,
       configSchema: objectSchema({
-        message: text('备注信息', { description: '仅写入节点日志，便于识别流程。', default: '空操作' }),
+        message: text('消息', { description: '写入节点运行日志的消息', default: '' }),
+        sleep_seconds: {
+          type: 'number',
+          minimum: 0,
+          title: '休眠秒数',
+          description: '等待时长（秒），可被停止/超时信号取消；默认 0',
+          'x-help': '等待秒数；运行被停止时会提前结束。',
+          default: 0,
+        },
+        output: {
+          title: '输出',
+          description: '原样作为节点输出。为 JSON 对象时其字段就是输出字段（outputs 动态取字段名）；其他类型包装为 { value: output }。省略时输出 { value: message 或 null }',
+          'x-help': '输出内容：对象会展开为多个字段，其他值放在 value 中。',
+        },
       }),
-      outputs: ['ok', 'timestamp'],
-      docs: `# 空操作
+      outputs: ['value'],
+      docs: `## 空操作（general.noop）
 
-用于在工作流中占位，或把多条分支汇合到一个结束节点。
+兼容旧版配置字段：\`message\`、\`sleep_seconds\`、\`output\`（均可选）。
 
-## 配置
-
-- \`message\`：写入日志的备注信息，默认「空操作」。
-
-## 输出
-
-- \`ok\`：固定为 \`true\`
-- \`timestamp\`：执行完成时间
-
-\`\`\`json
-{ "ok": true, "timestamp": "2026-12-21T08:00:00.000Z" }
-\`\`\``,
+- 先把 \`message\` 写入日志（非空时），再可取消地等待 \`sleep_seconds\` 秒（默认 0）。
+- \`output\` 为 JSON 对象时，节点输出就是该对象，输出字段随配置动态变化；其他类型输出 \`{ value: output }\`（省略时 \`value\` 为 \`message\`，空消息为 \`null\`）。
+- 纯计算节点（\`sideEffects: false\`）：测试通道与真实通道都正常执行并返回真实结果。`,
       sideEffects: false,
       available: true,
       error: null,
-      plugin: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.condition',
+      category: '通用',
+      displayName: '条件判断',
+      description: '按变量路径取值并匹配规则，输出分支名供下游边条件路由；兼容 key/rules 与 selector/branches 两种旧配置形状',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '条件判断配置',
+        description: '支持两种形状：{ key, rules, default_branch? } 或 { selector, compare?, value?, branches?, defaultBranch?, defaultOutput? }',
+        properties: {
+          key: {
+            type: 'string',
+            minLength: 1,
+            title: '取值路径（key/rules 形状）',
+            description: '在运行时变量 scope 上按点路径取值（如 params.env、A._result.status、data.items.0.id，支持数组下标）',
+            'x-help': '从哪里取值（点路径），如 data.status 或 params.env。',
+          },
+          rules: {
+            type: 'array',
+            title: '规则列表（key/rules 形状）',
+            description: '按顺序匹配，命中第一条即输出其 branch；op 默认 eq',
+            'x-help': '规则数组，如 [{"op":"eq","value":"prod","branch":"prod"}]；按序命中首个。',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                op: {
+                  type: 'string',
+                  title: '比较运算',
+                  description: 'eq（默认，宽松等值）、ne、in（value 为数组）、contains、gt/gte/lt/lte（按数值）、regex（search）、truthy、falsy',
+                  'x-help': '比较方式，默认 eq；可选 ne、in、contains、regex 等。',
+                  default: 'eq',
+                },
+                value: {
+                  title: '比较值',
+                  description: '与 key 取到的值比较的右操作数',
+                  'x-help': '比较目标值；op=in 用数组，regex 用正则字符串。',
+                },
+                branch: {
+                  type: ['string', 'null'],
+                  title: '分支名',
+                  description: '命中后输出到 _branch，可为字符串、空串或 null',
+                  'x-help': '命中后输出到 _branch 的分支名，如 "yes"。',
+                },
+              },
+              required: ['branch'],
+            },
+          },
+          default_branch: {
+            type: ['string', 'null'],
+            title: '默认分支（key/rules 形状）',
+            description: '所有规则都未命中时输出的 _branch；为空时输出 null',
+            'x-help': '可选：所有规则都未命中时输出的分支名，留空则输出 null。',
+          },
+          selector: {
+            type: 'string',
+            title: '取值路径（selector/branches 形状）',
+            description: '在运行时变量 scope 上按点路径取值，如 params.send_card；每条分支可用自己的 selector 覆盖',
+            'x-help': '从哪里取值（点路径），如 data.status 或 params.send_card。',
+          },
+          compare: {
+            type: 'string',
+            title: '比较运算（selector/branches 形状）',
+            description: 'eq（默认）、ne、in、contains、gt/gte/lt/lte、regex、truthy、falsy 及 == != > >= < <= 别名',
+            'x-help': '比较方式：eq 等于、ne 不等于、contains 包含、regex 正则。',
+            default: 'eq',
+          },
+          value: {
+            title: '比较值（selector/branches 形状）',
+            description: '顶层比较右操作数；分支可用自己的 value 覆盖',
+            'x-help': '与取值比较的目标值；如 op=in 时填数组。',
+          },
+          branches: {
+            type: 'array',
+            title: '分支规则（selector/branches 形状）',
+            description: '按顺序求值，命中第一条匹配的规则；输出顶层 branch 为其 name',
+            'x-help': '分支数组，如 [{"name":"ok","value":"成功"}]；按序命中首个。',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: {
+                  type: ['string', 'null'],
+                  title: '分支名',
+                  description: '命中后输出到顶层 branch（及 _branch 别名）',
+                  'x-help': '命中后输出的分支名，如 "ok"。',
+                },
+                branch: {
+                  type: ['string', 'null'],
+                  title: '分支名别名',
+                  description: 'name 的兼容别名',
+                  'x-help': 'name 的兼容别名，建议优先填写 name。',
+                },
+                selector: {
+                  type: 'string',
+                  title: '取值路径',
+                  description: '覆盖顶层 selector',
+                  'x-help': '可选：覆盖顶层取值路径，如 A.status。',
+                },
+                compare: {
+                  type: 'string',
+                  title: '比较运算',
+                  description: '覆盖顶层 compare',
+                  'x-help': '可选：覆盖顶层比较方式，如 eq。',
+                },
+                value: { title: '比较值', description: '覆盖顶层 value', 'x-help': '可选：覆盖顶层比较值。' },
+                output: {
+                  title: '分支输出',
+                  description: '命中后作为节点输出（对象字段会展开到顶层，并放入 data/value）',
+                  'x-help': '命中后作为节点输出，如 {"result":"ok"}；字段会展开。',
+                },
+              },
+            },
+          },
+          defaultBranch: {
+            type: ['string', 'null'],
+            title: '默认分支（selector/branches 形状）',
+            description: '全部未命中时的顶层 branch；为空则 null',
+            'x-help': '可选：全部分支未命中时输出的分支名，留空则输出 null。',
+          },
+          defaultOutput: {
+            title: '默认输出（selector/branches 形状）',
+            description: '全部未命中时作为节点输出（对象字段会展开到顶层，并放入 data/value）',
+            'x-help': '可选：全部未命中时使用的输出，如 {"status":"fallback"}。',
+          },
+        },
+      },
+      outputs: ['_branch', '_value'],
+      docs: `## 条件判断（general.condition）
+
+同时兼容两种旧配置形状（不能混用）：
+
+### 形状一：key / rules（旧 \`_branch\`/\`_value\` 语义）
+- \`key\`（必填）是在运行时变量 scope 上按点路径取值（支持数组下标），如 \`params.env\`、\`A._result.status\`、\`A.data.items.0.id\`。
+- \`rules\`（必填）每项 \`{ op?, value?, branch }\`，按顺序匹配命中第一条。\`op\` 默认 \`eq\`，支持 eq/ne、in、contains、gt/gte/lt/lte、regex、truthy、falsy。
+- 输出 \`_branch\`（命中规则的 branch；未命中为 \`default_branch\`）与 \`_value\`（key 在 scope 中取到的实际值）。
+
+### 形状二：selector / branches
+- \`selector\` 是变量路径；\`compare\` 默认 \`eq\`；\`value\` 为顶层比较值；\`branches\` 每项 \`{ name?, branch?, selector?, compare?, value?, output? }\`（未写的字段回退到顶层）。
+- 按顺序匹配，命中第一条：顶层 \`branch\` 与 \`_branch\` 为分支名；\`output\` 为对象时其字段展开到输出顶层，同时 \`data\`/\`value\` 等于 \`output\`。
+- 全部未命中：\`branch\`/\`_branch\` 为 \`defaultBranch\`（为空则 null）；\`defaultOutput\` 按同样规则展开为输出、\`data\`/\`value\`。
+
+边条件可直接写分支名，运行器读取源节点输出顶层的 \`branch\`（否则 \`_branch\`）做严格相等匹配。纯计算节点（\`sideEffects: false\`）：测试通道正常执行并返回真实结果。`,
+      sideEffects: false,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.glue',
+      category: '通用',
+      displayName: '字段映射',
+      description: '字段映射节点：对上游与参数构成的扁平 scope 做重命名、提取、类型转换、模板与字段白名单过滤（不是多分支 join；表格行变换用 general.rows_transform）',
+      version: GENERAL_VERSION,
+      configSchema: objectSchema({
+        rename: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          title: '重命名',
+          description: '{ 新键: 旧键 }：从当前输出（初始为原 scope）取旧键的值写入新键（新键覆盖同名项）',
+          'x-help': '字段改名（JSON），如 {"new_name":"old_name"}。',
+        },
+        extract: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          title: '提取',
+          description: '{ 输出键: 点路径 }：从变量 scope 按点路径取值（支持数组下标）；若原 scope 已存在同名键，则保留 scope 的值',
+          'x-help': '从上游取出指定字段输出，如 data.rows（点路径）。',
+        },
+        template: {
+          type: 'object',
+          title: '模板',
+          description: '{ 输出键: 模板字符串 }：用运行时变量 scope 渲染 \${...} 模板后写入输出键（非字符串值原样写入）',
+          'x-help': '用 \${data.name} 这类模板拼出输出字段的值。',
+        },
+        cast: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          title: '类型转换',
+          description: '{ 输出键: int|float|str|bool|json }：对当前输出（或 scope）中该键的值做转换，转换失败会抛错',
+          'x-help': '字段类型转换：可选 int、float、str、bool、json。',
+        },
+        keep_only: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          title: '字段白名单',
+          description: '只保留这些输出键（按白名单顺序），最后应用',
+          'x-help': '可选：只保留这些字段并按顺序输出，如 ["env","count"]。',
+        },
+      }),
+      outputs: ['value'],
+      docs: `## 字段映射（general.glue）
+
+兼容旧版配置字段：\`rename\`、\`extract\`、\`template\`、\`cast\`、\`keep_only\`（均可选）。输入是运行时扁平 scope（包含 params、上游节点命名空间与内置变量）。
+
+1. 以原 scope 的浅拷贝作为输出。
+2. \`rename: { 新键: 旧键 }\`：取当前输出（或 scope）中旧键的值写入新键，原键仍保留（可用 \`keep_only\` 过滤）。
+3. \`extract: { 输出键: 点路径 }\`：按点路径取值（\`params.x\`、\`A._result.rows\`、\`A.data.items.0.name\`）；路径不存在时输出 null。
+4. \`cast: { 输出键: 类型 }\`：支持 \`int\`、\`float\`、\`str\`、\`bool\`、\`json\`；转换失败抛错。
+5. \`template: { 输出键: 模板 }\`：渲染模板；非字符串值原样写入。
+6. \`keep_only: [键...]\`：最后按白名单过滤输出。
+
+节点输出就是整理后的对象本身（不包一层 data/value）；未配置任何变换时原样返回 scope。纯计算节点（\`sideEffects: false\`）：测试通道正常执行并返回真实结果。`,
+      sideEffects: false,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
     },
     {
       code: 'general.http_request',
       category: '通用',
       displayName: 'HTTP 请求',
-      description: '调用外部 HTTP 接口，可作为数据拉取或通知节点；正式运行会真正发出请求。',
-      version: '1.0.0',
-      configSchema: objectSchema(
-        {
-          url: text('请求地址', {
-            description: '完整的 http(s) 地址，例如 https://api.example.com/orders',
+      description: '发送 HTTP/HTTPS 请求并输出 status、body、json、url、elapsed_ms 与 trace id；测试通道默认只预览，可按 test_method 用 GET/HEAD 真探测',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: 'HTTP 请求配置',
+        required: ['method', 'url'],
+        properties: {
+          method: {
+            type: 'string',
+            minLength: 1,
+            title: '请求方法',
+            description: 'HTTP 方法：GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS',
+            'x-help': 'HTTP 方法：GET 读取、POST 提交；按接口文档选择。',
+          },
+          url: {
+            type: 'string',
+            minLength: 1,
+            title: '请求 URL',
+            description: 'http/https 地址；可写 \${params.name} 等模板，由运行器先插值',
+            'x-help': '完整地址（如 https://api.example.com/orders）；可用 \${params.x} 变量。',
             placeholder: 'https://api.example.com/orders',
-            'x-help': '正式运行会真正发出请求',
-          }),
-          method: text('请求方法', { enum: ['GET', 'POST', 'PUT', 'DELETE'], default: 'GET' }),
+          },
           headers: {
             type: 'object',
             title: '请求头',
-            description: '键值对 JSON，例如 {"Accept": "application/json"}；敏感值请使用平台保存的凭据引用。',
+            description: '键值对；Authorization、Cookie、Token、API Key 等敏感头在日志与预览中打码为 ***',
+            'x-help': '请求头（键值对），如 X-Client: eps；敏感值会打码。',
           },
-          body: text('请求体', {
-            format: 'textarea',
-            description: 'POST/PUT 时的请求体内容，支持模板变量。',
-          }),
-          timeoutSeconds: integer('超时时间（秒）', { default: 30, minimum: 1, maximum: 600 }),
-          followRedirects: bool('跟随重定向', { default: true }),
-          retryOnError: bool('失败时重试', { default: false, description: '仅在节点级重试仍然生效之前额外发起一次请求。' }),
+          auth: {
+            type: 'object',
+            additionalProperties: false,
+            title: '认证凭据',
+            description: '从服务端密钥存储（ctx.secrets / EPS_SECRET_<NAME> 环境变量）引用凭据，不要把 token 写进 headers。type=bearer 需 secret；basic 需 username_secret/password_secret；header 需 secret（header_name 默认 X-API-Key）；query 需 secret（query_name 默认 api_key）；prefix 可选。密钥值不会出现在日志、预览与 output.url；跨源重定向会剥离认证头与敏感查询参数',
+            'x-help': '认证引用：bearer/basic/header/query；密钥名由服务端 secrets 解析，不写明文。',
+            properties: {
+              type: { type: 'string', enum: ['bearer', 'basic', 'header', 'query'], title: '认证类型', description: 'bearer=Authorization: Bearer；basic=用户名/密码 Base64；header=自定义请求头；query=查询参数' },
+              secret: { type: 'string', title: '密钥名', description: '秘密名称（ctx.secrets 解析；如 secret://token 或名字），供 bearer/header/query 使用' },
+              username_secret: { type: 'string', title: '用户名密钥名', description: 'basic 认证的用户名密钥名' },
+              password_secret: { type: 'string', title: '密码密钥名', description: 'basic 认证的密码密钥名' },
+              header_name: { type: 'string', title: '认证请求头名', description: 'header 类型写入的请求头名，默认 X-API-Key' },
+              query_name: { type: 'string', title: '认证查询参数名', description: 'query 类型写入的参数名，默认 api_key' },
+              prefix: { type: 'string', title: '值前缀', description: 'header/query/bearer 的值前缀；bearer 默认 "Bearer "（含空格），其余默认空字符串' },
+            },
+          },
+          query: {
+            type: 'object',
+            title: '查询参数',
+            description: '追加到 URL 的键值对；数组展开为重复参数，对象序列化为 JSON 字符串',
+            'x-help': '查询参数（键值对），会自动拼到 URL 后面。',
+          },
+          body: {
+            title: '请求体',
+            description: '字符串或 raw_body=true 时按原文发送；否则对象按 JSON 序列化并自动补 content-type: application/json',
+            'x-help': '请求体：对象按 JSON 发送，字符串按原文发送。',
+          },
+          raw_body: {
+            title: '原始请求体',
+            description: '为 true 时 body 按原文发送；或直接填字符串作为原始请求体（此时即使同时提供 body 也以 raw_body 为准）',
+            'x-help': '开启后按原文发送请求体；仅在需要非 JSON 原文时使用。',
+          },
+          timeout_seconds: {
+            type: 'number',
+            minimum: 0,
+            title: '超时秒数',
+            description: '节点级请求超时，默认 30；0 表示不额外计时，仅受运行器节点超时与取消信号约束',
+            'x-help': '超时秒数（默认 30）；0 表示不限时，仅受作业超时约束。',
+            default: 30,
+          },
+          expect_status: {
+            title: '期望状态码',
+            description: '整数、整数数组，或范围字符串（如 "200"、[200,201]、"200-299"、"2xx"）。未配置时不拒绝非 2xx，照常返回由下游判断；配置后不匹配会抛错',
+            'x-help': '可选：期望状态码，如 200 或 "200-299"；留空时非 2xx 不报错。',
+          },
+          parse_json: {
+            type: 'boolean',
+            title: '解析响应 JSON',
+            description: '默认 true：尝试 JSON.parse 响应体写入 json；解析失败保持 body 文本且 json 为 null',
+            'x-help': '默认开启；响应体是 JSON 时解析到 json，失败则为 null。',
+            default: true,
+          },
+          test_method: {
+            type: 'string',
+            title: '测试通道方法',
+            description: '默认 SKIP（测试通道只预览不发请求）；GET 或 HEAD 时测试通道会真实探测该地址；其他值校验报错',
+            'x-help': '试运行时默认只预览；可选 GET/HEAD 真实探测。',
+            default: 'SKIP',
+          },
         },
-        ['url'],
-      ),
-      outputs: ['status', 'body', 'headers'],
-      docs: `# HTTP 请求
+      },
+      outputs: ['status', 'body', 'json', 'url', 'elapsed_ms', 'request_id', 'log_id'],
+      docs: `## HTTP 请求（general.http_request）
 
-向指定地址发起一次 HTTP 请求，返回状态码、响应体与响应头。
+兼容旧版配置字段：\`method\`、\`url\`（必填）、\`headers\`、\`query\`、\`body\`、\`raw_body\`、\`timeout_seconds\`、\`expect_status\`、\`parse_json\`、\`test_method\`。
 
-## 试运行
-
-试运行不会真的发出请求，只返回预览结果；**正式运行**才会访问外部地址。
-
-## 示例
-
-\`\`\`json
-{
-  "url": "https://api.example.com/orders",
-  "method": "GET",
-  "timeoutSeconds": 30
-}
-\`\`\``,
+- \`auth\`：从 \`ctx.secrets\` 引用凭据：\`type=bearer\` 需 \`secret\`；\`basic\` 需 \`username_secret\`/\`password_secret\`；\`header\` 需 \`secret\`（\`header_name\` 默认 \`X-API-Key\`）；\`query\` 需 \`secret\`（\`query_name\` 默认 \`api_key\`）。不要把 token 明文写进 \`headers\`；密钥值不会出现在日志、预览与 \`output.url\`；跨源重定向会剥离认证头与敏感查询参数。
+- 输出总是包含：\`status\`、\`body\`、\`json\`、\`url\`、\`elapsed_ms\`、\`request_id\`、\`log_id\`。
+- \`timeout_seconds\` 默认 30；\`expect_status\` 未配置时不拒绝非 2xx，配置后不匹配抛错。
+- 副作用节点（\`sideEffects: true\`）。测试通道：\`test_method\` 默认 \`SKIP\` 只返回预览；\`GET\`/\`HEAD\` 时真实探测。`,
       sideEffects: true,
       available: true,
       error: null,
-      plugin: null,
-    },
-    {
-      code: 'general.condition',
-      category: '通用',
-      displayName: '条件分支',
-      description: '按表达式结果决定后续分支是否继续，返回布尔结果。',
-      version: '1.0.0',
-      configSchema: objectSchema(
-        {
-          expression: text('条件表达式', {
-            format: 'textarea',
-            description: '返回布尔值的表达式，例如 data.rowCount > 0 或 params.env == "prod"。',
-            placeholder: 'data.rowCount > 0',
-            'x-help': '返回 true 时继续这条分支',
-          }),
-          description: text('说明', { description: '可选，描述该分支的业务含义。' }),
-        },
-        ['expression'],
-      ),
-      outputs: ['result', 'branch'],
-      docs: `# 条件分支
-
-表达式为真时输出 \`branch: true\`，否则为 \`false\`。
-
-> 请在表达式中只做判断，不要修改外部数据。
-
-## 示例
-
-\`\`\`text
-data.rowCount > 0 && data.errorCount == 0
-\`\`\``,
-      sideEffects: false,
-      available: true,
-      error: null,
-      plugin: null,
-    },
-    {
-      code: 'general.delay',
-      category: '通用',
-      displayName: '延时节拍',
-      description: '等待指定秒数后继续，用于控制任务节拍或等待外部系统就绪。',
-      version: '1.0.0',
-      configSchema: objectSchema(
-        {
-          seconds: integer('等待秒数', { default: 5, minimum: 1, maximum: 3600, description: '试运行也会等待，用于验证时序。' }),
-        },
-        ['seconds'],
-      ),
-      outputs: ['waitedSeconds'],
-      docs: `# 延时节拍
-
-在节点内等待指定秒数，收到停止信号时会立即结束等待并取消节点。`,
-      sideEffects: false,
-      available: true,
-      error: null,
-      plugin: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
     },
     {
       code: 'general.code',
       category: '通用',
       displayName: '代码',
-      description: '按所选语言运行系统资源目录中的代码文件，并调用入口函数；支持 Python、JavaScript 与 TypeScript。',
-      version: '1.0.0',
+      description: '按所选语言运行当前执行用户个人资源目录中的模块入口函数（ctx.userAssets 优先，缺失不回退全局）：Python（fn(params)）、JavaScript（Node.js ESM）、TypeScript（Node.js 类型转换，需 Node.js >= 24）；输出函数返回值（None/undefined 为 {}，非对象包装为 {_result}），测试通道按 test_mode 预览/检查/执行',
+      version: GENERAL_VERSION,
       configSchema: objectSchema(
         {
           language: {
             type: 'string',
-            title: '语言',
             enum: ['python', 'javascript', 'typescript'],
             default: 'python',
+            title: '语言',
             'x-enum-labels': { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript' },
-            description: '选择这个节点使用的编程语言。',
+            description: '按所选语言运行：python（Python 模块/脚本）、javascript（Node.js ESM）、typescript（Node.js 类型转换运行，需 Node.js >= 24）',
+            'x-help': '按脚本/模块扩展名选择语言；TypeScript 需 Node.js 24+，默认 Python。',
           },
           runtime: {
             type: 'string',
             title: '运行环境',
             default: '',
             'x-widget': 'runtime-environment',
-            'x-help': '留空使用默认环境',
-            description: '选择运行代码使用的环境；留空使用该语言的默认环境。切换语言后会重置为默认环境。',
+            description: '留空使用该语言的默认运行环境；可选择管理员配置的运行环境（如 Python 虚拟环境或指定 Node.js）',
+            'x-help': '留空使用默认环境；也可选管理员配置的环境。',
           },
-          module_path: text('代码文件路径', {
-            description: '系统资源目录内的相对路径，例如 Python 的 jobs/example/transform.py，或 JavaScript/TypeScript 的 jobs/example/handler.js|.ts；不能使用绝对路径或 ..。',
-            placeholder: 'jobs/example/transform.py',
-            'x-help': '填写资源目录内的相对路径',
+          module_path: text('模块路径', {
+            minLength: 1,
+            description: '执行用户个人资源目录内的模块逻辑相对路径，如 jobs/etl.py（Web 在文件管理器上传/选择文件并隐藏该字段；API/CLI 仍填逻辑相对路径）；扩展名必须与 language 匹配：Python .py；JavaScript .js/.mjs/.cjs；TypeScript .ts/.mts/.cts。禁止绝对路径、.. 与反斜杠',
+            placeholder: 'jobs/etl.py',
+            'x-help': '个人资源目录内的模块路径，如 jobs/etl.py；Web 可直接上传或选择文件。',
           }),
           entry: text('入口函数', {
-            description: '模块内要调用的入口：Python 为 fn(params)；JavaScript/TypeScript 需导出默认函数或名为 run 的函数，接收 params 对象。',
+            minLength: 1,
+            description: '模块内的入口名（支持点号属性路径，如 main、Task.run、default）。Python 入口签名为 fn(params)，兼容零参与 **params；JavaScript/TypeScript 入口为导出函数，接收 params，返回 Promise 会自动 await',
             default: 'main',
-            placeholder: '如 main',
-            'x-help': '文件里要执行的函数名，如 main；只运行整个脚本可改用「脚本」节点。',
+            placeholder: 'main',
+            'x-help': '入口函数名，如 main 或 Task.run；需在代码中定义。',
           }),
-          params: { type: 'object', title: '函数参数', description: '传给入口函数的键值对；会与上游数据合并，同名时以此处为准。', 'x-help': '与上游数据合并，同名以此为准' },
+          params: { type: 'object', title: '函数参数', description: '传给入口函数的参数对象；运行器先对整份配置做 \${...} 插值（整串引用保持类型），最后与 scope 合并并覆盖同名键', 'x-help': '传给入口函数的参数（键值对）；与上游同名时以这里为准。' },
           output_keys: {
             type: 'array',
-            title: '产出字段声明',
-            items: { type: 'string' },
-            description: '可选：声明这个节点会产出的字段，仅用于检查，不会裁剪实际输出。',
+            title: '产出声明',
+            items: { type: 'string', minLength: 1 },
+            description: '仅用于校验期的产出键声明（不裁剪实际返回输出）；用于补充 rows_affected/_result 之外的字段',
+            'x-help': '可选：声明额外输出字段用于校验，如 ["rows"]；不裁剪实际返回。',
           },
           pass_context: {
             type: 'boolean',
-            title: '合并上游数据',
+            title: '合并上下文',
             default: true,
-            description: '默认开启：把上游数据一并传入函数；关闭后只传「函数参数」。',
-            'x-help': '默认传入上游数据；关闭后只传函数参数',
+            description: '默认 true：把扁平 scope（params、上游命名空间、内置变量）合并进函数 params；false：只传 params 配置（仍注入 _eps）',
+            'x-help': '默认开启：把参数和上游数据一起传给入口函数。',
           },
-          timeout_seconds: { type: 'number', title: '超时时间（秒）', default: 0, description: '0 表示不单独计时，沿用作业的超时设置。', 'x-help': '0 表示沿用作业超时' },
-          test_mode: text('试运行方式', {
+          timeout_seconds: { type: 'number', minimum: 0, title: '超时秒数', default: 0, description: '0 或不填表示不额外计时（仅受运行器节点超时/取消信号约束）；大于 0 时超时抛错', 'x-help': '超时秒数；0 表示不限时（沿用作业超时）。' },
+          test_mode: {
+            type: 'string',
             enum: ['execute', 'check', 'skip'],
-            default: 'execute',
-            description: 'execute：试运行时真正调用入口函数；check：只检查代码能否加载、入口是否存在；skip：只返回预览。正式运行不受此项影响。',
-          }),
+            default: 'skip',
+            title: '测试通道模式',
+            description: 'skip（默认，只返回预览不执行）、execute（测试通道执行入口函数）、check（只导入模块并确认入口为可调用函数，不调用入口；模块顶层代码会被执行，不是纯语法检查）',
+            'x-help': '测试通道：skip 只预览（默认）/ execute 执行入口 / check 检查入口。',
+          },
         },
         ['module_path', 'entry'],
       ),
-      outputs: ['_result', 'rows_affected'],
+      outputs: ['rows_affected', '_result'],
       docs: `# 代码
 
-按所选语言（Python、JavaScript 或 TypeScript）运行系统资源目录中的代码文件，适合编写可复用的数据处理逻辑。
+按所选语言（Python、JavaScript 或 TypeScript）运行个人资源目录中的代码文件，适合编写可复用的数据处理逻辑。
 
 ## 语言与运行环境
 
@@ -341,81 +564,96 @@ data.rowCount > 0 && data.errorCount == 0
 
 ## 使用方式
 
-- 填写代码文件在系统资源目录（\`EPS_ASSETS_DIR\`）内的相对路径，以及要调用的入口函数或导出函数名（Python 示例：\`main\`；JavaScript/TypeScript 可导出默认函数或名为 \`run\` 的函数）。
+- 填写代码文件在个人资源目录内的相对路径，以及要调用的入口函数或导出函数名（Python 示例：\`main\`；JavaScript/TypeScript 可导出默认函数或名为 \`run\` 的函数）。
 - 入口函数接收一个参数对象；默认会把上游数据合并进来，同名时以「函数参数」为准。
 - 返回值会作为节点输出：Python 返回字典时原样输出；JavaScript/TypeScript 返回对象时作为输出；返回其他值时放在 \`_result\` 中。
-- 代码文件由管理员通过系统资源目录部署，控制台不提供在线编辑。
+- 代码文件可在控制台的文件管理中上传、选择与在线编辑。
 
 ## 试运行与超时
 
-- 试运行默认会真正调用入口函数；也可以在「试运行方式」里选择只检查代码能否加载，或只返回预览。正式运行不受这个选项影响。
+- 试运行默认只返回预览（skip）；可以在「测试通道模式」里选择执行入口函数或只检查入口；正式运行不受这个选项影响。
 - 超时或手动停止时会终止运行代码的进程。`,
-      sideEffects: false,
+      sideEffects: true,
       available: true,
       error: null,
-      plugin: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
     },
     {
       code: 'general.script',
       category: '通用',
       displayName: '脚本',
-      description: '按所选语言用对应解释器运行系统资源目录中的脚本文件，并得到退出码、标准输出与错误输出；支持 Python、JavaScript 与 TypeScript。',
-      version: '1.0.0',
+      description: '按所选语言运行当前执行用户个人资源目录中的脚本（ctx.userAssets 优先，缺失不回退全局）：Python（.py，由 Python 解释器执行）、JavaScript（.js/.mjs/.cjs，由 Node.js 执行）、TypeScript（.ts/.mts/.cts，由 Node.js 类型转换运行，需 Node.js >= 24），输出 returncode/stdout/stderr/json；测试通道按 test_mode 做语法检查（默认）、跳过或执行',
+      version: GENERAL_VERSION,
       configSchema: objectSchema(
         {
           language: {
             type: 'string',
-            title: '语言',
             enum: ['python', 'javascript', 'typescript'],
             default: 'python',
+            title: '语言',
             'x-enum-labels': { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript' },
-            description: '选择这个节点使用的编程语言。',
+            description: '按所选语言运行：python（Python 模块/脚本）、javascript（Node.js ESM）、typescript（Node.js 类型转换运行，需 Node.js >= 24）',
+            'x-help': '按脚本/模块扩展名选择语言；TypeScript 需 Node.js 24+，默认 Python。',
           },
           runtime: {
             type: 'string',
             title: '运行环境',
             default: '',
             'x-widget': 'runtime-environment',
-            'x-help': '留空使用默认环境',
-            description: '选择运行脚本使用的环境；留空使用该语言的默认环境。切换语言后会重置为默认环境。',
+            description: '留空使用该语言的默认运行环境；可选择管理员配置的运行环境（如 Python 虚拟环境或指定 Node.js）',
+            'x-help': '留空使用默认环境；也可选管理员配置的环境。',
           },
-          path: text('脚本文件路径', {
-            description: '系统资源目录内的相对脚本路径（.py / .js / .ts），例如 scripts/example/run.py；不能使用绝对路径或 ..。',
-            placeholder: 'scripts/example/run.py',
-            'x-help': '填写资源目录内的相对路径',
+          path: text('脚本路径', {
+            minLength: 1,
+            description: '执行用户个人资源目录内的脚本逻辑相对路径，如 scripts/job.py（Web 在文件管理器上传/选择文件并隐藏该字段；API/CLI 仍填逻辑相对路径）；扩展名必须与 language 匹配：Python .py；JavaScript .js/.mjs/.cjs；TypeScript .ts/.mts/.cts。禁止绝对路径、.. 与反斜杠',
+            placeholder: 'scripts/job.py',
+            'x-help': '个人资源目录内的脚本路径，如 scripts/job.py；Web 可直接上传或选择文件。',
           }),
           args: {
             type: 'array',
             title: '脚本参数',
-            description: '按顺序传给脚本的命令行参数。',
+            description: '传给脚本的命令行参数，默认 []',
+            'x-help': '传给脚本的命令行参数（每项一个），如 --date \${bizDate}。',
             items: { type: 'string' },
           },
           pass_params_env: {
             type: 'boolean',
-            title: '把参数传入环境变量',
-            default: true,
-            description: '默认开启：将上游数据与本次参数写成环境变量（EPS_PARAM_ 开头）供脚本读取。',
-            'x-help': '把上游数据写成环境变量',
+            title: '注入参数环境变量',
+            default: false,
+            description: '默认 false：不注入业务参数（仍注入 EPS_JOB_CODE、EPS_RUN_SEQ、EPS_NODE_KEY、EPS_CHANNEL）；显式开启 true 时按 params_env_keys 白名单注入 EPS_PARAM_<大写>，列表为空时保留旧行为注入全部合法键',
+            'x-help': '默认关闭；开启后按 params_env_keys 白名单注入参数环境变量。',
           },
-          timeout_seconds: { type: 'number', title: '超时时间（秒）', default: 0, description: '0 表示不单独计时，沿用作业的超时设置。', 'x-help': '0 表示沿用作业超时' },
+          params_env_keys: {
+            type: 'array',
+            items: { type: 'string' },
+            default: [],
+            title: '注入的参数键',
+            description: 'pass_params_env=true 时只注入这些参数/上游键（大小写敏感匹配原名）；列表为空时注入全部合法键（兼容旧行为，建议显式列出）',
+            'x-help': '只注入这些键到 EPS_PARAM_*；留空则注入全部合法键。',
+          },
+          timeout_seconds: { type: 'number', minimum: 0, title: '超时秒数', default: 0, description: '大于 0 时作为节点级超时并抛错；0 或不填表示只受运行器节点超时/取消信号约束', 'x-help': '超时秒数；0 表示不限时（沿用作业超时）。' },
           parse_stdout_json: {
             type: 'boolean',
-            title: '把最后一行输出解析为 JSON',
+            title: '解析 stdout JSON',
             default: false,
-            description: '开启后，脚本标准输出的最后一行会解析为 JSON 对象放入「json」输出；不是 JSON 对象时该值为空。',
+            description: '默认 false；开启后把 stdout 最后一行解析为 JSON 对象才放入 json，否则 json 为 null',
+            'x-help': '开启后把 stdout 最后一行解析为 JSON，供下游使用。',
           },
-          test_mode: text('试运行方式', {
+          test_mode: {
+            type: 'string',
             enum: ['syntax_check', 'skip', 'run'],
             default: 'syntax_check',
-            description: 'syntax_check：只检查脚本语法，不执行脚本（默认）；skip：只返回预览；run：试运行时真正执行脚本。正式运行不受此项影响。',
-          }),
+            title: '测试通道模式',
+            description: 'syntax_check（默认，只做所选语言的语法检查，不执行脚本）、skip（跳过并返回预览）、run（测试通道真实运行脚本；returncode 非 0 时返回 ok:false）',
+            'x-help': '试运行默认只做语法检查；run 会真实执行，skip 只预览。',
+          },
         },
         ['path'],
       ),
       outputs: ['returncode', 'stdout', 'stderr', 'json'],
       docs: `# 脚本
 
-按所选语言（Python、JavaScript 或 TypeScript）用对应解释器运行系统资源目录中的脚本文件，适合执行现成的脚本，并读取它的退出码与输出。
+按所选语言（Python、JavaScript 或 TypeScript）用对应解释器运行个人资源目录中的脚本文件，适合执行现成的脚本，并读取它的退出码与输出。
 
 ## 语言与运行环境
 
@@ -426,46 +664,297 @@ data.rowCount > 0 && data.errorCount == 0
 
 ## 使用方式
 
-- 把脚本放在系统资源目录（\`EPS_ASSETS_DIR\`）中，填写相对路径，例如 \`scripts/example/run.py\`、\`scripts/example/run.js\` 或 \`scripts/example/run.ts\`。
-- 可以按顺序传入命令行参数；默认会把本次参数与上游数据转成环境变量（\`EPS_PARAM_<参数名大写>\`）供脚本读取。
+- 把脚本放在个人资源目录中，填写相对路径，例如 \`scripts/example/run.py\`、\`scripts/example/run.js\` 或 \`scripts/example/run.ts\`。
+- 可以按顺序传入命令行参数；开启「注入参数环境变量」后按白名单把参数写成环境变量（\`EPS_PARAM_<参数名大写>\`）供脚本读取。
 - 输出包括退出码、标准输出与错误输出。开启「把最后一行输出解析为 JSON」后，还会把标准输出最后一行解析出的 JSON 对象放在「json」中。
 
 ## 试运行与正式运行
 
 - 试运行默认只检查脚本语法，不执行脚本；也可以选择只返回预览，或真正执行脚本。正式运行会真正执行脚本，退出码非 0 时节点失败。
 - 超时或手动停止时会终止运行脚本的进程。`,
-      sideEffects: false,
+      sideEffects: true,
       available: true,
       error: null,
-      plugin: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
     },
     {
       code: 'general.command',
       category: '通用',
-      displayName: '命令执行',
-      description: '执行系统命令；正式运行会修改系统状态。',
-      version: '1.0.0',
-      configSchema: objectSchema(
-        {
-          command: text('命令', { description: '要执行的命令文本。', placeholder: 'echo "hello"', 'x-help': '正式运行会修改系统状态' }),
-          cwd: text('工作目录', { description: '相对于系统资源目录的工作目录，留空表示目录根。', 'x-help': '相对资源目录，留空为根目录' }),
-          timeoutSeconds: integer('超时（秒）', { default: 60, minimum: 1 }),
-          env: { type: 'object', title: '环境变量', description: '键值对 JSON。' },
+      displayName: '命令',
+      description: '通过子进程运行命令（数组 argv 或 shlex 拆分的字符串，也可经 shell 执行），输出 returncode/stdout/stderr/success/elapsed_ms；非零退出码不抛错',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '命令节点配置',
+        required: ['command'],
+        properties: {
+          command: {
+            anyOf: [
+              { type: 'string', minLength: 1 },
+              { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 },
+            ],
+            title: '命令',
+            description: '字符串或字符串数组。shell=false（默认）时：数组即 argv，字符串按 shlex 规则拆分。shell=true 时字符串整条交给平台 shell；数组会被安全转义后拼接',
+            'x-help': '要执行的命令，如 echo hello；多个参数可逐项填写。',
+          },
+          shell: {
+            type: 'boolean',
+            title: '使用 shell',
+            default: false,
+            description: '默认 false（直接 spawn，不经过 shell）；true 时通过平台 shell 执行',
+            'x-help': '默认关闭直接执行；开启后经系统 shell 运行，可用管道等语法。',
+          },
+          allow_shell_injection: {
+            type: 'boolean',
+            title: '允许 shell 元字符',
+            default: false,
+            description: '默认 false：shell=true 且 command 为字符串时，包含 ; & | ` $ ( ) { } < > 换行等危险字符会报错；设为 true 放行',
+            'x-help': '默认关闭并拦截危险元字符；仅可信命令需要 shell 语法时开启。',
+          },
+          cwd: {
+            type: 'string',
+            title: '工作目录',
+            description: '为空使用默认工作目录；填写时必须是资产根目录（EPS_ASSETS_DIR）内的相对路径，或位于资产根内的绝对路径',
+            'x-help': '命令工作目录：相对代码资源目录，如 scripts；留空为根目录。',
+          },
+          env: {
+            type: 'object',
+            title: '环境变量',
+            description: '字符串键值对；另注入 EPS_JOB_CODE、EPS_RUN_SEQ、EPS_NODE_KEY、EPS_CHANNEL',
+            'x-help': '附加环境变量（键值对）；值可用 \${params.x} 这类变量。',
+          },
+          timeout_seconds: {
+            type: 'number',
+            minimum: 0,
+            title: '超时秒数',
+            default: 600,
+            description: '默认 600；0 表示不额外计时（仅受运行器节点超时/取消信号约束）；超时抛错并终止进程树',
+            'x-help': '超时秒数（默认 600）；0 表示不限时。',
+          },
+          parse_stdout_json: {
+            type: 'boolean',
+            title: '解析 stdout JSON',
+            default: false,
+            description: '默认 false；开启后取 stdout 最后一行解析为 JSON 对象写入 json（解析失败为 null），并在 outputs 中声明 json',
+            'x-help': '开启后把 stdout 最后一行解析为 JSON，供下游使用。',
+          },
+          test_mode: {
+            type: 'string',
+            enum: ['skip', 'run'],
+            default: 'skip',
+            title: '测试通道模式',
+            description: 'skip（默认，只返回预览不执行）或 run（测试通道真实执行；success=false 时返回 ok:false 判节点失败）',
+            'x-help': 'skip 默认只预览不执行；run 会在试运行时真实执行命令。',
+          },
         },
-        ['command'],
-      ),
-      outputs: ['exitCode', 'stdout', 'stderr'],
-      docs: `# 命令执行
+      },
+      outputs: ['returncode', 'stdout', 'stderr', 'success', 'elapsed_ms'],
+      docs: `# 命令
 
-在受控子进程中执行命令，用于文件整理、归档等运维动作。
+通过子进程运行命令，用于文件整理、归档等运维动作。
 
 - 正式运行会真正执行命令并修改系统状态。
-- 试运行只预览结果，不执行命令。
+- 测试通道默认只预览结果，不执行命令；可在「测试通道模式」选择 run 真实执行。
 - 提示：命令中包含 \`exit 1\` 时，本演示环境会模拟执行失败，便于验证失败与重试流程。`,
       sideEffects: true,
       available: true,
       error: null,
-      plugin: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.file_list',
+      category: '通用',
+      displayName: '列出文件',
+      description: '列出当前用户个人资源目录下的文件与子目录，输出 files 与 count；只读，不读取文件内容',
+      version: GENERAL_VERSION,
+      configSchema: objectSchema({
+        dir: { type: 'string', default: '', title: '目录', description: '个人资源目录下的相对子目录；空字符串表示根目录', 'x-help': '个人资源目录内的相对子目录，留空表示根目录。' },
+        recursive: { type: 'boolean', default: false, title: '递归', description: '是否递归列出子目录', 'x-help': '开启后递归列出所有子目录。' },
+        max_entries: { type: 'integer', minimum: 1, maximum: 10000, default: 1000, title: '最多条目数', description: '最多返回的条目数（1–10000，默认 1000）', 'x-help': '最多返回的条目数，默认 1000。' },
+      }),
+      outputs: ['files', 'count'],
+      docs: `## 列出文件（general.file_list）
+
+- 路径限定在当前执行用户的个人资源目录内；不跟随符号链接。
+- 输出 \`{ files: [{ path, name, type: "file" | "dir", size, mtime }], count }\`，按路径排序；目录的 \`size\` 为 0。
+- \`dir\` 默认空字符串表示根目录；\`recursive\` 默认 false；\`max_entries\` 默认 1000，超过后截断并记录日志。
+- 纯读取节点（\`sideEffects: false\`）：测试通道同样执行读取。`,
+      sideEffects: false,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.file_read',
+      category: '通用',
+      displayName: '读取文件',
+      description: '读取当前用户个人资源目录中的文本/JSON/CSV/JSONL 文件，输出 content/json/rows 等；只读，不执行文件内容',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '读取文件配置',
+        required: ['path'],
+        properties: {
+          path: { type: 'string', minLength: 1, title: '文件路径', description: '个人资源目录下的相对文件路径（禁止绝对路径、..、反斜杠）', 'x-help': '个人资源目录下的相对路径，如 reports/data.json。', placeholder: 'reports/data.json' },
+          format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 返回 content；json 返回解析后的 json；csv 返回 rows/columns/rowcount；jsonl 每行一个对象返回 rows/rowcount', 'x-help': 'text / json / csv / jsonl；csv/jsonl 输出标准 rows。' },
+          csv_delimiter: { type: 'string', default: ',', title: 'CSV 分隔符', description: 'format=csv 时的单字符分隔符，默认逗号', 'x-help': 'CSV 分隔符；默认逗号。' },
+          max_bytes: { type: 'integer', minimum: 1, maximum: 50000000, default: 5000000, title: '最大字节数', description: '读取文件大小上限（字节，默认 5,000,000，最大 50,000,000）', 'x-help': '读取大小上限，默认 5MB，最大 50MB。' },
+        },
+      },
+      outputs: ['content', 'size', 'path'],
+      docs: `## 读取文件（general.file_read）
+
+- 路径限定在当前执行用户的个人资源目录内；读取前校验真实路径仍在根目录内，不跟随指向目录外的符号链接。
+- \`format=text\`：输出 \`{ content, size, path }\`；\`json\`：输出 \`{ json, size, path }\`；\`csv\`：首行为表头，输出 \`{ rows: 对象数组, columns, rowcount, size, path }\`；\`jsonl\`：每个非空行一个 JSON 对象，输出 \`{ rows, rowcount, size, path }\`。
+- \`max_bytes\` 默认 5,000,000，超出前拒绝读取；\`csv_delimiter\` 必须是单个字符。
+- 纯读取节点（\`sideEffects: false\`）：测试通道同样执行读取。`,
+      sideEffects: false,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.file_write',
+      category: '通用',
+      displayName: '写入文件',
+      description: '把文本/JSON/CSV/JSONL 写入当前用户个人资源目录中的文件，支持覆盖、追加与原子替换；默认不覆盖限制可配',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '写入文件配置',
+        required: ['path', 'content'],
+        properties: {
+          path: { type: 'string', minLength: 1, title: '文件路径', description: '个人资源目录下的相对文件路径（禁止绝对路径、..、反斜杠）', 'x-help': '个人资源目录下的相对路径，如 reports/out.json。', placeholder: 'reports/out.json' },
+          content: { type: ['string', 'object', 'array'], format: 'textarea', title: '写入内容', description: 'text 需字符串；json 可为对象/数组/JSON 字符串；csv 为对象数组（或二维数组 + columns）；jsonl 为对象数组', 'x-help': '写入内容；json/csv/jsonl 接收对象或数组（可用 \${...} 模板）。' },
+          format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 原样写入；json 美化 JSON；csv 按表头写对象数组，或二维数组配合 columns；jsonl 每行一个对象', 'x-help': 'text / json / csv / jsonl；默认 text。' },
+          columns: { type: 'array', items: { type: 'string' }, default: [], title: 'CSV 列顺序', description: 'format=csv 时的列顺序；为空时按对象键首次出现顺序', 'x-help': 'CSV 列顺序；留空按对象键顺序。' },
+          csv_delimiter: { type: 'string', default: ',', title: 'CSV 分隔符', description: 'format=csv 时的单字符分隔符，默认逗号', 'x-help': 'CSV 分隔符；默认逗号。' },
+          append: { type: 'boolean', default: false, title: '追加写入', description: 'true 追加到文件末尾（json 格式不支持追加）；false 覆盖写', 'x-help': 'true 追加到末尾，false 覆盖；JSON 不支持追加。' },
+          overwrite: { type: 'boolean', default: true, title: '允许覆盖', description: 'append=false 且 overwrite=false 时，目标文件已存在会报错', 'x-help': '覆盖写时是否允许覆盖已存在文件；默认允许。' },
+        },
+      },
+      outputs: ['path', 'bytes_written', 'format', 'appended'],
+      docs: `## 写入文件（general.file_write）
+
+- 路径限定在当前执行用户的个人资源目录内；父目录不存在时逐级创建，创建前拒绝任何符号链接父目录/文件父路径；不允许覆盖符号链接/目录。
+- \`format=text\`：\`content\` 需为字符串；\`json\`：对象/数组/JSON 字符串美化写入；\`csv\`：\`content\` 为对象数组（或二维数组 + \`columns\`）；\`jsonl\`：\`content\` 为对象数组。
+- \`append=true\` 追加写入：\`format=json\` 不允许追加；CSV 追加不重复写表头并校验已有表头；JSONL 追加会校验已有内容并在缺少换行时补齐。
+- 覆盖写采用同目录临时文件 + rename 原子替换；输出 \`{ path, bytes_written, format, appended }\`。
+- \`sideEffects=true\`：测试通道只校验配置、格式、列与内容并返回预览，不读取/写入文件。`,
+      sideEffects: true,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.rows_transform',
+      category: '通用',
+      displayName: '表格行变换',
+      description: '对对象数组 rows 做过滤、选列、重命名、类型转换、排序、去重与截断，输出标准 { rows, columns, rowcount }；纯计算节点',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '行变换配置',
+        required: ['rows'],
+        properties: {
+          rows: { type: ['string', 'array'], format: 'textarea', items: { type: 'object' }, title: '输入行数组', description: '上游对象数组模板（例如 \${query.data.rows}）或合法 JSON 数组；每行必须是对象', 'x-help': '上游 rows 模板，如 \${query.data.rows}；解析后须为对象数组。', placeholder: '\${query.data.rows}' },
+          select: { type: 'array', items: { type: 'string' }, default: [], title: '选择/排序列', description: '只保留并按此顺序输出这些列（作用于原始列名，先于 rename）；为空保留全部列', 'x-help': '只保留这些列并按此顺序；留空保留全部。' },
+          rename: { type: 'object', additionalProperties: { type: 'string' }, default: {}, title: '列重命名', description: '{ 旧列名: 新列名 }；重命名后列冲突会报错', 'x-help': '{ "旧列": "新列" } 映射；重命名后不能重名。' },
+          cast: { type: 'object', additionalProperties: { type: 'string', enum: ['string', 'number', 'boolean', 'date'] }, default: {}, title: '类型转换', description: '{ 列名: string|number|boolean|date }；null 保持 null；date 输出毫秒时间戳，支持 YYYY-MM-DD、YYYY-MM-DD HH:mm[:ss[.SSS]] 以及带 Z/±HH:mm 偏移的 ISO 时间，无时区输入按 timezone 解析；数字时间戳 ≥1e12 按毫秒、1e6–1e12 按秒（1970–9999 年），其他或非法日期直接报错', 'x-help': 'date 输出毫秒时间戳；支持带毫秒、Z/偏移与配置时区。' },
+          filter: { type: 'array', items: { type: 'object' }, default: [], title: '行过滤条件', description: '按 AND 组合的条件数组：[{ column, op, value? }]；op 支持 eq/ne/gt/gte/lt/lte/contains/not_empty/in；缺列、未知 op 或 in 的 value 非数组会报错', 'x-help': 'AND 条件：[{column,op,value}]；op 如 eq/ne/gt/contains/in。' },
+          sort: { type: 'array', items: { type: 'object' }, default: [], title: '排序', description: '排序数组：[{ column, desc? }]；支持多列，稳定排序，空值排最后', 'x-help': '[{column, desc}] 多列稳定排序；空值最后。' },
+          dedupe_by: { type: 'array', items: { type: 'string' }, default: [], title: '去重键', description: '按这些列的值去重，保留首次出现的行；为空不去重', 'x-help': '按这些列去重，保留首次出现；留空不去重。' },
+          limit: { type: 'integer', minimum: 0, title: '最多保留行数', description: '变换完成后截断到前 N 行（0 表示空结果）；省略不限制', 'x-help': '最终最多保留多少行；省略不限制。' },
+          timezone: { type: 'string', default: 'Asia/Shanghai', title: '日期转换时区', description: 'cast 为 date 时把无时区日期字符串按此 IANA 时区解释；默认 Asia/Shanghai', 'x-help': 'date 转换的 IANA 时区，默认 Asia/Shanghai。' },
+          preview_limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, title: '测试预览行数', description: '测试通道返回前 N 行预览（默认 20）；纯计算节点不截断真实测试输出', 'x-help': '测试通道预览提示使用，最多 200；默认 20。' },
+        },
+      },
+      outputs: ['rows', 'columns', 'rowcount'],
+      docs: `## 表格行变换（general.rows_transform）
+
+输入 \`rows\`（对象数组），输出标准 \`{ rows: 对象数组, columns: 列名数组, rowcount: 行数 }\`；处理顺序固定：\`filter\` → \`select\` → \`rename\` → \`cast\` → \`sort\` → \`dedupe_by\` → \`limit\`。
+
+- \`filter\`：AND 条件 \`{ column, op, value? }\`，op 支持 \`eq/ne/gt/gte/lt/lte/contains/not_empty/in\`；\`in\` 的 value 必须是数组。
+- \`select\`：按原始列名保留并排序；\`rename\`：\`{ 旧列: 新列 }\`；\`cast\`：\`string|number|boolean|date\`，date 转毫秒时间戳并按 \`timezone\` 解释无时区输入。
+- \`sort\`：多列稳定排序、空值排最后；\`dedupe_by\` 保留首次出现；\`limit\` 为 0 返回空结果。
+- 缺失/非法列、类型转换失败会抛错并指出列或行号，不静默跳过。
+- 纯计算节点（\`sideEffects: false\`）：测试通道执行真实变换并返回完整结果。`,
+      sideEffects: false,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.job_call',
+      category: '通用',
+      displayName: '调用作业',
+      description: '同步调用另一个作业（子流程/子作业），传 params 并等待完成后返回其节点输出；支持循环调用与嵌套深度保护；测试通道默认只预览',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '调用作业配置',
+        required: ['job_code'],
+        properties: {
+          job_code: { type: 'string', minLength: 1, title: '目标作业', description: '被调用作业的 code；正式运行调用其最新已发布修订，测试通道（test_mode=run）调用其当前草稿的测试运行', 'x-help': '要调用的作业 code；正式运行使用其最新已发布修订。', placeholder: 'common_report' },
+          params: { type: 'object', default: {}, title: '传给子作业的参数', description: '对象；会与子作业 defaultParams 合并后传给子作业，最终结果通过 outputs 返回', 'x-help': '传给子作业的参数对象；可用 \${...} 模板。' },
+          timeout_seconds: { type: 'number', minimum: 0, maximum: 7200, default: 300, title: '等待超时（秒）', description: '等待子作业完成的最长秒数（默认 300，0 表示使用默认 300）；超时会停止子作业并报错', 'x-help': '等待子作业完成的最长秒数，默认 300；超时会停止子作业。' },
+          test_mode: { type: 'string', enum: ['skip', 'run'], default: 'skip', title: '测试通道行为', description: 'skip（默认）测试通道只预览不调用；run 测试通道以测试模式调用子作业（不会触发正式运行）', 'x-help': '测试通道：skip 只预览；run 用测试模式真实调用子作业。' },
+        },
+      },
+      outputs: ['job_code', 'run_seq', 'status', 'outputs'],
+      docs: `## 调用作业（general.job_call）
+
+同步调用另一个作业，传 \`params\` 并等待完成。正式运行调用子作业的最新已发布修订；测试通道 \`test_mode=run\` 时以测试模式调用子作业当前草稿，\`test_mode=skip\`（默认）只预览。
+
+- 输出 \`{ job_code, run_seq, status: "success", outputs }\`；\`outputs\` 是子作业各节点输出按 \`nodeKey\` 的映射。
+- \`params\` 与子作业 defaultParams 合并；\`timeout_seconds\` 默认 300，超时会停止子作业并抛错；父节点取消会取消子作业。
+- 运行时阻止循环调用与超过 8 层的嵌套；子作业失败/取消会抛错并带出子作业编号与错误。
+- \`sideEffects=true\`：测试通道默认只预览；需试跑子流程时设置 \`test_mode=run\`。`,
+      sideEffects: true,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
+    },
+    {
+      code: 'general.foreach',
+      category: '通用',
+      displayName: '遍历调用作业',
+      description: '按 items 数组逐项同步调用同一个作业，把当前项与下标注入 params 并收集每项结果；顺序执行，失败即停止；测试通道默认只预览',
+      version: GENERAL_VERSION,
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '遍历调用作业配置',
+        required: ['items', 'job_code'],
+        properties: {
+          items: { type: ['string', 'array'], format: 'textarea', title: '遍历数组', description: '数组模板（如 \${query.data.rows}）或 JSON 数组；每一行/每个元素调用一次子作业', 'x-help': '要遍历的数组模板，如 \${query.data.rows}；每项调用一次子作业。', placeholder: '\${query.data.rows}' },
+          job_code: { type: 'string', minLength: 1, title: '子作业 code', description: '每一项调用该作业；正式运行使用最新已发布修订，测试通道 test_mode=run 使用草稿测试运行', 'x-help': '每一项调用的作业 code；正式运行用最新已发布修订。', placeholder: 'process_one_item' },
+          params: { type: 'object', default: {}, title: '公共参数', description: '每项都会合并公共参数，再注入当前项（item_param）和下标（index_param）', 'x-help': '每项共用的参数对象；可用模板。' },
+          item_param: { type: 'string', default: 'item', title: '当前项参数名', description: '当前元素写入子作业 params 的键名，默认 item', 'x-help': '当前元素存放在子作业 params 的键名，默认 item。' },
+          index_param: { type: 'string', default: 'index', title: '下标参数名', description: '当前元素下标（从 0 开始）写入子作业 params 的键名，默认 index', 'x-help': '当前下标存放在子作业 params 的键名，默认 index。' },
+          max_items: { type: 'integer', minimum: 1, maximum: 1000, default: 100, title: '最多遍历项数', description: 'items 数量超过此值时拒绝执行（1–1000，默认 100）', 'x-help': '最多允许遍历多少项，默认 100；超过直接报错。' },
+          timeout_seconds: { type: 'number', minimum: 0, maximum: 7200, default: 300, title: '每项等待超时（秒）', description: '每个子作业的等待超时（默认 300；0 使用默认 300）；超时停止当前子作业并报错', 'x-help': '每个子作业的等待超时秒数，默认 300。' },
+          test_mode: { type: 'string', enum: ['skip', 'run'], default: 'skip', title: '测试通道行为', description: 'skip（默认）只预览不调用；run 以测试模式依次真实调用每个子作业', 'x-help': '测试通道：skip 只预览；run 依次用测试模式调用子作业。' },
+        },
+      },
+      outputs: ['job_code', 'count', 'results'],
+      docs: `## 遍历调用作业（general.foreach）
+
+按 \`items\` 数组逐项同步调用子作业；每项把公共 \`params\`、当前元素（键为 \`item_param\`，默认 \`item\`）和下标（键为 \`index_param\`，默认 \`index\`，从 0 开始）合并为该子作业参数。
+
+- 输出 \`{ job_code, count, results: [{ index, job_code, run_seq, status: "success", outputs }] }\`。
+- 顺序执行，任一项失败/取消/超时即停止并抛出带 index 的错误；运行时阻止循环调用与超过 8 层嵌套。
+- \`items\` 支持数组模板或 JSON 数组；数量超过 \`max_items\`（默认 100，最大 1000）时在调用第一个子作业前报错。
+- \`sideEffects=true\`：测试通道默认 \`test_mode=skip\` 只校验数组/数量并返回前 20 项预览；\`test_mode=run\` 时以测试模式逐项真实调用。`,
+      sideEffects: true,
+      available: true,
+      error: null,
+      plugin: { name: GENERAL_PLUGIN, version: GENERAL_VERSION },
     },
     {
       code: 'general.wait_external',
@@ -1375,25 +1864,33 @@ function seedPluginsAndNodes(state: MockState): void {
     description: string
     canDisable: boolean
     requires: string[]
+    version?: string
     permissions?: string[]
     nodes?: { code: string; displayName: string }[]
   }> = [
     {
-      name: '@epscheduler/plugin-general',
+      name: GENERAL_PLUGIN,
       displayName: '通用节点',
       description:
-        '提供空操作、条件判断、汇合、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）以及命令等通用工作流节点',
+        '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点',
+      version: GENERAL_VERSION,
       canDisable: false,
       requires: [],
       permissions: ['subprocess', 'network'],
       nodes: [
         { code: 'general.noop', displayName: '空操作' },
         { code: 'general.condition', displayName: '条件判断' },
-        { code: 'general.glue', displayName: '汇合' },
+        { code: 'general.glue', displayName: '字段映射' },
         { code: 'general.http_request', displayName: 'HTTP 请求' },
         { code: 'general.code', displayName: '代码' },
         { code: 'general.script', displayName: '脚本' },
         { code: 'general.command', displayName: '命令' },
+        { code: 'general.file_list', displayName: '列出文件' },
+        { code: 'general.file_read', displayName: '读取文件' },
+        { code: 'general.file_write', displayName: '写入文件' },
+        { code: 'general.rows_transform', displayName: '表格行变换' },
+        { code: 'general.job_call', displayName: '调用作业' },
+        { code: 'general.foreach', displayName: '遍历调用作业' },
       ],
     },
     {
@@ -1455,13 +1952,19 @@ function seedPluginsAndNodes(state: MockState): void {
   ]
   const componentsByShortId: Record<string, PluginComponentInfo[]> = {
     general: [
-      { id: 'node:general.noop', type: 'node', label: '空操作', enabled: true, canDisable: true, requires: [] },
-      { id: 'node:general.condition', type: 'node', label: '条件判断', enabled: true, canDisable: true, requires: [] },
-      { id: 'node:general.glue', type: 'node', label: '汇合', enabled: true, canDisable: true, requires: [] },
-      { id: 'node:general.http_request', type: 'node', label: 'HTTP 请求', enabled: true, canDisable: true, requires: [] },
       { id: 'node:general.code', type: 'node', label: '代码', enabled: true, canDisable: true, requires: [] },
-      { id: 'node:general.script', type: 'node', label: '脚本', enabled: true, canDisable: true, requires: [] },
       { id: 'node:general.command', type: 'node', label: '命令', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.condition', type: 'node', label: '条件判断', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.file_list', type: 'node', label: '列出文件', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.file_read', type: 'node', label: '读取文件', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.file_write', type: 'node', label: '写入文件', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.foreach', type: 'node', label: '遍历调用作业', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.glue', type: 'node', label: '字段映射', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.http_request', type: 'node', label: 'HTTP 请求', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.job_call', type: 'node', label: '调用作业', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.noop', type: 'node', label: '空操作', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.rows_transform', type: 'node', label: '表格行变换', enabled: true, canDisable: true, requires: [] },
+      { id: 'node:general.script', type: 'node', label: '脚本', enabled: true, canDisable: true, requires: [] },
     ],
     nodes: [],
     assets: [
@@ -1493,11 +1996,13 @@ function seedPluginsAndNodes(state: MockState): void {
     ],
   }
   state.plugins = [
-    ...builtinDefs.map((meta) => ({
+    ...builtinDefs.map((meta) => {
+      const version = meta.version ?? '1.0.0'
+      return {
       name: meta.name,
-      version: '1.0.0',
-      activeVersion: '1.0.0',
-      installedVersions: ['1.0.0'],
+      version,
+      activeVersion: version,
+      installedVersions: [version],
       enabled: true,
       status: 'active' as const,
       error: null,
@@ -1511,7 +2016,8 @@ function seedPluginsAndNodes(state: MockState): void {
       requires: meta.requires,
       components: (componentsByShortId[deriveBuiltinPluginId(meta.name)] ?? []).map((component) => ({ ...component, requires: [...component.requires] })),
       installedAt: daysAgo(20),
-    })),
+      }
+    }),
     {
       name: NOTIFY_PLUGIN,
       builtin: false,

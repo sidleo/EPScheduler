@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Input } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { isPlainObject, parseJson, formatJson } from '../utils/format'
+import { insertTemplateAtCursor } from '../utils/variables'
+
+export interface JsonFieldHandle {
+  /** Insert `${ref}` at the last caret position (quoted when outside a JSON string). */
+  insertVariable: (ref: string) => void
+}
 
 export interface JsonFieldProps {
   value: unknown
@@ -24,25 +31,30 @@ export interface JsonFieldProps {
  * JSON 文本编辑：只把合法 JSON 回传给上层；非法输入保留原文并在就地显示错误，
  * 同时通过 onInvalidChange 通知表单阻止保存/校验。
  */
-export function JsonField({
-  value,
-  onChange,
-  onInvalidChange,
-  id,
-  rows = 6,
-  disabled,
-  testId,
-  placeholder,
-  ariaLabel,
-  ariaInvalid,
-  ariaDescribedBy,
-  requireObject = false,
-  requireArray = false,
-}: JsonFieldProps) {
+export const JsonField = forwardRef<JsonFieldHandle, JsonFieldProps>(function JsonField(
+  {
+    value,
+    onChange,
+    onInvalidChange,
+    id,
+    rows = 6,
+    disabled,
+    testId,
+    placeholder,
+    ariaLabel,
+    ariaInvalid,
+    ariaDescribedBy,
+    requireObject = false,
+    requireArray = false,
+  },
+  ref,
+) {
   const [text, setText] = useState<string>(() => formatJson(value))
   const [error, setError] = useState<string | null>(null)
   const lastEmittedRef = useRef<string>(formatJson(value))
   const invalidCallbackRef = useRef(onInvalidChange)
+  const textareaRef = useRef<TextAreaRef>(null)
+  const lastSelectionRef = useRef<{ start: number; end: number }>({ start: text.length, end: text.length })
   invalidCallbackRef.current = onInvalidChange
 
   // 外部值变化（如回滚、保存返回）时同步文本；用户正在输入造成的自身变化不回写以保留格式
@@ -51,6 +63,7 @@ export function JsonField({
     if (formatted !== lastEmittedRef.current) {
       lastEmittedRef.current = formatted
       setText(formatted)
+      lastSelectionRef.current = { start: formatted.length, end: formatted.length }
       setError(null)
       invalidCallbackRef.current?.(false)
     }
@@ -91,15 +104,43 @@ export function JsonField({
     validate(nextText)
   }
 
+  const captureSelection = (element?: HTMLTextAreaElement | null): void => {
+    const target = element ?? textareaRef.current?.resizableTextArea?.textArea ?? null
+    if (!target) return
+    lastSelectionRef.current = { start: target.selectionStart, end: target.selectionEnd }
+  }
+
+  useImperativeHandle(ref, () => ({
+    insertVariable(refName: string) {
+      const target = textareaRef.current?.resizableTextArea?.textArea ?? null
+      const fallback = id ? (document.getElementById(id) as HTMLTextAreaElement | null) : null
+      const element = target ?? fallback
+      const start = element?.selectionStart ?? lastSelectionRef.current.start
+      const end = element?.selectionEnd ?? lastSelectionRef.current.end
+      const next = insertTemplateAtCursor(text, { start, end }, refName, 'json')
+      handleChange(next.value)
+      lastSelectionRef.current = { start: next.cursor, end: next.cursor }
+      requestAnimationFrame(() => {
+        const nextTarget = textareaRef.current?.resizableTextArea?.textArea ?? null
+        if (!nextTarget) return
+        nextTarget.focus()
+        nextTarget.setSelectionRange(next.cursor, next.cursor)
+      })
+    },
+  }))
+
   const errorId = id ? `${id}-error` : undefined
   const describedBy =
     [error ? errorId : null, ariaDescribedBy ?? null].filter(Boolean).join(' ') || undefined
   return (
     <div className="json-field">
       <Input.TextArea
+        ref={textareaRef}
         id={id}
         value={text}
         onChange={(e) => handleChange(e.target.value)}
+        onSelect={(e) => captureSelection(e.currentTarget)}
+        onBlur={(e) => captureSelection(e.currentTarget)}
         rows={rows}
         disabled={disabled}
         spellCheck={false}
@@ -117,4 +158,4 @@ export function JsonField({
       )}
     </div>
   )
-}
+})

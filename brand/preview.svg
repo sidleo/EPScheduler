@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">EPScheduler v1 标志预览</title>
+  <desc id="desc">暖纸底上的主标志、横版组合、小尺寸图标与设计色彩。</desc>
+  <rect width="1200" height="760" fill="#FCFAF8"/>
+  <rect x="48" y="48" width="1104" height="664" rx="28" fill="#FFFFFF" stroke="#F0EBE5" stroke-width="2"/>
+
+  <!-- 主标志 + 名称 -->
+  <g transform="translate(96 96)">
+    <rect width="144" height="144" rx="36" fill="#111111"/>
+    <g transform="scale(2.25)">
+      <path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+      <circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/>
+      <circle cx="43" cy="32" r="4.8" fill="#FB8147"/>
+      <circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/>
+    </g>
+  </g>
+  <text x="282" y="154" font-family="'PingFang SC','Noto Sans SC','Helvetica Neue',Arial,sans-serif" font-size="46" font-weight="600" letter-spacing="-1" fill="#1A1A1A">EPScheduler</text>
+  <rect x="596" y="115" width="62" height="38" rx="19" fill="#F0EBE5" stroke="#D8D1C8" stroke-width="2"/>
+  <text x="627" y="141" text-anchor="middle" font-family="'Inter','Helvetica Neue',Arial,sans-serif" font-size="19" font-weight="650" fill="#4A4A4A">v1</text>
+  <text x="282" y="194" font-family="'PingFang SC','Noto Sans SC','Helvetica Neue',Arial,sans-serif" font-size="19" fill="#4A4A4A">调度控制台 · 让每一条任务流准时抵达</text>
+
+  <line x1="96" y1="296" x2="1104" y2="296" stroke="#F0EBE5" stroke-width="2"/>
+
+  <!-- 横版组合 -->
+  <text x="96" y="346" font-family="'PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="15" letter-spacing="2" fill="#666666">横版组合</text>
+  <g transform="translate(96 380) scale(1.35)">
+    <g transform="translate(4 4)">
+      <rect width="64" height="64" rx="16" fill="#111111"/>
+      <path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+      <circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/>
+      <circle cx="43" cy="32" r="4.8" fill="#FB8147"/>
+      <circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/>
+    </g>
+    <text x="86" y="45" font-family="'Helvetica Neue',Arial,sans-serif" font-size="31" font-weight="650" letter-spacing="-0.8" fill="#1A1A1A">EPScheduler</text>
+    <rect x="292" y="22" width="44" height="28" rx="14" fill="#F0EBE5" stroke="#D8D1C8" stroke-width="1.5"/>
+    <text x="314" y="41" text-anchor="middle" font-family="'Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="650" fill="#4A4A4A">v1</text>
+  </g>
+
+  <!-- 小尺寸 -->
+  <text x="620" y="346" font-family="'PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="15" letter-spacing="2" fill="#666666">小尺寸与单色</text>
+  <g transform="translate(620 384)">
+    <g transform="scale(1)"><rect width="64" height="64" rx="16" fill="#111111"/><path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/><circle cx="43" cy="32" r="4.8" fill="#FB8147"/><circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/></g>
+    <g transform="translate(84 8) scale(0.75)"><rect width="64" height="64" rx="16" fill="#111111"/><path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/><circle cx="43" cy="32" r="4.8" fill="#FB8147"/><circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/></g>
+    <g transform="translate(144 16) scale(0.5)"><rect width="64" height="64" rx="16" fill="#111111"/><path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/><circle cx="43" cy="32" r="4.8" fill="#FB8147"/><circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/></g>
+    <g transform="translate(188 16) scale(0.5)"><path d="M18 19V45" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/><path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/><circle cx="38" cy="20" r="4.8" fill="#111111"/><circle cx="43" cy="32" r="4.8" fill="#111111"/><circle cx="35" cy="44" r="4.8" fill="#111111"/></g>
+    <g transform="translate(240 16) scale(0.5)"><rect x="0" y="0" width="128" height="128" rx="0" fill="#111111"/><g transform="translate(32 32)"><path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/><circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/><circle cx="43" cy="32" r="4.8" fill="#FB8147"/><circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/></g></g>
+  </g>
+
+  <line x1="96" y1="508" x2="1104" y2="508" stroke="#F0EBE5" stroke-width="2"/>
+
+  <!-- 理念与色板 -->
+  <text x="96" y="554" font-family="'PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="15" letter-spacing="2" fill="#666666">设计理念</text>
+  <text x="96" y="594" font-family="'PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="21" fill="#1A1A1A">把字母 E 写成一张调度图：一条主线，三条任务泳道，节点按时抵达。</text>
+  <text x="96" y="630" font-family="'PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="16" fill="#4A4A4A">暖纸色的线条是编排与时间；中间唯一亮起的橙色节点，是此刻正在运行的任务。</text>
+
+  <g transform="translate(96 668)">
+    <rect width="28" height="28" rx="8" fill="#111111"/><text x="38" y="19" font-family="'Helvetica Neue',Arial,sans-serif" font-size="13" fill="#4A4A4A">墨黑 #111111</text>
+    <rect x="150" width="28" height="28" rx="8" fill="#FCFAF8" stroke="#E8E2DA" stroke-width="1.5"/><text x="188" y="19" font-family="'Helvetica Neue',Arial,sans-serif" font-size="13" fill="#4A4A4A">暖纸 #FCFAF8</text>
+    <rect x="300" width="28" height="28" rx="8" fill="#FB8147"/><text x="338" y="19" font-family="'Helvetica Neue',Arial,sans-serif" font-size="13" fill="#4A4A4A">运行橙 #FB8147</text>
+    <rect x="450" width="28" height="28" rx="8" fill="#F0EBE5" stroke="#D8D1C8" stroke-width="1.5"/><text x="488" y="19" font-family="'Helvetica Neue',Arial,sans-serif" font-size="13" fill="#4A4A4A">暖砂 #F0EBE5</text>
+    <rect x="600" width="28" height="28" rx="8" fill="#4A4A4A"/><text x="638" y="19" font-family="'Helvetica Neue',Arial,sans-serif" font-size="13" fill="#4A4A4A">次级墨 #4A4A4A</text>
+  </g>
+</svg>

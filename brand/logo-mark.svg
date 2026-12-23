@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">EPScheduler 标志</title>
+  <desc id="desc">墨黑圆角方块内，暖纸色的 E 由一条调度主线与三条任务泳道组成，中道右端的橙色节点代表正在运行的任务。</desc>
+  <rect width="64" height="64" rx="16" fill="#111111"/>
+  <!-- spine -->
+  <path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- three lanes -->
+  <path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- job nodes -->
+  <circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/>
+  <circle cx="43" cy="32" r="4.8" fill="#FB8147"/>
+  <circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/>
+</svg>

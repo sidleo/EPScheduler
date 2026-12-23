@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 72" role="img" aria-labelledby="title desc">
+  <title id="title">EPScheduler v1 标志横版（深底反白）</title>
+  <desc id="desc">适用于墨黑或深色背景的横版标志：暖白字标、暖白标志与橙色活动节点。</desc>
+  <g transform="translate(4 4)">
+    <rect width="64" height="64" rx="16" fill="#FCFAF8"/>
+    <path d="M18 19V45" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+    <path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+    <circle cx="38" cy="20" r="4.8" fill="#111111"/>
+    <circle cx="43" cy="32" r="4.8" fill="#FB8147"/>
+    <circle cx="35" cy="44" r="4.8" fill="#111111"/>
+  </g>
+  <text x="86" y="45" font-family="'Inter','Helvetica Neue','PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="31" font-weight="650" letter-spacing="-0.8" fill="#FCFAF8">EPScheduler</text>
+  <rect x="292" y="22" width="44" height="28" rx="14" fill="#2B2B2B" stroke="#4A4A4A" stroke-width="1.5"/>
+  <text x="314" y="41" text-anchor="middle" font-family="'Inter','Helvetica Neue','PingFang SC','Noto Sans SC',Arial,sans-serif" font-size="14" font-weight="650" letter-spacing="0.2" fill="#E8E2DA">v1</text>
+</svg>

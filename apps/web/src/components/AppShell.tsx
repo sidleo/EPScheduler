@@ -49,7 +49,7 @@ export function FullPageState({ children }: { children: React.ReactNode }) {
     <div className="fullscreen-state">
       <div className="fullscreen-state__brand">
         <span className="brand-mark" aria-hidden>
-          E
+          <img src="/logo-mark.svg" alt="" />
         </span>
         <span className="brand-name">EPScheduler</span>
       </div>
@@ -220,7 +220,7 @@ function AppShell() {
       <aside className="app-sidebar" aria-label="主导航">
         <div className="app-brand">
           <span className="brand-mark" aria-hidden>
-            E
+            <img src="/logo-mark.svg" alt="" />
           </span>
           <span className="app-brand__text">
             <span className="brand-name">EPScheduler</span>

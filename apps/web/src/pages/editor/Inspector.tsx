@@ -16,6 +16,7 @@ import { EmptyState, LoadingBlock } from '../../components/StateBlocks'
 import { ToneTag } from '../../components/StatusTag'
 import { countIssueLevels, edgeKey, NODE_KEY_PATTERN } from '../../utils/graph'
 import { codeAssetConfigKey, codeAssetPathOf } from '../../utils/codeAsset'
+import { buildVariableGroups, type VariableGroup } from '../../utils/variables'
 import { AssetEditorModal } from './AssetEditorModal'
 import { NodeAssetSection } from './NodeAssetSection'
 
@@ -195,6 +196,7 @@ function NodeTabContent({
   edge,
   issues,
   readOnly,
+  nodeTypes,
   typeMap,
   onSelectNode,
   onUpdateNode,
@@ -217,6 +219,7 @@ function NodeTabContent({
     return { value: n.nodeKey, label: `${n.title || type?.displayName || n.nodeKey}（${n.nodeKey}）` }
   })
   const nodeIssues = issues && node ? issues.filter((issue) => issue.nodeKey === node.nodeKey) : []
+  const variableGroups = node ? buildVariableGroups(draft, node.nodeKey, nodeTypes) : []
 
   return (
     <>
@@ -264,6 +267,7 @@ function NodeTabContent({
             node={node}
             nodeType={typeMap.get(node.typeCode)}
             nodeIssues={nodeIssues}
+            variableGroups={variableGroups}
             readOnly={readOnly}
             onUpdateNode={onUpdateNode}
             onRenameNode={onRenameNode}
@@ -511,6 +515,7 @@ function NodeConfigPanel({
   node,
   nodeType,
   nodeIssues,
+  variableGroups,
   readOnly,
   onUpdateNode,
   onRenameNode,
@@ -520,6 +525,7 @@ function NodeConfigPanel({
   node: NodeSpec
   nodeType: NodeTypeInfo | undefined
   nodeIssues: Issue[]
+  variableGroups: VariableGroup[]
   readOnly: boolean
   onUpdateNode: (nodeKey: string, updater: (node: NodeSpec) => NodeSpec) => void
   onRenameNode: (oldKey: string, newKey: string) => void
@@ -736,6 +742,7 @@ function NodeConfigPanel({
           disabled={readOnly}
           testIdPrefix="node-config"
           hiddenFields={assetConfigKeyName ? [assetConfigKeyName] : undefined}
+          variableGroups={variableGroups}
         />
       ) : (
         <JsonField

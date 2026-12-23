@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Button, Input, InputNumber, Select, Switch } from 'antd'
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button, Input, InputNumber, Popover, Select, Switch } from 'antd'
+import type { InputRef } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
+import { CodeOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { api, errorMessage, isAbortError } from '../api/client'
 import type { Issue, RuntimeEnvironments } from '../api/types'
 import { InfoTip } from './InfoTip'
-import { JsonField } from './JsonField'
+import { JsonField, type JsonFieldHandle } from './JsonField'
+import { VariablePicker } from './VariablePicker'
+import { insertTemplateAtCursor, type VariableGroup } from '../utils/variables'
 import { isPlainObject } from '../utils/format'
 import {
   applySchemaFieldChange,
@@ -57,6 +61,8 @@ export interface SchemaFormProps {
   testIdPrefix?: string
   /** 额外隐藏的字段键（值仍保留在配置中，校验错误仍经 HiddenIssues 显示；如 Editor 由文件区承载 module_path/path） */
   hiddenFields?: readonly string[]
+  /** 当前节点可引用的变量分组（上游输出、作业参数、内置变量）；首版不传则不显示插入入口 */
+  variableGroups?: VariableGroup[]
 }
 
 /** 按 JSON Schema 渲染节点配置表单：properties/title/description/default/enum/required。 */
@@ -69,6 +75,7 @@ export function SchemaForm({
   disabled,
   testIdPrefix,
   hiddenFields,
+  variableGroups,
 }: SchemaFormProps) {
   const properties = getSchemaProperties(schema)
   const hiddenKeys = new Set(hiddenFields ?? [])
@@ -150,6 +157,7 @@ export function SchemaForm({
           runtimeLoading={runtimeLoading}
           runtimeError={runtimeError}
           onRetryRuntime={loadRuntimes}
+          variableGroups={variableGroups}
           onChange={(next) => onChange(applySchemaFieldChange(base, key, next, { resetKey: runtimeKey }))}
         />
       ))}
@@ -189,6 +197,7 @@ interface SchemaFieldProps {
   runtimeLoading?: boolean
   runtimeError?: unknown
   onRetryRuntime?: () => void
+  variableGroups?: VariableGroup[]
   depth?: number
 }
 
@@ -372,6 +381,7 @@ function SchemaField({
   runtimeLoading,
   runtimeError,
   onRetryRuntime,
+  variableGroups,
   depth = 0,
 }: SchemaFieldProps) {
   const kind: SchemaFieldKind = getFieldKind(prop)
@@ -404,6 +414,90 @@ function SchemaField({
   const describedBy =
     [helpId, matchedIssues.length > 0 ? errorId : null].filter(Boolean).join(' ') || undefined
 
+  const identifierOnlyField = name === 'entry' || name === 'module_path' || name === 'path'
+  const canInsertVariables =
+    !disabled &&
+    !isGroup &&
+    !isRuntimeField &&
+    !isRemoteField &&
+    Boolean(variableGroups && variableGroups.length > 0) &&
+    ((kind === 'string' && !isPasswordField(prop) && !identifierOnlyField) ||
+      kind === 'object' ||
+      kind === 'unknown')
+  const [variableOpen, setVariableOpen] = useState(false)
+  const inputControlRef = useRef<InputRef>(null)
+  const textAreaControlRef = useRef<TextAreaRef>(null)
+  const jsonControlRef = useRef<JsonFieldHandle>(null)
+  const lastSelectionRef = useRef<{ start: number; end: number } | null>(null)
+  const controlElement = (): HTMLInputElement | HTMLTextAreaElement | null =>
+    textAreaControlRef.current?.resizableTextArea?.textArea ?? inputControlRef.current?.input ?? null
+  const rememberControlSelection = (): void => {
+    const element = controlElement()
+    if (!element) return
+    lastSelectionRef.current = {
+      start: element.selectionStart ?? element.value.length,
+      end: element.selectionEnd ?? element.value.length,
+    }
+  }
+  const handleVariableOpenChange = (next: boolean): void => {
+    if (next) {
+      const element = controlElement()
+      if (element) {
+        lastSelectionRef.current = {
+          start: element.selectionStart ?? element.value.length,
+          end: element.selectionEnd ?? element.value.length,
+        }
+      } else if (!lastSelectionRef.current) {
+        const length = typeof value === 'string' ? value.length : 0
+        lastSelectionRef.current = { start: length, end: length }
+      }
+    }
+    setVariableOpen(next)
+  }
+  const insertVariable = (refName: string): void => {
+    setVariableOpen(false)
+    if (kind === 'string') {
+      const current = typeof value === 'string' ? value : ''
+      const element = controlElement()
+      const start = element?.selectionStart ?? lastSelectionRef.current?.start ?? current.length
+      const end = element?.selectionEnd ?? lastSelectionRef.current?.end ?? start
+      const next = insertTemplateAtCursor(current, { start, end }, refName, 'text')
+      onChange(next.value === '' ? undefined : next.value)
+      lastSelectionRef.current = { start: next.cursor, end: next.cursor }
+      requestAnimationFrame(() => {
+        const target = controlElement()
+        if (!target) return
+        target.focus()
+        target.setSelectionRange(next.cursor, next.cursor)
+      })
+      return
+    }
+    jsonControlRef.current?.insertVariable(refName)
+  }
+  const variableTrigger = canInsertVariables ? (
+    <Popover
+      open={variableOpen}
+      onOpenChange={handleVariableOpenChange}
+      trigger="click"
+      placement="bottomRight"
+      arrow={false}
+      destroyOnHidden
+      content={<VariablePicker groups={variableGroups ?? []} onPick={insertVariable} />}
+    >
+      <Button
+        type="text"
+        size="small"
+        className="schema-field__variable-btn"
+        icon={<CodeOutlined aria-hidden />}
+        disabled={disabled}
+        data-testid={testId ? `${testId}-insert-variable` : undefined}
+        aria-label={`插入变量到 ${label}`}
+      >
+        插入变量
+      </Button>
+    </Popover>
+  ) : null
+
   const labelNode = isGroup ? null : (
     <div className="schema-field__label-row">
       <label className="schema-field__label" htmlFor={controlId} id={labelId}>
@@ -423,6 +517,7 @@ function SchemaField({
         )}
       </label>
       {helpTip}
+      {variableTrigger}
     </div>
   )
 
@@ -485,6 +580,7 @@ function SchemaField({
               runtimeLoading={runtimeLoading}
               runtimeError={runtimeError}
               onRetryRuntime={onRetryRuntime}
+              variableGroups={variableGroups}
               depth={depth + 1}
               onChange={(next) => {
                 const copy: Record<string, unknown> = { ...nestedValue }
@@ -506,6 +602,7 @@ function SchemaField({
         prop={prop}
         value={value}
         onChange={onChange}
+        variableGroups={variableGroups}
         idPrefix={`${controlId}-item`}
         disabled={disabled}
         testId={testId}
@@ -518,6 +615,7 @@ function SchemaField({
     const objectValue = isPlainObject(value) ? value : {}
     control = (
       <JsonField
+        ref={jsonControlRef}
         id={controlId}
         value={objectValue}
         onChange={onChange}
@@ -533,6 +631,7 @@ function SchemaField({
     // 复杂/未知 schema：以 JSON 文本编辑，合法 JSON 才回传
     control = (
       <JsonField
+        ref={jsonControlRef}
         id={controlId}
         value={value ?? null}
         onChange={onChange}
@@ -674,9 +773,12 @@ function SchemaField({
   } else if (kind === 'string' && isTextareaField(prop)) {
     control = (
       <Input.TextArea
+        ref={textAreaControlRef}
         id={controlId}
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
+        onSelect={rememberControlSelection}
+        onBlur={rememberControlSelection}
         autoSize={{ minRows: 3, maxRows: 10 }}
         disabled={disabled}
         placeholder={placeholder}
@@ -706,9 +808,12 @@ function SchemaField({
   } else {
     control = (
       <Input
+        ref={inputControlRef}
         id={controlId}
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
+        onSelect={rememberControlSelection}
+        onBlur={rememberControlSelection}
         disabled={disabled}
         placeholder={placeholder}
         data-testid={testId}
@@ -737,6 +842,7 @@ interface ArrayFieldProps {
   prop: JsonSchema
   value: unknown
   onChange: (next: unknown) => void
+  variableGroups?: VariableGroup[]
   idPrefix: string
   disabled?: boolean
   testId?: string
@@ -757,6 +863,7 @@ function ArrayField({
   prop,
   value,
   onChange,
+  variableGroups,
   idPrefix,
   disabled,
   testId,
@@ -829,6 +936,7 @@ function ArrayField({
                   idPrefix={itemId}
                   disabled={disabled}
                   testIdPrefix={testId}
+                  variableGroups={variableGroups}
                 />
               </div>
               <Button

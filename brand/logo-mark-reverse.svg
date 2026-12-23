@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">EPScheduler 标志（反白）</title>
+  <desc id="desc">透明底暖白标志，适用于深色背景。</desc>
+  <path d="M18 19V45" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M18 20H38M18 32H43M18 44H35" fill="none" stroke="#FCFAF8" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="38" cy="20" r="4.8" fill="#FCFAF8"/>
+  <circle cx="43" cy="32" r="4.8" fill="#FB8147"/>
+  <circle cx="35" cy="44" r="4.8" fill="#FCFAF8"/>
+</svg>
