@@ -431,13 +431,17 @@ interface RunDetail extends RunSummary {
 }
 ```
 
-## Backfills
+## Batch runs
 
-Backfills are managed in memory by the built-in runs plugin (`ctx.backfill`):
-plans and records are not persisted in SQLite and are lost on restart; only
-the latest 50 records are kept, newest first. All routes belong to the runs
-plugin and return 404 while it is disabled; `GET` routes use `read`, while
-`plan`/create/cancel use `run`.
+Batch runs (the Web label 批量运行) are managed in memory by the built-in runs
+plugin (`ctx.backfill`): plans and records are not persisted in SQLite and are
+lost on restart; only the latest 50 records are kept, newest first. All routes
+belong to the runs plugin and return 404 while it is disabled; `GET` routes
+use `read`, while `plan`/create/cancel use `run`. API paths, types, the run
+trigger type and audit actions keep their `backfill` identifiers
+(`/api/jobs/:code/backfill*`, `/api/backfills*`,
+`BackfillRequest`/`BackfillRecord`, `triggerType: "backfill"`, `backfill.start`,
+`backfill.cancel`); only the user-visible label is 批量运行.
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"

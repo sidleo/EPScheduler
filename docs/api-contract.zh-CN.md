@@ -307,9 +307,9 @@ interface RunDetail extends RunSummary {
 }
 ```
 
-## 补数
+## 批量运行
 
-补数由内置 runs 插件在内存中管理（`ctx.backfill`）：计划与记录不写入 SQLite，服务重启后丢失；内存中最多保留最近 50 条记录，按最新在前。全部路由属于 runs 插件，插件停用期间返回 404；`GET` 使用 `read`，`plan`/创建/取消使用 `run`。
+批量运行（Batch runs，界面标签「批量运行」）由内置 runs 插件在内存中管理（`ctx.backfill`）：计划与记录不写入 SQLite，服务重启后丢失；内存中最多保留最近 50 条记录，按最新在前。全部路由属于 runs 插件，插件停用期间返回 404；`GET` 使用 `read`，`plan`/创建/取消使用 `run`。API 路径、类型、运行触发类型与审计动作名仍保留 `backfill` 标识（`/api/jobs/:code/backfill*`、`/api/backfills*`、`BackfillRequest`/`BackfillRecord`、`triggerType: "backfill"`、`backfill.start`、`backfill.cancel`），仅用户可见标签为「批量运行」。
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
@@ -366,7 +366,7 @@ interface BackfillRecord {
 - `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数为 `date`（`YYYYMMDD`）、`run_hhmm`（`HHMM`）、`run_ts`（`YYYYMMDDHHMM`）与 `run_date`（`YYYY-MM-DD`）。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义键覆盖注入键。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。
 - 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前（内存上限 50 条）。`GET /api/backfills/:id` → `BackfillRecord`，不存在或已被淘汰返回 404 `backfill_not_found`。
 - `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`。运行中的记录会请求取消、通过 runner 停止当前活动运行、把 `pending` 项标为 `cancelled`并等待执行循环结束，返回最终记录；取消已终态记录原样返回（幂等）。不存在返回 404 `backfill_not_found`。
-- 审计：`backfill.start` target 为补数 id，details `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`；`backfill.cancel` target 为 id，details `{backfillId, jobCode, status}`。
+- 审计：`backfill.start` target 为批量运行 id，details `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`；`backfill.cancel` target 为 id，details `{backfillId, jobCode, status}`。
 
 ## 告警
 

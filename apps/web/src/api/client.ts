@@ -366,7 +366,7 @@ export const api = {
     )
   },
 
-  /* ------------------------------- 补数 ------------------------------- */
+  /* ------------------------------- 批量运行 ------------------------------- */
   async planBackfill(jobCode: string, body: BackfillRequest): Promise<BackfillPlanItem[]> {
     const res = await request<BackfillPlanItem[] | { items?: BackfillPlanItem[] }>(
       'POST',

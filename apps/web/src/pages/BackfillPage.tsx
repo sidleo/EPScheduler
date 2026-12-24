@@ -101,10 +101,10 @@ interface StartTarget {
 }
 
 /**
- * 补数中心（/backfill，runs 内置插件页）：
+ * 批量运行（/batch-runs，runs 内置插件页）：
  * - 选作业 + 日期范围/日期列表（≤31）+ 档位（HH:MM，≤12，默认按 cron 推断）+ 自定义参数 JSON + 跳过已有成功档；
- * - 生成计划（date-major：先日期外层、再档位内层）→ 确认后开始补数；轮询进度（2s）直到终态或离开页面；可取消；
- * - 最近补数列表来自 GET /api/backfills；无操作员及以上角色只读（不显示开始/取消）。
+ * - 生成计划（date-major：先日期外层、再档位内层）→ 确认后开始批量运行；轮询进度（2s）直到终态或离开页面；可取消；
+ * - 最近批量运行列表来自 GET /api/backfills；无操作员及以上角色只读（不显示开始/取消）。
  */
 export function BackfillPage() {
   const auth = useAuth()
@@ -189,7 +189,7 @@ export function BackfillPage() {
   const handlePlan = async (): Promise<void> => {
     if (!canRun) return
     if (!jobCode) {
-      setPlanError('请先选择要补数的作业。')
+      setPlanError('请先选择要批量运行的作业。')
       return
     }
     if (!dateCheck.ok) {
@@ -248,7 +248,7 @@ export function BackfillPage() {
       setPollError(null)
       setStartTarget(null)
       setPlan(null)
-      message.success(`已开始补数（${rec.id}）`)
+      message.success(`已开始批量运行（${rec.id}）`)
       recentRes.reload()
     } catch (err) {
       setStartError(errorMessage(err))
@@ -287,9 +287,9 @@ export function BackfillPage() {
     if (!backfill || !canRun || isBackfillTerminal(backfill)) return
     const target = backfill
     modal.confirm({
-      title: `取消补数 ${target.id}？`,
+      title: `取消批量运行 ${target.id}？`,
       content: '尚未开始的项会标记为已取消；正在运行的项会停止。已完成的项不受影响。',
-      okText: '取消补数',
+      okText: '取消批量运行',
       cancelText: '继续执行',
       okButtonProps: { danger: true },
       focusable: { autoFocusButton: 'cancel' },
@@ -299,7 +299,7 @@ export function BackfillPage() {
           const rec = await api.cancelBackfill(target.id)
           setBackfill(rec)
           setPollError(null)
-          message.success(`已取消补数 ${target.id}`)
+          message.success(`已取消批量运行 ${target.id}`)
           recentRes.reload()
         } catch (err) {
           message.error(errorMessage(err))
@@ -381,7 +381,7 @@ export function BackfillPage() {
 
   const recentColumns: TableProps<Backfill>['columns'] = [
     {
-      title: '补数记录',
+      title: '批量运行记录',
       key: 'id',
       width: 120,
       render: (_value, record) => <span className="mono">{record.id}</span>,
@@ -458,8 +458,8 @@ export function BackfillPage() {
   return (
     <div className="page backfill-page">
       <PageHeader
-        title="补数中心"
-        description="按日期与档位补跑作业的历史运行；先生成计划确认要跳过或无效的项，再开始补数。"
+        title="批量运行"
+        description="按日期与档位批量发起运行，适用于漏跑补跑、历史重跑和批量验证；先生成计划确认要跳过或无效的项，再开始运行。"
         extra={
           <div className="page-header__actions">
             <Button
@@ -479,13 +479,13 @@ export function BackfillPage() {
 
       {!canRun && (
         <div className="inline-note" role="note" data-testid="backfill-readonly-note">
-          你当前是{auth.user?.role === 'viewer' ? '查看者' : '只读角色'}，只能查看最近补数记录；生成计划、开始和取消补数需要操作员及以上角色。
+          你当前是{auth.user?.role === 'viewer' ? '查看者' : '只读角色'}，只能查看最近批量运行记录；生成计划、开始和取消批量运行需要操作员及以上角色。
         </div>
       )}
 
-      <section className="card" aria-label="补数计划" data-testid="backfill-form">
+      <section className="card" aria-label="批量运行计划" data-testid="backfill-form">
         <div className="card__head">
-          <h2 className="card__title">生成补数计划</h2>
+          <h2 className="card__title">生成运行计划</h2>
           <span className="card__hint">日期最多 31 个、档位最多 12 个</span>
         </div>
 
@@ -494,7 +494,7 @@ export function BackfillPage() {
         ) : jobsRes.error && !jobsRes.data ? (
           <ErrorState title="加载作业列表失败" error={jobsRes.error} onRetry={() => jobsRes.reload()} />
         ) : jobs.length === 0 ? (
-          <EmptyState compact title="还没有可补数的作业" description="请先到作业页创建并发布作业。" />
+          <EmptyState compact title="还没有可批量运行的作业" description="请先到作业页创建并发布作业。" />
         ) : (
           <>
             <div className="form-grid">
@@ -506,7 +506,7 @@ export function BackfillPage() {
                   id="backfill-job"
                   showSearch
                   optionFilterProp="label"
-                  placeholder="选择要补数的作业"
+                  placeholder="选择要批量运行的作业"
                   value={jobCode || undefined}
                   options={jobs.map((job) => ({ value: job.code, label: `${job.name}（${job.code}）` }))}
                   onChange={(value) => selectJob(value)}
@@ -649,7 +649,7 @@ export function BackfillPage() {
                 className="backfill-alert"
                 type="error"
                 showIcon
-                title="生成计划失败"
+                title="生成运行计划失败"
                 description={planError}
                 data-testid="backfill-plan-error"
               />
@@ -664,16 +664,16 @@ export function BackfillPage() {
                 disabled={!canGenerate || planLoading}
                 data-testid="backfill-plan-submit"
               >
-                生成计划
+                生成运行计划
               </Button>
-              <span className="hint-text">生成计划不会真正运行作业；确认计划后再开始补数。</span>
+              <span className="hint-text">生成运行计划不会真正运行作业；确认计划后再开始批量运行。</span>
             </div>
 
             {plan && (
               <div className="backfill-plan" data-testid="backfill-plan">
                 <div className="backfill-plan__head">
                   <div>
-                    <h3 className="card__title">补数计划 · {plan.jobName}</h3>
+                    <h3 className="card__title">批量运行计划 · {plan.jobName}</h3>
                     <span className="card__hint">
                       共 {plan.items.length} 项：待运行 {plan.items.filter((item) => item.status === 'pending').length}，已跳过{' '}
                       {plan.items.filter((item) => item.status === 'skipped').length}，无效{' '}
@@ -687,13 +687,13 @@ export function BackfillPage() {
                       disabled={!planMatches || plan.items.every((item) => item.status !== 'pending')}
                       data-testid="backfill-start-submit"
                     >
-                      开始补数
+                      开始批量运行
                     </Button>
                   )}
                 </div>
                 {!planMatches && (
                   <div className="inline-note" data-testid="backfill-plan-stale">
-                    当前条件已修改，计划基于之前的条件生成；请重新「生成计划」后再开始补数。
+                    当前条件已修改，计划基于之前的条件生成；请重新「生成运行计划」后再开始批量运行。
                   </div>
                 )}
                 <div data-testid="backfill-plan-table">
@@ -714,11 +714,11 @@ export function BackfillPage() {
       </section>
 
       {backfill && (
-        <section className="card" aria-label="补数进度" data-testid="backfill-progress">
+        <section className="card" aria-label="批量运行进度" data-testid="backfill-progress">
           <div className="card__head">
             <div>
               <h2 className="card__title">
-                补数进度 <span className="mono">{backfill.id}</span>
+                批量运行进度 <span className="mono">{backfill.id}</span>
               </h2>
               <span className="card__hint">
                 作业 <span className="mono">{backfill.jobCode}</span> · 创建于 {formatDateTime(backfill.createdAt)}
@@ -738,14 +738,14 @@ export function BackfillPage() {
                   loading={cancelling}
                   data-testid="backfill-cancel"
                 >
-                  取消补数
+                  取消批量运行
                 </Button>
               )}
             </div>
           </div>
           {pollError && (
             <div className="inline-error" role="alert">
-              <span>刷新补数进度失败：{pollError}</span>
+              <span>刷新批量运行进度失败：{pollError}</span>
               <Button size="small" onClick={() => setPollError(null)}>
                 知道了
               </Button>
@@ -760,26 +760,26 @@ export function BackfillPage() {
               dataSource={backfill.items}
               pagination={false}
               scroll={{ x: 620 }}
-              locale={{ emptyText: <EmptyState compact title="没有补数项" /> }}
+              locale={{ emptyText: <EmptyState compact title="没有批量运行项" /> }}
             />
           </div>
         </section>
       )}
 
-      <section className="card" aria-label="最近补数记录" data-testid="backfill-recent">
+      <section className="card" aria-label="最近批量运行记录" data-testid="backfill-recent">
         <div className="card__toolbar">
           <div className="card__head">
             <div>
-              <h2 className="card__title">最近补数记录</h2>
+              <h2 className="card__title">最近批量运行记录</h2>
               <span className="card__hint">服务重启后记录会清空，但已启动的运行仍会保留。</span>
             </div>
           </div>
           <span className="toolbar-summary__count">{recentRes.data ? `共 ${recentRes.data.length} 条` : ''}</span>
         </div>
         {recentRes.loading && !recentRes.data ? (
-          <LoadingBlock label="正在加载最近补数记录…" rows={4} />
+          <LoadingBlock label="正在加载最近批量运行记录…" rows={4} />
         ) : recentRes.error && !recentRes.data ? (
-          <ErrorState title="加载最近补数记录失败" error={recentRes.error} onRetry={() => recentRes.reload()} />
+          <ErrorState title="加载最近批量运行记录失败" error={recentRes.error} onRetry={() => recentRes.reload()} />
         ) : (
           <Table<Backfill>
             className="data-table"
@@ -794,8 +794,8 @@ export function BackfillPage() {
               emptyText: (
                 <EmptyState
                   compact
-                  title="暂无补数记录"
-                  description="在上方选择作业与日期生成计划，确认后开始补数。"
+                  title="暂无批量运行记录"
+                  description="在上方选择作业与日期生成计划，确认后开始批量运行。"
                 />
               ),
             }}
@@ -813,7 +813,7 @@ export function BackfillPage() {
 
       <Modal
         open={startTarget !== null}
-        title="开始补数？"
+        title="开始批量运行？"
         onCancel={() => {
           if (!starting) setStartTarget(null)
         }}
@@ -830,7 +830,7 @@ export function BackfillPage() {
               onClick={() => void handleStart()}
               data-testid="backfill-start-confirm"
             >
-              开始补数
+              开始批量运行
             </Button>
           </div>
         }
@@ -838,14 +838,14 @@ export function BackfillPage() {
         {startTarget && (
           <div data-testid="backfill-start-dialog">
             <p className="modal-intro">
-              作业「{startTarget.jobName}」将按计划补数：
+              作业「{startTarget.jobName}」将按计划批量运行：
               <strong> 待运行 {startTarget.counts.pending} 项</strong>，跳过 {startTarget.counts.skipped} 项，无效{' '}
               {startTarget.counts.invalid} 项。
             </p>
             <Alert
               type="warning"
               showIcon
-              title="补数会以正式运行方式执行"
+              title="批量运行会以正式运行方式执行"
               description="待运行的每一项都会创建一次正式运行，可能产生真实副作用（写入文件、发送通知等）。各项按顺序串行执行，失败不会阻断后续项。"
             />
             {startError && (
@@ -853,7 +853,7 @@ export function BackfillPage() {
                 className="backfill-alert"
                 type="error"
                 showIcon
-                title="开始补数失败"
+                title="开始批量运行失败"
                 description={startError}
                 data-testid="backfill-start-error"
               />

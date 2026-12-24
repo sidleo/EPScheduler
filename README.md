@@ -21,7 +21,7 @@ EPScheduler keeps a minimal kernel: SQLite storage, events, audit,
 authentication and sessions, the extension runtime, the plugin manager, and the
 HTTP, Web and CLI shells. Business capabilities ship as nine built-in Cordis
 plugins: general (the `general.*` nodes), nodes (node registry), assets (code
-assets), jobs (jobs, revisions, import/export and webhooks), runs (runs, logs, reruns, backfills and
+assets), jobs (jobs, revisions, import/export and webhooks), runs (runs, logs, reruns, batch runs and
 alerts), scheduler (scheduling), catalog (node catalog and runtime
 environments), plugins (control-plane metadata), and admin (users and audit
 queries). Built-in enable/disable state for disableable plugins is persisted in
@@ -119,17 +119,21 @@ artifacts extracted from node outputs (`output.artifacts` and the common
 are shown) with open-in-new-window and, when a declared artifact names a
 `nodeKey`, a direct rerun action.
 
-The **补数中心** page (`/backfill`, navigation order 22, under the `runs`
-built-in plugin) plans and runs backfills: choose a job, dates (range or list),
-slots (`HH:MM`), custom params and `skipExisting` (default on), preview the
-plan (pending/skipped/invalid with reasons) and start/cancel; records and
-progress are shown newest first. Each item runs as a real run with
+The **批量运行** (Batch runs) page (`/batch-runs`, navigation order 22, under
+the `runs` built-in plugin; legacy `/backfill` redirects to `/batch-runs`,
+preserving query string and hash)
+plans and runs batch runs: choose a job, dates (range or list), slots
+(`HH:MM`), custom params and `skipExisting` (default on), preview the plan
+(pending/skipped/invalid with reasons) and start/cancel; records and progress
+are shown newest first. Each item runs as a real run with
 `triggerType: "backfill"`, injecting `date` (`YYYYMMDD`), `run_hhmm` (`HHMM`),
 `run_ts` (`YYYYMMDDHHMM`) and `run_date` (`YYYY-MM-DD`); custom params support
 `{{date}}`, `{{date_compact}}`, `{{slot}}`, `{{slot_compact}}` and
-`{{run_ts}}` placeholders. Backfills are in-memory only (the latest 50 records
-are kept; restart clears them) and run pending items serially; see
-[docs/api-contract.md](docs/api-contract.md#backfills) for the API, limits,
+`{{run_ts}}` placeholders. API paths remain `/api/backfills*`, the trigger
+type remains `"backfill"`, and `ctx.backfill` plus `backfill.*` audit action
+names are unchanged. Batch-run records are in-memory only (the latest 50
+records are kept; restart clears them) and run pending items serially; see
+[docs/api-contract.md](docs/api-contract.md#batch-runs) for the API, limits,
 audits and error codes.
 
 The **告警中心** page (`/alerts`, navigation order 24, under the `runs`
@@ -365,13 +369,14 @@ Built-in plugins can register
 full host routes under their original `/api/*` paths (and public webhook
 paths) through `ctx.extensions.registerHostRoute`; external plugins cannot.
 The Web console keeps compiled-in React pages for the jobs, runs, catalog,
-assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/backfill`,
+assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/batch-runs`,
 `/alerts`, `/catalog`, `/files`, `/plugins`, `/settings`) next to external
 plugin iframe pages. The Runs list offers a 仅顶层运行 (`rootOnly`) filter, and
 the run detail page links a child run to its parent run/node, lists its child
 job runs, shows extracted artifacts and supports node/downstream rerun;
-`/backfill` (补数中心, order 22) and `/alerts` (告警中心, order 24) complete the
-runs plugin pages. The Settings
+`/batch-runs` (批量运行, order 22; legacy `/backfill` redirects there
+preserving query string and hash) and
+`/alerts` (告警中心, order 24) complete the runs plugin pages. The Settings
 page (`/settings`, navigation label 设置; legacy `/system` redirects there
 preserving query and hash) is available to every authenticated role while the
 `admin` built-in plugin and its `web:system` component are enabled; internal

@@ -3074,7 +3074,7 @@ function createRunRecord(
   return rec
 }
 
-/* --------------------------- 重跑 / 补数 / 告警模拟 --------------------------- */
+/* --------------------------- 重跑 / 批量运行 / 告警模拟 --------------------------- */
 
 function rerunMockRun(
   state: MockState,
@@ -3444,7 +3444,7 @@ function advanceMockBackfill(state: MockState, rec: MockBackfillRecord): void {
 
 function findMockBackfill(state: MockState, id: string): MockBackfillRecord {
   const rec = state.backfills.find((item) => item.id === id)
-  if (!rec) throw new MockHttpError(404, 'backfill_not_found', `补数记录 ${id} 不存在`)
+  if (!rec) throw new MockHttpError(404, 'backfill_not_found', `批量运行记录 ${id} 不存在`)
   return rec
 }
 
@@ -4209,7 +4209,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
   }
 
-  // 补数中心
+  // 批量运行
   if (segments[1] === 'backfills') {
     if (segments.length === 2 && method === 'GET') {
       for (const rec of state.backfills) advanceMockBackfill(state, rec)
@@ -4611,7 +4611,7 @@ export function rerunMockRunForTesting(
   return runDetail(rerunMockRun(stateRef, jobCode, runSeq, body as Record<string, unknown>, actor))
 }
 
-/** 仅供单元测试：生成补数计划（等价 POST /api/jobs/:code/backfill/plan）。 */
+/** 仅供单元测试：生成批量运行计划（等价 POST /api/jobs/:code/backfill/plan）。 */
 export function planMockBackfillForTesting(
   jobCode: string,
   body: BackfillRequest,
@@ -4621,7 +4621,7 @@ export function planMockBackfillForTesting(
   return buildBackfillPlanItems(stateRef, job, req)
 }
 
-/** 仅供单元测试：启动补数（等价 POST /api/jobs/:code/backfill）。 */
+/** 仅供单元测试：启动批量运行（等价 POST /api/jobs/:code/backfill）。 */
 export function startMockBackfillForTesting(
   jobCode: string,
   body: BackfillRequest,
@@ -4632,14 +4632,14 @@ export function startMockBackfillForTesting(
   return backfillView(rec)
 }
 
-/** 仅供单元测试：读取补数记录（等价 GET /api/backfills/:id，随当前时间推进 mock 进度）。 */
+/** 仅供单元测试：读取批量运行记录（等价 GET /api/backfills/:id，随当前时间推进 mock 进度）。 */
 export function getMockBackfillForTesting(id: string): Backfill {
   const rec = findMockBackfill(stateRef, id)
   advanceMockBackfill(stateRef, rec)
   return backfillView(rec)
 }
 
-/** 仅供单元测试：列出最近补数记录（等价 GET /api/backfills）。 */
+/** 仅供单元测试：列出最近批量运行记录（等价 GET /api/backfills）。 */
 export function listMockBackfillsForTesting(): Backfill[] {
   for (const rec of stateRef.backfills) advanceMockBackfill(stateRef, rec)
   return [...stateRef.backfills]
@@ -4648,7 +4648,7 @@ export function listMockBackfillsForTesting(): Backfill[] {
     .map(backfillView)
 }
 
-/** 仅供单元测试：取消补数（等价 POST /api/backfills/:id/cancel）。 */
+/** 仅供单元测试：取消批量运行（等价 POST /api/backfills/:id/cancel）。 */
 export function cancelMockBackfillForTesting(id: string, actor = 'admin'): Backfill {
   const rec = cancelMockBackfill(stateRef, id, actor)
   return backfillView(rec)

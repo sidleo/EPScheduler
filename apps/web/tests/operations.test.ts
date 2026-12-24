@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../src/api/client'
 import {
@@ -26,7 +27,9 @@ import {
   parseBackfillDateList,
   parseBackfillParams,
   todayInTimezone,
+  legacyBackfillRedirectTarget,
 } from '../src/utils/backfill'
+import { TRIGGER_TYPE_LABEL } from '../src/utils/format'
 import {
   ARTIFACT_RERUN_PARAMS_TEXT,
   canRerunTerminalRun,
@@ -144,7 +147,7 @@ describe('重跑参数与权限（RunDetail 重跑弹窗逻辑）', () => {
   })
 })
 
-describe('补数工具（日期/档位/cron 推断/参数占位/终态）', () => {
+describe('批量运行工具（日期/档位/cron 推断/参数占位/终态）', () => {
   it('日期范围与日期列表校验：真实日历日期、去重保序、最多 31 个', () => {
     expect(expandBackfillDateRange('2026-12-22', '2026-12-24')).toEqual({
       ok: true,
@@ -211,7 +214,7 @@ describe('补数工具（日期/档位/cron 推断/参数占位/终态）', () =
     expect(inferSlotsFromSchedule(null)).toEqual([])
   })
 
-  it('自定义参数 JSON 校验与补数项参数注入/占位符递归替换/自定义覆盖', () => {
+  it('自定义参数 JSON 校验与批量运行项参数注入/占位符递归替换/自定义覆盖', () => {
     expect(parseBackfillParams('')).toEqual({ ok: true, value: undefined })
     expect(parseBackfillParams('{"force_resend": true}')).toEqual({
       ok: true,
@@ -349,7 +352,7 @@ describe('mock 重跑（rerunFromNode）', () => {
   })
 })
 
-describe('mock 补数（plan/start/get/cancel + 已有成功档跳过）', () => {
+describe('mock 批量运行（plan/start/get/cancel + 已有成功档跳过）', () => {
   it('计划顺序 date-major；invalid_date/future_date/invalid_slot 原因与 skipExisting 行为', () => {
     const items = planMockBackfillForTesting('weekly-rollup', {
       dates: ['2026-02-30', '2999-01-01', '2026-01-05'],
@@ -373,7 +376,7 @@ describe('mock 补数（plan/start/get/cancel + 已有成功档跳过）', () =>
     expect(items[7]!.reason).toBe('invalid_slot')
   })
 
-  it('开始补数后按时间推进 item 直到 completed 并生成运行；随后计划按 params.date/run_hhmm 跳过已有档，可取消', () => {
+  it('开始批量运行后按时间推进 item 直到 completed 并生成运行；随后计划按 params.date/run_hhmm 跳过已有档，可取消', () => {
     const now = Date.now()
     vi.useFakeTimers()
     vi.setSystemTime(now)
@@ -434,7 +437,7 @@ describe('mock 补数（plan/start/get/cancel + 已有成功档跳过）', () =>
     expect(planAfterNoSkip[0]).toMatchObject({ status: 'pending' })
     expect(planAfterNoSkip[0]!.existingRunSeq).toBeUndefined()
 
-    // 取消：运行中的补数立即变为 cancelled，剩余 pending 项标 cancelled；幂等
+    // 取消：运行中的批量运行立即变为 cancelled，剩余 pending 项标 cancelled；幂等
     const second = startMockBackfillForTesting('weekly-rollup', {
       dates: [today],
       slots: ['13:45'],
@@ -496,15 +499,39 @@ describe('mock 告警（active/history/ack/available）与工具', () => {
   })
 })
 
-describe('导航与 client 接口（补数/告警/重跑）', () => {
-  it('补数中心与告警中心注册为 runs 插件内置导航页', () => {
+describe('导航与 client 接口（批量运行/告警/重跑）', () => {
+  it('批量运行与告警中心注册为 runs 插件内置导航页', () => {
     const runs = BUILTIN_WEB_PLUGINS.find((plugin) => plugin.pluginId === 'runs')
     expect(runs?.pages.map((page) => `${page.id}:${page.path}:${page.label}:${page.testId ?? ''}`)).toEqual(
       expect.arrayContaining([
-        'backfill:/backfill:补数中心:nav-backfill',
+        'backfill:/batch-runs:批量运行:nav-backfill',
         'alerts:/alerts:告警中心:nav-alerts',
       ]),
     )
+  })
+
+  it('旧 /backfill 重定向到 /batch-runs 并保留查询与 hash；backfill trigger 标签为「批量运行」', () => {
+    expect(legacyBackfillRedirectTarget('', '')).toBe('/batch-runs')
+    expect(legacyBackfillRedirectTarget('?date=2026-12-24&slot=10%3A16', '#plan')).toBe(
+      '/batch-runs?date=2026-12-24&slot=10%3A16#plan',
+    )
+    expect(legacyBackfillRedirectTarget('job=daily-metrics', 'anchor')).toBe(
+      '/batch-runs?job=daily-metrics#anchor',
+    )
+    expect(TRIGGER_TYPE_LABEL.backfill).toBe('批量运行')
+  })
+
+  it('批量运行页用户可见文案使用「批量运行」，不再出现旧称，且包含计划/开始/取消等文案', () => {
+    const source = readFileSync(new URL('../src/pages/BackfillPage.tsx', import.meta.url), 'utf8')
+    const oldName = '\u8865\u6570'
+    expect(source).not.toContain(oldName)
+    expect(source).toContain('title="批量运行"')
+    expect(source).toContain('按日期与档位批量发起运行，适用于漏跑补跑、历史重跑和批量验证')
+    expect(source).toContain('生成运行计划')
+    expect(source).toContain('开始批量运行')
+    expect(source).toContain('取消批量运行')
+    expect(source).toContain('批量运行记录')
+    expect(source).toContain('还没有可批量运行的作业')
   })
 
   it('rerun/backfill/alerts client 方法路径、请求体与响应归一化', async () => {

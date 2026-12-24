@@ -123,9 +123,9 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
       },
       {
         id: 'backfill',
-        label: '补数中心',
-        title: '补数中心',
-        path: '/backfill',
+        label: '批量运行',
+        title: '批量运行',
+        path: '/batch-runs',
         component: BackfillPage,
         icon: <CalendarOutlined aria-hidden />,
         order: 22,

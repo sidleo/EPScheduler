@@ -222,7 +222,7 @@ export interface RerunRequest {
   params?: Record<string, unknown>
 }
 
-/* ------------------------------- 补数 ------------------------------- */
+/* ------------------------------- 批量运行 ------------------------------- */
 
 export type BackfillPlanItemStatus = 'pending' | 'skipped' | 'invalid'
 export type BackfillItemStatus =

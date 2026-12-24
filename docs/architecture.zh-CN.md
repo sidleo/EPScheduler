@@ -37,7 +37,7 @@
 | `ctx.secrets` | 内置 runs | 凭据引用解析；值永不进入存储或审计 |
 | `ctx.process` | 内置 runs | 有界子进程执行与进程树终止 |
 | `ctx.runner` | 内置 runs | DAG 执行、重试、按节点/下游重跑与旧运行复用、超时、取消、钩子与资源闸门 |
-| `ctx.backfill` | 内置 runs | 可选的内存态补数管理器：计划、串行执行、取消与最近 50 条记录（不持久化） |
+| `ctx.backfill` | 内置 runs | 可选的内存态批量运行管理器：计划、串行执行、取消与最近 50 条记录（不持久化） |
 | `ctx.scheduler` | 内置 scheduler | 持久化的数据库支撑 cron/interval/date 调度与 webhook 分发 |
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
@@ -167,9 +167,9 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
 模式兼容步骤，`schema_migrations` 仍为 `[1, 2, 3]`，历史运行的父字段读回为 `null`。
 
-补数状态不存入 SQLite：runs 插件在内存中保存计划与记录（`ctx.backfill`），最多保留最近
+批量运行状态不存入 SQLite：runs 插件在内存中保存计划与记录（`ctx.backfill`），最多保留最近
 50 条记录、最新在前，并按串行方式以 `triggerType: "backfill"` 启动真实运行；服务重启后
-补数记录丢失。告警数据也位于外部：`GET /api/alerts` 读取 watchdog 状态文件
+批量运行记录丢失。API 路径与标识仍为 `/api/backfills*` 与 `backfill.*`。告警数据也位于外部：`GET /api/alerts` 读取 watchdog 状态文件
 （`EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`）及同目录
 `acks.json`，确认记录通过同目录临时文件与原子重命名合并写入。API 绝不修改 watchdog
 状态文件，也不新增数据库迁移。
@@ -256,7 +256,8 @@ failed/disabled；
 - jobs：`/jobs`（导航，order 10），以及由 `/jobs/new` 与 `/jobs/:code` 共用的作业编辑器
   （不在导航中）；
 - runs：`/runs`（导航，order 20）、`/runs/:jobCode/:runSeq`（不在导航中）、
-  `/backfill`（补数中心，导航 order 22）与 `/alerts`（告警中心，导航 order 24）；列表
+  `/batch-runs`（批量运行，导航 order 22；内部页面 id 仍为 `backfill`；旧 `/backfill`
+  兼容跳转到 `/batch-runs`，保留查询参数与 hash）与 `/alerts`（告警中心，导航 order 24）；列表
   提供 **仅顶层运行**（`rootOnly`）开关；详情页可跳转到子运行的父运行/所在节点，列出
   子作业运行，支持按节点/下游重跑并可选覆盖参数，并从节点输出（`output.artifacts`
   与常见 `*_url` 字段，仅 http/https）提取产物；
@@ -267,7 +268,7 @@ failed/disabled；
 - admin：`/settings`（导航「设置」，order 50，所有已登录角色可用，可停用；内部页面 id 仍为
   `system`，组件 `web:system`，SPA 路径 `/settings`；页内系统分区仍仅 admin 可见）。
 
-导航顺序为作业 10、运行历史 20、补数中心 22、告警中心 24、节点目录 30、文件管理 35、
+导航顺序为作业 10、运行历史 20、批量运行 22、告警中心 24、节点目录 30、文件管理 35、
 插件 40、设置 50，其后是外部 iframe 页面（1000+）。导航可见性与路由守卫依据 `GET /api/plugins` 中内置插件的 `enabled`/`status`
 (对所有已登录角色可读）**以及**对应页面组件 `web:<pageId>` 的 `enabled`（缺少该组件时按
 可用兼容），再加上页面角色限制：内置插件或页面组件停用后隐藏其页面，直接访问重定向到
@@ -275,7 +276,7 @@ failed/disabled；
 内核空态（`builtin-pages-empty`：「当前没有可用的功能页面，请联系管理员启用或安装插件。」）。
 `web:jobs` 与 `web:job-editor` 独立开关，`web:runs`/`web:run-detail`、`web:catalog`、
 `web:files` 与 `web:system` 同理；`web:files` requires `api:assets`（需先停用 `web:files`
-再停用 `api:assets`）；`web:plugins` 只读。`backfill` 与 `alerts` 页面没有独立的后端
+再停用 `api:assets`）；`web:plugins` 只读。批量运行（`/batch-runs`）与告警中心（`/alerts`）页面没有独立的后端
 组件条目，随 `runs` 插件启用即可用（缺少 `web:<pageId>` 组件按可用兼容）。旧 `/system` 路径重定向到 `/settings`（保留查询串
 与 hash），因此 `?tab=info|users|audit` 深链继续有效。设置页在 `admin` 插件及其
 `web:system` 组件启用时对所有已登录角色可用；页头说明在 admin 下为「管理用户、查看操作

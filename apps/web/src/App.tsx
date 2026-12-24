@@ -7,6 +7,7 @@ import { AuthProvider } from './auth/AuthContext'
 import { RequireAuth } from './components/AppShell'
 import { ExtPageHost } from './pages/ExtPageHost'
 import { LandingPage } from './pages/LandingPage'
+import { LegacyBackfillRedirect } from './pages/LegacyBackfillRedirect'
 import { LegacySystemRedirect } from './pages/LegacySystemRedirect'
 import { LoginPage } from './pages/LoginPage'
 import { NotFoundPage, RouteErrorPage } from './pages/NotFoundPage'
@@ -35,6 +36,8 @@ const router = createBrowserRouter([
       })),
       // 旧 /system 深链兼容：重定向到 /settings（保留查询参数与 hash）；设置页不可用时由 BuiltinPageHost 兜底
       { path: 'system', element: <LegacySystemRedirect /> },
+      // 旧 /backfill 深链兼容：重定向到 /batch-runs（保留查询参数与 hash）
+      { path: 'backfill', element: <LegacyBackfillRedirect /> },
       // 外部插件 iframe 页面宿主（内核能力）
       { path: 'ext/:pluginId/:pageId', element: <ExtPageHost /> },
       { path: '*', element: <NotFoundPage /> },

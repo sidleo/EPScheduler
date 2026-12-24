@@ -24,7 +24,7 @@
 
 ## 测试文件索引
 
-最近验证计数：**26 个契约文件 + 6 个插件文件 + 3 个迁移文件 + 1 个工具文件 = 36 个独立测试文件**；**12 个 E2E spec = 36 条用例**（全部公开用例通过、无跳过）。带尾斜杠的独立命令报告 **35 passed / 1 skipped 文件（36）**、**207 passed / 1 skipped 用例（208）**；唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 总计 **108 passed / 2 skipped 文件（110）**、**847 passed / 2 skipped 用例（849）**——第二个跳过文件是 env-gated 的 `plugins/feishu/tests/live.test.ts`（`EPS_FEISHU_LIVE_TEST=1`）。包测试包含 `packages/core/tests`（9 文件 / 80 用例）与 `apps/web/tests` Web 单测（20 文件 / 188 用例；以 `apps/web/DESIGN.md` 为准）。
+最近验证计数：**26 个契约文件 + 6 个插件文件 + 3 个迁移文件 + 1 个工具文件 = 36 个独立测试文件**；**12 个 E2E spec = 36 条用例**（全部公开用例通过、无跳过）。带尾斜杠的独立命令报告 **35 passed / 1 skipped 文件（36）**、**207 passed / 1 skipped 用例（208）**；唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 总计 **108 passed / 2 skipped 文件（110）**、**847 passed / 2 skipped 用例（849）**——第二个跳过文件是 env-gated 的 `plugins/feishu/tests/live.test.ts`（`EPS_FEISHU_LIVE_TEST=1`）。包测试包含 `packages/core/tests`（9 文件 / 80 用例）与 `apps/web/tests` Web 单测（20 文件 / 190 用例；以 `apps/web/DESIGN.md` 为准）。
 
 **契约（`tests/contract/`，26 个文件）**
 

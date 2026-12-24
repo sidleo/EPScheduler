@@ -40,7 +40,7 @@ feature plugins.
 | `ctx.secrets` | runs built-in | Credential reference resolution; values never enter storage or audit |
 | `ctx.process` | runs built-in | Bounded subprocess execution with process-tree termination |
 | `ctx.runner` | runs built-in | DAG execution, retries, per-node/downstream reruns with prior-run reuse, timeouts, cancellation, hooks and resource gates |
-| `ctx.backfill` | runs built-in | Optional in-memory backfill manager: plan, serial execution, cancellation and the latest 50 records (not persisted) |
+| `ctx.backfill` | runs built-in | Optional in-memory batch-run manager: plan, serial execution, cancellation and the latest 50 records (not persisted) |
 | `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling and webhook dispatch |
 
 The implementation may split these services across files or packages, but the
@@ -221,10 +221,11 @@ columns to older databases idempotently and creates the parent index; this is
 an in-place schema compatibility step, so `schema_migrations` remains `[1, 2,
 3]` and legacy runs read back with `null` parent fields.
 
-Backfill state is not stored in SQLite: the runs plugin keeps plans and
+Batch-run state is not stored in SQLite: the runs plugin keeps plans and
 records in memory (`ctx.backfill`), newest first up to 50 records, and executes
 pending items serially as real runs with `triggerType: "backfill"`; a restart
-drops backfill records. Alert data is external as well: `GET /api/alerts`
+drops batch-run records. API paths and identifiers remain `/api/backfills*`
+and `backfill.*`. Alert data is external as well: `GET /api/alerts`
 reads the watchdog state file (`EPS_WATCHDOG_STATE_FILE`, otherwise
 `<dataDir>/../watchdog/state.json`) and its sibling `acks.json`;
 acknowledgements are merged with a same-directory temp file and atomic rename.
@@ -346,8 +347,9 @@ Business pages are compiled React pages registered in
 - jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
   and `/jobs/:code` (not in navigation);
 - runs: `/runs` (navigation, order 20), `/runs/:jobCode/:runSeq` (not in
-  navigation), `/backfill` (补数中心, navigation order 22) and `/alerts`
-  (告警中心, navigation order 24); the list has a **仅顶层运行** (`rootOnly`)
+  navigation), `/batch-runs` (批量运行, navigation order 22; internal page id remains
+  `backfill`; legacy `/backfill` redirects to `/batch-runs` preserving query
+  string and hash) and `/alerts` (告警中心, navigation order 24); the list has a **仅顶层运行** (`rootOnly`)
   toggle, the detail page links a child run to its parent run/node and lists
   its child job runs, offers node/downstream rerun with optional parameter
   overrides, and shows artifacts extracted from node outputs (`output.artifacts`
@@ -361,7 +363,7 @@ Business pages are compiled React pages registered in
   disableable; internal page id `system`, component `web:system`, SPA path
   `/settings`; built-in system sections remain admin-only inside the page).
 
-Navigation order is jobs 10, runs 20, backfill 22, alerts 24, catalog 30, files 35,
+Navigation order is jobs 10, runs 20, batch runs 22, alerts 24, catalog 30, files 35,
 plugins 40, settings 50, followed by external iframe pages (1000+). Navigation visibility and route
 guards use the built-in plugin's `enabled`/`status` from `GET /api/plugins`
 (read for every signed-in role) **and** the matching page component
@@ -374,8 +376,8 @@ the first external iframe page, and otherwise render the kernel empty state
 `web:jobs` and `web:job-editor` toggle independently, as do `web:runs`,
 `web:run-detail`, `web:catalog`, `web:files` and `web:system`; `web:files`
 requires `api:assets` (disable `web:files` before disabling `api:assets`), and
-`web:plugins` is read-only. The `backfill` and `alerts` pages have no dedicated
-backend component entries and are available whenever the `runs` plugin is
+`web:plugins` is read-only. The batch-runs (`/batch-runs`) and alerts (`/alerts`)
+pages have no dedicated backend component entries and are available whenever the `runs` plugin is
 enabled (missing `web:<pageId>` components are treated as enabled).
 The legacy `/system` path redirects to `/settings` (preserving query string and
 hash), so `?tab=info|users|audit` deep links keep working. The Settings page is

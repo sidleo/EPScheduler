@@ -53,6 +53,13 @@ export function backfillReasonLabel(reason: string | null | undefined): string {
   return BACKFILL_REASON_LABEL[reason] ?? reason
 }
 
+/** 旧 `/backfill` 深链兼容：重定向到 `/batch-runs` 并保留查询参数与 hash。 */
+export function legacyBackfillRedirectTarget(search = '', hash = ''): string {
+  const safeSearch = search.startsWith('?') ? search : search ? `?${search}` : ''
+  const safeHash = hash.startsWith('#') ? hash : hash ? `#${hash}` : ''
+  return `/batch-runs${safeSearch}${safeHash}`
+}
+
 /** 严格校验 YYYY-MM-DD 且为真实日历日期。 */
 export function isValidBackfillDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -235,7 +242,7 @@ function replacePlaceholders(value: unknown, tokens: Record<string, string>): un
   return value
 }
 
-/** 生成某一补数项的运行参数：注入 date/run_hhmm/run_ts/run_date，并递归替换自定义参数中的占位符。 */
+/** 生成某一批量运行项的运行参数：注入 date/run_hhmm/run_ts/run_date，并递归替换自定义参数中的占位符。 */
 export function buildBackfillRunParams(
   custom: Record<string, unknown> | undefined,
   date: string,

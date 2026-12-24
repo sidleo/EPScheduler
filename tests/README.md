@@ -24,7 +24,7 @@ Test reports are written to `reports/tests/` (the root `.gitignore` already igno
 
 ## Test File Index
 
-Latest verified totals: **26 contract files + 6 plugin files + 3 migration files + 1 tools file = 36 independent test files**; **12 E2E specs = 36 tests** (all public tests pass, no skipped cases). The trailing-slash independent command reports **35 passed / 1 skipped files (36)** and **207 passed / 1 skipped tests (208)**; the only skip is `tests/migration/private-rehearsal.test.ts` without `EPS_MIGRATION_EXPORT_DIR`. Root `vitest run` totals are **108 passed / 2 skipped files (110)** and **847 passed / 2 skipped tests (849)** — the second skipped file is the env-gated `plugins/feishu/tests/live.test.ts` (`EPS_FEISHU_LIVE_TEST=1`). Package suites include `packages/core/tests` (9 files / 80 tests) and Web unit tests in `apps/web/tests` (20 files / 188 tests; `apps/web/DESIGN.md` is the baseline).
+Latest verified totals: **26 contract files + 6 plugin files + 3 migration files + 1 tools file = 36 independent test files**; **12 E2E specs = 36 tests** (all public tests pass, no skipped cases). The trailing-slash independent command reports **35 passed / 1 skipped files (36)** and **207 passed / 1 skipped tests (208)**; the only skip is `tests/migration/private-rehearsal.test.ts` without `EPS_MIGRATION_EXPORT_DIR`. Root `vitest run` totals are **108 passed / 2 skipped files (110)** and **847 passed / 2 skipped tests (849)** — the second skipped file is the env-gated `plugins/feishu/tests/live.test.ts` (`EPS_FEISHU_LIVE_TEST=1`). Package suites include `packages/core/tests` (9 files / 80 tests) and Web unit tests in `apps/web/tests` (20 files / 190 tests; `apps/web/DESIGN.md` is the baseline).
 
 **Contract (`tests/contract/`, 26 files)**
 

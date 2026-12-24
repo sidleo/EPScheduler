@@ -273,7 +273,7 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
     expect(navPages).toEqual([
       { pluginId: 'jobs', id: 'jobs', label: '作业', to: '/jobs', testId: 'nav-jobs', order: 10, roles: undefined },
       { pluginId: 'runs', id: 'runs', label: '运行历史', to: '/runs', testId: 'nav-runs', order: 20, roles: undefined },
-      { pluginId: 'runs', id: 'backfill', label: '补数中心', to: '/backfill', testId: 'nav-backfill', order: 22, roles: undefined },
+      { pluginId: 'runs', id: 'backfill', label: '批量运行', to: '/batch-runs', testId: 'nav-backfill', order: 22, roles: undefined },
       { pluginId: 'runs', id: 'alerts', label: '告警中心', to: '/alerts', testId: 'nav-alerts', order: 24, roles: undefined },
       { pluginId: 'catalog', id: 'catalog', label: '节点目录', to: '/catalog', testId: 'nav-catalog', order: 30, roles: undefined },
       { pluginId: 'assets', id: 'files', label: '文件管理', to: '/files', testId: 'nav-files', order: 35, roles: undefined },
@@ -290,7 +290,7 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
       'jobs/job-editor:jobs/:code',
       'runs/runs:runs',
       'runs/run-detail:runs/:jobCode/:runSeq',
-      'runs/backfill:backfill',
+      'runs/backfill:batch-runs',
       'runs/alerts:alerts',
       'catalog/catalog:catalog',
       'assets/files:files',
@@ -312,6 +312,9 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
     expect(matchBuiltinPageByPath(pages, '/runs')?.id).toBe('runs')
     expect(matchBuiltinPageByPath(pages, '/runs/data-reconcile/12')?.id).toBe('run-detail')
     expect(matchBuiltinPageByPath(pages, '/runs/data-reconcile')).toBeUndefined()
+    expect(matchBuiltinPageByPath(pages, '/batch-runs')?.id).toBe('backfill')
+    expect(matchBuiltinPageByPath(pages, '/batch-runs')?.label).toBe('批量运行')
+    expect(matchBuiltinPageByPath(pages, '/backfill')).toBeUndefined()
     expect(matchBuiltinPageByPath(pages, '/catalog')?.id).toBe('catalog')
     expect(matchBuiltinPageByPath(pages, '/files')?.id).toBe('files')
     expect(matchBuiltinPageByPath(pages, '/files/')?.id).toBe('files')
