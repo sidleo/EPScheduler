@@ -1,7 +1,7 @@
 /**
  * 组件级开关契约（task-71 / task-73）：
  * - PluginInfo.components: {id,type:'node'|'web'|'api'|'cli',label,enabled,canDisable}[]，17 字段；
- *   排序 node→web→api→cli、组内 id 升序；9 内置精确清单；外部 fixture 推断 web/api/cli + 可选 node
+ *   排序 node→web→api→cli、组内 id 升序；12 内置精确清单；外部 fixture 推断 web/api/cli + 可选 node
  * - POST /api/plugins/components/enable|disable：admin cap、CSRF/Bearer、错误码（404 component_not_found / 409 component_readonly / 409 plugin.disabled / 400 invalid_request / 404 插件不存在）、审计
  * - 门控：API 分组 404/恢复；node 组件禁用后 /api/nodetypes 不返回、validate node_type_unknown；web 扩展页 /api/ext/ui 隐藏、cli /api/ext/commands 隐藏 + CLI POST 404、api ext 路由 404
  * - migration v3 plugin_component_state 持久化、重启恢复、父插件停用保留状态、canDisable:false 忽略、旧库 v3 'account providers' 行兼容保留旧表

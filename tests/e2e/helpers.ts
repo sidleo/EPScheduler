@@ -28,7 +28,7 @@ export function safeId(name: string): string {
   return name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')
 }
 
-/** 展开「内置插件」单一折叠组（默认折叠；9 个内置插件行平铺在 plugin-builtin-content 中）。 */
+/** 展开「内置插件」单一折叠组（默认折叠；12 个内置插件行平铺在 plugin-builtin-content 中）。 */
 export async function expandBuiltinPlugins(page: Page): Promise<void> {
   const toggle = page.getByTestId('plugin-builtin-toggle')
   await expect(toggle).toBeVisible({ timeout: 10_000 })

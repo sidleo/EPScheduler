@@ -88,7 +88,7 @@ Supports two legacy config shapes (with top-level `additionalProperties: false`;
   - `regex`: `value` is a valid regex string, searched against the key value.
   - `truthy` / `falsy`.
 - Outputs **only** `_branch` and `_value`: `_branch` is the matched rule's `branch` (may be an empty string or null); when nothing matches it is `default_branch` (null when empty); `_value` is the actual value fetched for `key` in the scope (null when undefined).
-- When an edge condition is a bare branch name (e.g. `send`), the runner reads the source node's `_branch` output and compares it for strict equality.
+- When an edge condition is a bare branch name (e.g. `notify`), the runner reads the source node's `_branch` output and compares it for strict equality.
 - Validation: no rules and no default branch → warning; duplicate branch, non-array `in` value, non-number comparison value, invalid regex, unknown op → error.
 
 ```json
@@ -106,20 +106,20 @@ Supports two legacy config shapes (with top-level `additionalProperties: false`;
 
 - `selector` is a variable path; `compare` defaults to `eq`; `value` is the top-level comparison value.
 - Each `branches` item is `{ name?, branch?, selector?, compare?, value?, output? }` (missing `selector`/`compare`/`value` fall back to the top level; `branch` is an alias for `name`).
-- Matched in order, first match wins: top-level `branch` and `_branch` are the branch name (e.g. `skip-send`); when `output` is an object its fields are spread onto the top-level output, and `data`/`value` equal `output` (null when not provided).
+- Matched in order, first match wins: top-level `branch` and `_branch` are the branch name (e.g. `skip-notify`); when `output` is an object its fields are spread onto the top-level output, and `data`/`value` equal `output` (null when not provided).
 - If nothing matches: `branch`/`_branch` is `defaultBranch` (null when empty); `defaultOutput` is spread into the output and `data`/`value` the same way.
 - Example:
 
 ```json
 {
-  "selector": "params.send_card",
+  "selector": "params.notify_mode",
   "compare": "eq",
-  "value": false,
+  "value": "off",
   "branches": [
-    { "name": "skip-send", "selector": "params.send_card", "compare": "eq", "value": false, "output": { "decision": "skip" } }
+    { "name": "skip-notify", "selector": "params.notify_mode", "compare": "eq", "value": "off", "output": { "decision": "skip" } }
   ],
-  "defaultBranch": "send",
-  "defaultOutput": { "decision": "send" }
+  "defaultBranch": "notify",
+  "defaultOutput": { "decision": "notify" }
 }
 ```
 

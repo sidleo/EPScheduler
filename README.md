@@ -36,7 +36,8 @@ private built-in implementations imported by the server), and the repository's
 external/installable plugin lives in `plugins/external/feishu`
 (`@epscheduler/plugin-feishu`). Package names remain `@epscheduler/plugin-*`;
 `plugins` and `settings` stay metadata-only built-in entries without package
-directories, and the built-in manifest still lists twelve built-ins. Both
+directories; the server registers twelve built-ins in total (eleven from the
+built-in manifest plus the dynamically loaded general pack). Both
 directories are workspace globs (`plugins/builtin/*`, `plugins/external/*` in
 `pnpm-workspace.yaml`). Built-in implementation packages are not installable
 plugin bundles and do not allow external takeover of built-in host routes or
@@ -80,7 +81,7 @@ any network.
 For development with automatic rebuilds:
 
 ```bash
-# terminal 1: server (builds SDK/core/general pack and runs with tsx)
+# terminal 1: server (builds SDK, core, plugin-tooling, general and the nine built-in implementation packages, then runs with tsx)
 pnpm --filter @epscheduler/server dev
 
 # terminal 2: Vite dev server on http://127.0.0.1:5173 (proxies /api)
@@ -197,8 +198,10 @@ and `triggerType` filters (snake_case alias `trigger_type`; invalid/comma/
 repeated values return 400 `invalid_request`); `triggerType: "plugin"` is a
 valid value, and the SDK `listRuns` also accepts a `status` array. The Web
 **运行历史** list exposes status and trigger-type filters synchronized with URL
-query params (filter change resets to page 1), alongside the existing
-rootOnly toggle and auto-refresh.
+query params (filter change resets to page 1; the Web client reads the
+`trigger_type` query alias and normalizes it to `triggerType`), alongside the
+existing rootOnly toggle and auto-refresh. The `plugin` trigger is labeled
+"插件触发".
 
 The **运行历史** run detail page supports rerunning from a node
 (`POST /api/runs/:jobCode/:runSeq/rerun`, `triggerType: "rerun"` with
@@ -246,9 +249,10 @@ invalid messages are ignored. Built-in React contributions (`artifact-card`,
 `run.detail.actions` and `run.artifact.renderer`, while
 `job.settings.sections` is validated/listed/role-gated with protocol
 definitions but has no host mount yet. Web DTOs in `apps/web/src/api/types.ts`
-are type-only imports from the SDK contract (no runtime SDK import), and the
-Vite mock reuses shared pure helpers for job variables, backfill, extension
-pages/slots and format guards.
+are type-only imports from the SDK `contract`, `extensions` and `services`
+modules (no runtime SDK import; the web client's `RunListQuery` stays in
+`apps/web/src/api/client.ts`), and the Vite mock reuses shared pure helpers for
+job variables, backfill, extension pages/slots and format guards.
 
 The **批量运行** (Batch runs) page (`/batch-runs`, navigation order 22, owned
 by the disableable `backfill` built-in plugin, components `web:batch-runs` and
@@ -513,8 +517,9 @@ with `eps ext <pluginId> <command> [args...]`, and settings sections through
 Built-in plugins can register
 full host routes under their original `/api/*` paths (and public webhook
 paths) through `ctx.extensions.registerHostRoute`; external plugins cannot.
-The Web console keeps compiled-in React pages for the jobs, runs, catalog,
-assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/batch-runs`,
+The Web console keeps compiled-in React pages for the jobs (including
+`job-editor`), runs, backfill, alerts, catalog, assets, plugins and settings
+built-ins (`/jobs`, `/jobs/new`, `/runs`, `/batch-runs`,
 `/alerts`, `/catalog`, `/files`, `/plugins`, `/settings`) next to external
 plugin iframe pages. The Runs list offers a 仅顶层运行 (`rootOnly`) filter, and
 the run detail page links a child run to its parent run/node, lists its child
@@ -667,9 +672,10 @@ available over `GET /api/events` (SSE). The minimal kernel serves health, auth,
 plugin catalog and management, extension endpoints, system info/stats and
 events; built-in plugins register the remaining host routes (assets code
 assets and personal file management, jobs jobs/revisions/import/webhooks, runs
-runs/logs/reruns/backfills/alerts, catalog node catalog and runtime
-environments, admin users/audits; scheduler has no routes and plugins is
-metadata-only), and routes of a disabled built-in plugin return 404. `/api/health`, `POST /api/auth/login` and the tokenized
+runs/logs/reruns, backfill batch-run routes, alerts `/api/alerts*`, catalog
+node catalog and runtime environments, admin users/audits; scheduler and
+settings have no routes, and plugins is metadata-only), and routes of a
+disabled built-in plugin return 404. `/api/health`, `POST /api/auth/login` and the tokenized
 webhooks are public; all other API endpoints require an authenticated session.
 
 ## Repository layout

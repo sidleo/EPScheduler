@@ -10,11 +10,15 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 
 作业代码、脚本与命令在有界的子进程中运行。这保护了调度器事件循环并支持取消，但它不是针对不可信插件的沙箱。
 
+通过宿主 SPI 注册的扩展 provider 同样以服务端账号的完全权限在宿主进程中运行、受完全信任：`SecretProvider` 在 `ctx.secrets` 中运行，可提供密钥值；`TriggerProvider` 在 `ctx.triggers` 中运行，可通过 `ctx.runner.startRun({triggerType: "plugin", ...})` 启动运行；`AlertProvider` 在 `ctx.alerts` 中运行，可提供并确认告警源。注册任何 provider 都等同于在宿主中运行受信任代码；对 provider 失败的容忍只是可靠性处理，不是沙箱。只应注册来自受信任插件的 provider。
+
+节点的 `output` 与错误消息对授权用户可见且不会自动脱敏；日志会擦除解析后的 `secretRef` 字符串，运行参数/审计按 API 契约的说明掩码，但不得把凭据写入输出或错误。artifact 只来自节点输出中显式的 `output.artifacts` 数组；宿主原样存储、不校验 URL、不存文件，Web 控制台只渲染显式的 `http:`/`https:` URL。数据目录下没有 core artifact 存储。
+
 ## 插件扩展
 
-插件服务端代码在宿主进程内运行，安装后即受信任。插件还可以贡献同源 Web 页面、服务端 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令（`/api/ext/cli/...`）以及由自身 Web 页面承载的设置分区。宿主认证每个请求、按路由声明的 capability 校验，并对 Cookie 认证的写请求要求 CSRF 头；Bearer 认证的写请求免 CSRF。插件 API 路由与 CLI 命令以插件的全部权限在宿主进程内执行。
+插件服务端代码在宿主进程内运行，安装后即受信任。插件还可以贡献同源 Web 页面、slot、服务端 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令（`/api/ext/cli/...`）以及由自身 Web 页面承载的设置分区。宿主认证每个请求、按路由声明的 capability 校验，并对 Cookie 认证的写请求要求 CSRF 头；Bearer 认证的写请求免 CSRF。插件 API 路由与 CLI 命令以插件的全部权限在宿主进程内执行。
 
-服务端还提供九个内置插件：general、nodes、assets、jobs、runs、scheduler、catalog、plugins 与 admin。general 节点包由服务端直接加载；其余带组件的内置插件由插件管理器在进程内加载，plugins 仅提供元数据。只有内置插件可以注册 `/api/*`（以及公共 `/webhook/*`）下的完整宿主路由；宿主按路由声明的 capability 与 CSRF 规则校验，显式声明为公开的 webhook 路由跳过认证。只读内置插件（general、nodes、plugins）不可停用；可停用内置插件（assets、jobs、runs、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`（migration v2）。停用会移除其宿主路由与编译进控制台的页面，而内核与其他插件保持运行。`requires` 声明的依赖会阻止停用仍被依赖的插件（409 `plugin.required_by`）以及在缺少活动依赖时启用（409 `plugin.dependency_unavailable`），不会级联停用。
+服务端还提供十二个内置插件：general、nodes、assets、jobs、runs、backfill、alerts、scheduler、catalog、plugins、settings 与 admin。general 节点包由服务端直接加载；其余带组件的内置插件由插件管理器在进程内加载，plugins 与 settings 为 metadata-only 项（编译后的设置页归 settings 所有）。只有内置插件可以注册 `/api/*`（以及公共 `/webhook/*`）下的完整宿主路由；宿主按路由声明的 capability 与 CSRF 规则校验，显式声明为公开的 webhook 路由跳过认证。只读内置插件（general、nodes、plugins、settings）不可停用；可停用内置插件（assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`（migration v2）。停用会移除其宿主路由及其拥有的编译控制台页面，而内核与其他插件保持运行。`requires` 声明的依赖会阻止停用仍被依赖的插件（409 `plugin.required_by`）以及在缺少活动依赖时启用（409 `plugin.dependency_unavailable`），不会级联停用。
 
 停用的内置插件释放其派生插件 id，使不同包名但相同派生 id 的外部插件可以替换它，接管扩展路由（`/api/ext/api/<id>/*`）、iframe 页面（`/ext/<id>/*`）与 CLI 命令。替换插件不会恢复内置宿主路由或编译控制台页面，并以与任何已安装插件相同的完全信任运行；活动外部替换插件存在时启用内置插件返回 409 `plugin.extension_id_conflict`，同名包仍被保留。请审慎评估替换，并只安装受信任的插件。
 
@@ -22,7 +26,9 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 
 插件 Web 页面从活动插件的 `web/` 目录提供，位于 `/api/ext/assets/<pluginId>/*`，并在 iframe 中渲染，沙箱属性包含 `allow-scripts allow-same-origin`（以及表单、弹窗与下载许可），不发送 referrer。它们以同源方式运行在已登录用户的会话中，可以用该用户的权限调用 `/api/ext/api/<pluginId>/*`。因此它们与插件服务端代码受到同等信任，并没有与宿主来源或用户会话隔离；只应安装受信任的插件。资源仅限活动插件的 `web/` 目录与 MIME 白名单，并执行严格路径检查，拒绝路径穿越与符号链接。
 
-插件设置分区在设置页 iframe 中嵌入被引用的插件 Web 页面，遵循相同的沙箱与信任规则（插件代码与页面 UI 与插件服务端代码同等受信任）。宿主只列出分区并嵌入页面，UI 与持久化仍由插件负责。`GET /api/ext/settings` 对每个已认证角色可读（匿名 401），仅对活动插件中由已启用 Web 页面组件承载的分区暴露元数据；停用插件或该组件会立即隐藏分区。设置页（`/settings`）仅在 `admin` 内置插件及其 `web:system` 组件启用时对所有已认证角色可用；admin 看到内置系统分区，非 admin 只看到插件设置分区且不发起管理 API 调用。从主导航隐藏被设置分区引用的外部插件页面只是界面便利，不是访问控制边界：对应插件活动期间，直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可达；设置请求失败或设置页不可用时导航 fail-open。此整合不新增数据库、密钥或账号迁移。
+插件设置分区在设置页 iframe 中嵌入被引用的插件 Web 页面，遵循相同的沙箱与信任规则（插件代码与页面 UI 与插件服务端代码同等受信任）。宿主只列出分区并嵌入页面，UI 与持久化仍由插件负责。`GET /api/ext/settings` 对每个已认证角色可读（匿名 401），仅对活动插件中由已启用 Web 页面组件承载的分区暴露元数据；停用插件或该组件会立即隐藏分区。设置页（`/settings`）属于始终启用、不可停用的内置 `settings` 插件（`web:settings`），对所有已认证角色可用且独立于 `admin`；停用 `admin` 只移除其 `/api/users*` 与 `/api/system/audits` API，设置页保持可用。admin 看到内置系统分区与插件设置分区，非 admin 只看到插件设置分区且不发起管理 API 调用。从主导航隐藏被设置分区引用的外部插件页面只是界面便利，不是访问控制边界：对应插件活动期间，直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可达；设置请求失败或设置页不可用时导航 fail-open。此整合不新增数据库、密钥或账号迁移。
+
+插件 slot 通过 `ctx.extensions.registerSlot` 贡献，并由 `GET /api/ext/slots` 仅针对活动 owner 列出。带 `pageId` 的 slot 由被引用的插件 Web 页面在同源沙箱 iframe 中渲染，遵循与其他插件页面相同的信任规则；没有页面的 slot 不会挂载。页面与 slot 的 `roles` 白名单是严格的：空数组允许所有已认证角色，非空数组排除其他所有人，admin 不豁免。slot 在 owner 停用、移除或清理，被引用页面注销，或其 disposer 运行时消失；页面/组件/角色门控会将其从列表与挂载中隐藏。
 
 个人代码资产提供按用户的 API/运行时作用域，不是针对受信任插件或服务端代码的沙箱：拥有服务器文件系统权限的插件仍可读取服务进程可读的任何内容。资产根目录在 `users/<userId>/` 下维护个人目录；逻辑路径（`jobs/...`、`scripts/...`、`files/...`）绝不暴露此前缀。所有代码资产端点（`GET`/`PUT`/`DELETE /api/assets/code`、`GET /api/assets/code/files`）都要求已认证会话并具备 `read` 权限，且只操作调用者自己的作用域：任何角色都可管理自己的文件，匿名 401，Cookie PUT/DELETE 需要 CSRF，跨用户访问只在调用者作用域内解析并返回 404/无数据或冲突，不泄漏也不修改其他用户的文件（管理员也一样，无管理员绕过）。所有路由受 `api:assets` 门控（停用或 assets 插件停用时 404），没有独立上传端点：Web 上传复用 PUT，执行路径/扩展名/UTF-8/无 NUL/512 KiB 校验，使用个人目标（节点面板为 `jobs/`/`scripts/`，文件管理为 `files/`），同名覆盖确认发送现有 SHA-256，服务端保留乐观冲突保护。`GET /api/assets/code/files` 只返回元数据（`path`、`bytes`、`modifiedAt`；绝不返回 content 或 SHA-256），只列出调用者自己的文件，跳过符号链接/非普通/不安全/不可读条目，限制 `maxFiles=2000`/`maxDepth=12`。成功 PUT 审计 `asset.write`；成功 DELETE（204）审计 `asset.delete`（target 为逻辑路径、details `{path}`）；失败不审计，内容绝不进入审计记录或日志。现有审计脱敏规则与作业编辑 RBAC 保持不变。文件管理页（`/files`，`web:files` 组件 requires `api:assets`，所有已认证角色）允许每个角色上传/固定路径编辑/删除自己的文件；删除提示使用该文件的作业下次运行可能失败而历史运行不受影响。作业编辑器中的只读角色只看到当前文件且无操作；文件管理权限不授予作业编辑权限。停用 `web:files`、`api:assets` 或 assets 插件会隐藏 `nav-files`，相关 API 返回 404。
 
@@ -30,7 +36,7 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 
 旧资源迁移在启动时、管理员种子创建之后执行一次，使用文件系统标记 `.legacy-assets-migrated-v1`（不新增数据库迁移）。它把基础根目录下所有普通安全的旧文件（排除顶层 `users/`、标记文件、残留 `.eps-asset-write-*.tmp`、符号链接、非普通、不安全或不可读条目）保留相对路径复制（绝不移动或覆盖）到现有用户的个人根——当前角色为 `admin` 或 `editor` 的用户，以及 `job_revisions.created_by` 中出现的现有用户。已存在文件跳过；即使部分失败仍写入标记，后续启动不会重复复制或复活已删除副本。旧文件保留在磁盘上，但个人 API 绝不从基础根目录提供；启动时记录汇总日志。
 
-内置控制台页面（jobs、runs、catalog、assets、plugins 与 admin）编译在 Web 应用中，属于受信任的宿主代码。`GET /api/plugins` 对每个已认证角色可读，返回包含 `source`、`error`、权限、`requires`、节点信息与 `components`（id、label、`requires` 与状态）的插件元数据：不要把密钥或敏感配置写入插件元数据、组件/设置 label、Schema `x-help` 提示或错误文本，并且只在受控部署中安装受信任的插件。Schema 的 `description` 是技术 API 文档，Web 表单不渲染它。
+内置控制台页面（jobs（含 job-editor）、runs、backfill、alerts、catalog、assets/files、plugins 与 settings）编译在 Web 应用中，属于受信任的宿主代码；admin 没有编译页面或 `web:system` 组件，仅暴露 `/api/users*` 与 `/api/system/audits`。`GET /api/plugins` 对每个已认证角色可读，返回包含 `source`、`error`、权限、`requires`、节点信息与 `components`（id、label、`requires` 与状态）的插件元数据：不要把密钥或敏感配置写入插件元数据、组件/设置 label、Schema `x-help` 提示或错误文本，并且只在受控部署中安装受信任的插件。Schema 的 `description` 是技术 API 文档，Web 表单不渲染它。
 
 实现账号或凭据功能的插件自行负责其存储、加密密钥、备份及任何环境配置；核心不存储账号，当前迁移（v1–v3）不创建账号表。
 
@@ -39,6 +45,7 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 - 切勿提交 `.env`、token、密码、私钥、服务账号文件或真实客户数据。
 - GitHub 安装凭据从 `EPS_GITHUB_TOKEN` 或 git credential helper 读取，绝不存储在作业定义、插件记录或审计日志中。
 - 凭据通过引用传递给节点。审计记录会对名称表明是密钥的键进行脱敏。
+- 密钥引用按顺序从内存覆盖（`ctx.secrets.set`）、按注册顺序的已注册 `SecretProvider`、再是 `EPS_SECRET_*` 环境变量解析；抛错的 provider 被跳过，后续 provider/环境变量仍可解析。`SecretProvider` 是受信任的宿主进程代码。解析后的值绝不持久化；读取面与日志按文档掩码，而节点 `output` 与错误消息不会自动脱敏。
 
 ## 发布检查
 
@@ -47,7 +54,7 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 - 运行完整测试套件与独立测试套件；
 - 扫描工作树与完整 git 历史，排查凭据与私有业务数据；
 - 用干净的 clone 验证发布产物；
-- 审查对插件安装器、认证、CSRF、文件解压与子进程处理的改动。
+- 审查对插件安装器、认证、CSRF、文件解压、子进程处理、provider SPI 与扩展 slot/角色门控的改动。
 
 ## 报告漏洞
 

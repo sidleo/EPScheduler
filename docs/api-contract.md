@@ -144,6 +144,7 @@ type ScheduleSpec =
   | { kind: "cron"; cron: string; timezone: string; misfireGraceSeconds: number; coalesce: boolean }
   | { kind: "interval"; intervalSeconds: number; timezone: string; misfireGraceSeconds: number; coalesce: boolean }
   | { kind: "date"; runDate: string; timezone: string }
+```
 
 Default timezone is `Asia/Shanghai`; when omitted for cron/interval,
 `misfireGraceSeconds` defaults to `86340` and `coalesce` to `true` (the legacy
@@ -166,6 +167,11 @@ when invalid. The scheduler claims each due cron occurrence transactionally,
 starts a real run with `triggerType: "cron"`, advances `nextRunAt` and prevents
 duplicate firing of the same occurrence.
 
+v1 has no custom `ScheduleProvider` SPI: `ScheduleSpec` is fixed to the four
+built-in kinds above (`manual`, `cron`, `interval`, `date`); adding another
+kind requires modifying the built-in scheduler and schema.
+
+```ts
 interface ConcurrencySpec {
   policy: "allow" | "skip" | "queue"
   queueLimit: number
@@ -205,6 +211,7 @@ interface JobVariableDef {
   type: JobVariableType
   required?: boolean   // default false
   secret?: boolean     // default false
+  secretRef?: string   // server secret name; implies secret: true
   description?: string
 }
 
@@ -443,7 +450,7 @@ type RerunScope = "node" | "downstream"
   and `parentNodeKey`; top-level and legacy runs have `null` in all three.
   Optional filters:
   - `status` filters by one run status (`pending`, `running`, `success`,
-    `failed`, `cancelled`); `triggerType` filters by one trigger value
+    `failed`, `cancelled`, `interrupted`); `triggerType` filters by one trigger value
     (`manual_test`, `manual_real`, `cron`, `webhook`, `retry`, `rerun`,
     `backfill`, `plugin`); `trigger_type` is the accepted snake_case alias.
     Values are single values: comma lists, repeated query keys, unknown values
@@ -929,17 +936,25 @@ return 401). All other plugin management endpoints require `admin`.
   `source: null`, `activeVersion: version` and `installedVersions: [version]`;
   `enabled`/`status` reflect their current state (default enabled/active) and
   persist for disableable built-ins. They are never written to `plugins` or
-  `plugin_versions`. Default built-ins are
+  `plugin_versions`. The built-in manifest defines eleven entries; `general` is
+  loaded dynamically and appended as the twelfth, for twelve built-ins total:
   `@epscheduler/plugin-general` (order 0, `canDisable: false`, thirteen
   `general.*` nodes), `@epscheduler/plugin-nodes` (order 10,
   `canDisable: false`), `@epscheduler/plugin-assets` (order 20, `canDisable: true`),
   `@epscheduler/plugin-jobs` (order 30, `canDisable: true`, requires `nodes`,
   `assets`), `@epscheduler/plugin-runs` (order 40, `canDisable: true`,
-  requires `nodes`, `assets`, `jobs`), `@epscheduler/plugin-scheduler`
-  (order 50, `canDisable: true`, requires `jobs`, `runs`),
+  requires `nodes`, `assets`, `jobs`), `@epscheduler/plugin-backfill`
+  (order 45, `canDisable: true`, requires `jobs`, `runs`, components
+  `web:batch-runs` and `api:backfill`), `@epscheduler/plugin-alerts`
+  (order 47, `canDisable: true`, requires `[]`, components `web:alerts`
+  and `api:alerts`), `@epscheduler/plugin-scheduler` (order 50,
+  `canDisable: true`, requires `jobs`, `runs`),
   `@epscheduler/plugin-catalog` (order 60, `canDisable: true`, requires
-  `nodes`), `@epscheduler/plugin-plugins` (order 70, `canDisable: false`) and
-  `@epscheduler/plugin-admin` (order 80, `canDisable: true`). Each entry
+  `nodes`), `@epscheduler/plugin-plugins` (order 70, `canDisable: false`),
+  `@epscheduler/plugin-settings` (order 75, `canDisable: false`, metadata-only,
+  component `web:settings`) and `@epscheduler/plugin-admin` (order 80,
+  `canDisable: true`, components `api:users` and `api:audits`, no
+  `web:system`). Each entry
   includes `requires: string[]` (external plugins expose optional manifest
   `epscheduler.requires`, default `[]`). Enable/disable state of disableable
   built-ins is persisted in `builtin_plugin_state` and restored after restart.
@@ -962,7 +977,7 @@ return 401). All other plugin management endpoints require `admin`.
   `release.commit` (and `tag` is its release train name).
 - `POST /api/plugins/enable` / `disable` body `{name}` → `PluginInfo`. For a
   built-in plugin these are allowed only when `canDisable: true` (assets,
-  jobs, runs, scheduler, catalog, admin); the state is persisted in
+  jobs, runs, backfill, alerts, scheduler, catalog, admin); the state is persisted in
   `builtin_plugin_state` (migration v2), disabling disposes the built-in
   component and removes its host routes immediately, and enabling loads them
   again. Enabling a built-in with missing active `requires` returns 409
@@ -1322,7 +1337,7 @@ A plugin may contribute settings sections backed by its own Web pages through
   capability (admin, editor, operator and viewer all receive 200; anonymous
   requests return 401) and returns `{items: PluginSettingsInfo[]}`. Items are
   sorted by `order` ascending, then `pluginDisplayName`, `pluginName` and `id`
-  (code-point comparison).
+  (string comparison).
 
 ```ts
 interface PluginSettingsInfo {
@@ -1439,16 +1454,18 @@ are restored when it is re-enabled.
 
 ## Plugin extensions
 
-Enabled plugins can contribute server API routes, Web pages, CLI commands and
-settings sections through the host `ctx.extensions` service (SDK
-`PluginExtensionsService`).
+Enabled plugins can contribute server API routes, Web pages, slots, CLI
+commands and settings sections through the host `ctx.extensions` service (SDK
+`PluginExtensionsService`). These use `registerWebPage`, `registerSlot`,
+`registerApiRoute`, `registerCliCommand`, `registerHostRoute` (built-in owners
+only) and `registerSettings`.
 The registry is in memory and owned by each plugin's runtime identity
 (`config.epsPlugin = {name, version, id, dir, dataDir, builtin?}`; `builtin` is
-true for built-in plugins); it holds Web pages, extension API routes, CLI
-commands, built-in host routes and settings sections. When a plugin is
-disabled, removed or fails activation, all of its pages, routes, commands and
-settings sections disappear immediately and are restored when the plugin is
-activated again.
+true for built-in plugins); it holds Web pages, slots, extension API routes,
+CLI commands, built-in host routes and settings sections. When a plugin is
+disabled, removed or fails activation, all of its pages, slots, routes,
+commands and settings sections disappear immediately and are restored when the
+plugin is activated again.
 Plugins store any data they need themselves. Personal accounts are not part of
 the core: `/api/accounts*` paths are not routed and return 404 `not_found`,
 and the core ships no account UI; a plugin may provide account pages and
@@ -1474,8 +1491,9 @@ are exempt.
   roles), `path` (`/ext/<pluginId>/<pageId>`) and `url`
   (`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`). These are pages
   registered through `ctx.extensions.registerWebPage`; built-in console pages
-  (jobs, runs, backfill, alerts, catalog, assets, plugins, settings and admin)
-  are compiled into the Web app and are not listed here. `roles` is an optional
+  are compiled into the Web app and are not listed here: jobs (including
+  `job-editor`), runs, backfill, alerts, catalog, assets/files, plugins and
+  settings. Admin has no compiled page or `web:system` component. `roles` is an optional
   `Role[]` allowlist (`admin`, `editor`, `operator`, `viewer`); omitted or
   empty means all authenticated roles, a non-empty list is strict (admin has
   no bypass), invalid/non-array values fail page registration with 422
@@ -1494,8 +1512,8 @@ are exempt.
   `job.settings.sections`), `title`, `description`, `pageId` (`string | null`),
   `pagePath` (`/ext/<pluginId>/<pageId>` or `null`) and `roles`. Items are
   sorted by slot order (`run.detail.actions` → `run.artifact.renderer` →
-  `job.settings.sections`), then `pluginDisplayName`, `pluginName`, `pluginId`
-  and `id`. Only active owners' slots are listed; a slot with `pageId` is
+  `job.settings.sections`), then `pluginDisplayName`, `pluginName` and `id`
+  (string comparison). Only active owners' slots are listed; a slot with `pageId` is
   omitted when its referenced page is missing, its page Web component is
   disabled, or the caller's role is disallowed by the page's `roles`; the
   slot's own non-empty `roles` allowlist must also include the caller (empty
@@ -1576,6 +1594,7 @@ interface PluginWebPageInfo {
   title: string
   path: string
   url: string
+  roles: Role[]
 }
 
 interface PluginCliCommandInfo {
@@ -1822,25 +1841,36 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   buffered. Plugin installation itself is restricted to canonical
   GitHub HTTPS URLs (or an admin-supplied local bundle).
 - **Secret references.** `secret://name`, `secret:name` and plain `name` all
-  resolve the same logical key. Values come from in-memory registration or
-  the environment variable `EPS_SECRET_<NORMALIZED_NAME>` (uppercase, runs of
-  non-alphanumerics become `_`). Values are never persisted. Node output,
-  node logs, run parameters and error messages are visible to authorized
-  users and must not be treated as a secret store.
+  resolve the same logical key. Values resolve in order from in-memory
+  overrides (`ctx.secrets.set`), registered `SecretProvider`s in registration
+  order, then the environment variable `EPS_SECRET_<NORMALIZED_NAME>`
+  (uppercase, runs of non-alphanumerics become `_`); a throwing provider is
+  skipped and later providers/environment can still resolve. Values are never
+  persisted. Node `output` and error messages are not automatically redacted;
+  node logs scrub resolved `secretRef` strings, and read surfaces/audit mask
+  secrets as described under [Job variables](#job-variables). Do not treat
+  outputs, logs or errors as a secret store.
 - **Plugin extensions.** Plugins can serve same-origin Web pages from their
   `web/` directory inside an iframe with the signed-in user's session, and
-  register extension API routes (`/api/ext/api/<pluginId>/*`) and CLI
-  commands. Built-in plugins may additionally register full host routes
-  (`/api/*` and public `/webhook/*`) through `ctx.extensions.registerHostRoute`;
-  the host enforces authentication, the declared capability or `public`
-  access and CSRF on cookie-authenticated writes, and serves assets only for
-  active plugins with strict path and symlink checks. Plugin Web pages and
-  compiled-in built-in console pages have the same trust level as plugin
-  server code; plugin settings sections are plugin Web pages embedded in the
-  Settings page under the same iframe sandbox and trust rules.
-  `GET /api/ext/settings` exposes settings section metadata to every
-  authenticated role (anonymous 401) for active plugins whose referenced Web
-  page component is enabled; only install trusted plugins.
+  register extension API routes (`/api/ext/api/<pluginId>/*`), CLI commands,
+  settings sections and slots. Built-in plugins may additionally register full
+  host routes (`/api/*` and public `/webhook/*`) through
+  `ctx.extensions.registerHostRoute`; the host enforces authentication, the
+  declared capability or `public` access and CSRF on cookie-authenticated
+  writes, and serves assets only for active plugins with strict path and
+  symlink checks. Plugin Web pages, slots and compiled-in built-in console
+  pages have the same trust level as plugin server code; plugin settings
+  sections and page-backed slots are plugin Web pages embedded under the same
+  iframe sandbox and trust rules. Slots are listed by `GET /api/ext/slots`
+  (anonymous 401, `read` for all authenticated roles); page-backed slots are
+  hidden when the owner is inactive, the referenced page/component is missing
+  or disabled, or the page or slot `roles` allowlist excludes the caller
+  (empty means all authenticated roles; admin has no bypass). Slots are removed
+  when their owner is cleared, disabled or uninstalled, when the referenced
+  page is unregistered, or when their disposer runs. `GET
+  /api/ext/settings` exposes settings section metadata to every authenticated
+  role (anonymous 401) for active plugins whose referenced Web page component
+  is enabled; only install trusted plugins.
 - **Plugin catalog visibility.** `GET /api/plugins` is readable by every
   authenticated role and includes `source`, `error`, permissions and node
   metadata plus `components` (ids, labels and state). Do not store secrets

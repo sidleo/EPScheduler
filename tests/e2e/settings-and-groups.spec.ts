@@ -1,5 +1,5 @@
 /**
- * task-79/80/81/82 E2E：插件页内置分组折叠 + 设置页（/settings、旧 /system 重定向、内置分区、web:system 门控）
+ * task-79/80/81/82 E2E：插件页内置分组折叠 + 设置页（/settings、旧 /system 重定向、内置分区、admin 内置分区门控与独立 settings 插件归属）
  */
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiLogin, bearer, expandBuiltinPlugins, safeId, uiLogin, unique } from './helpers.ts'
@@ -64,7 +64,7 @@ async function noOverflow(page: Page, label: string): Promise<void> {
 }
 
 test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
-  test('插件页单一「内置插件」折叠组默认折叠（标题/计数/aria-expanded/content 不在 DOM；无旧子分组与第三方分组）；点击/键盘展开 9 行扁平行、再折叠、刷新重置；第三方行直接平铺可见（无分组标题）、空态为轻量提示', async ({ page, request }) => {
+  test('插件页单一「内置插件」折叠组默认折叠（标题/计数/aria-expanded/content 不在 DOM；无旧子分组与第三方分组）；点击/键盘展开 12 行扁平行、再折叠、刷新重置；第三方行直接平铺可见（无分组标题）、空态为轻量提示', async ({ page, request }) => {
     const token = await apiLogin(request)
     await restoreAll(request, token)
     let fixture: ExtensionFixture | undefined
@@ -97,7 +97,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       await expect(emptyNote).toContainText('还没有安装其他插件')
       await expect(emptyNote).toContainText('安装后会显示在这里。')
 
-      // 点击展开单一内置组：9 个内置插件行平铺（无子分组）
+      // 点击展开单一内置组：12 个内置插件行平铺（无子分组）
       await builtinToggle.click()
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'true')
       await expect(page.getByTestId('plugin-builtin-content')).toBeVisible()
@@ -127,7 +127,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(builtinGroup.locator('.plugin-row')).toHaveCount(0)
 
-      // expandBuiltinPlugins helper → 9 行
+      // expandBuiltinPlugins helper → 12 行
       await expandBuiltinPlugins(page)
       await expect(builtinGroup.locator('.plugin-row')).toHaveCount(12)
       // 刷新后恢复折叠（不持久化）
@@ -168,7 +168,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
     }
   }, 70_000)
 
-  test('设置页：nav-settings + /settings；/system 与 /system?tab=users 重定向保留查询；admin 内置 系统概览/用户管理/操作记录 三区与 system-tab-* 可用、键盘切换；viewer 也可见 nav-settings/打开 /settings，但仅插件设置（当前无插件设置→settings-empty「暂无可配置的设置」），无内置分区且不请求管理 API，?tab=users|audit 回退空态；web:system 禁用 → 所有角色 nav-settings 消失、/settings 兜底 /jobs，启用恢复；819 无横溢、console/pageerror 0', async ({ page, browser, request }) => {
+  test('设置页：nav-settings + /settings；/system 与 /system?tab=users 重定向保留查询；admin 内置 系统概览/用户管理/操作记录 三区与 system-tab-* 可用、键盘切换；viewer 也可见 nav-settings/打开 /settings，但仅插件设置（当前无插件设置→settings-empty「暂无可配置的设置」），无内置分区且不请求管理 API，?tab=users|audit 回退空态；停用 admin 插件 → nav-settings 保留、admin 内置分区消失显示 settings-empty（viewer 同样保留设置页），重新启用恢复；819 无横溢、console/pageerror 0', async ({ page, browser, request }) => {
     const token = await apiLogin(request)
     const pageErrors: string[] = []
     const consoleErrors: string[] = []

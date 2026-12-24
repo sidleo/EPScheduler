@@ -132,4 +132,4 @@ createPluginTestHost(pluginExport, {
 
 - [`examples/demo-plugin`](../../examples/demo-plugin/README.md): single-plugin template and build script.
 - [`examples/multi-plugin-repo`](../../examples/multi-plugin-repo/README.md): repository fixture where two packages share one release.
-- [`plugins/builtin/general`](../../plugins/builtin/general/README.md): full implementation and tests for the 7 general nodes.
+- [`plugins/builtin/general`](../../plugins/builtin/general/README.md): full implementation and tests for the 13 general nodes.

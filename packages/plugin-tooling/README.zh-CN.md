@@ -132,4 +132,4 @@ createPluginTestHost(pluginExport, {
 
 - [`examples/demo-plugin`](../../examples/demo-plugin/README.zh-CN.md)：单插件模板与构建脚本。
 - [`examples/multi-plugin-repo`](../../examples/multi-plugin-repo/README.zh-CN.md)：两个包共享一次发布的仓库夹具。
-- [`plugins/builtin/general`](../../plugins/builtin/general/README.zh-CN.md)：7 个通用节点的完整实现与测试。
+- [`plugins/builtin/general`](../../plugins/builtin/general/README.zh-CN.md)：13 个通用节点的完整实现与测试。

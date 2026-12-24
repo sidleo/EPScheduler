@@ -19,7 +19,7 @@
 
 ## 核心服务
 
-内核只保留启动、认证、审计、扩展与管理插件所需的服务；业务服务由拆分后的内置功能插件提供。
+内核只保留启动、认证、审计、扩展与管理插件所需的服务。业务服务由内置插件包暴露并接线，基础实现仍在 `@epscheduler/core`（`admin` 与 `scheduler` 整迁到 `plugins/builtin/admin` 与 `plugins/builtin/scheduler`）。
 
 | 服务 | 归属 | 职责 |
 |---|---|---|
@@ -42,6 +42,8 @@
 | `ctx.scheduler` | `@epscheduler/plugin-scheduler`（内置 scheduler） | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
 | `ctx.alerts` | `@epscheduler/plugin-alerts`（内置 alerts） | provider 注册表、聚合读取/新鲜度（`lastTickAt`/`stale`/`sources`）与确认路由；默认 `watchdogFile` provider；`ctx.alerts.registerProvider()` SPI |
 
+本表中的「归属」表示在运行时暴露或接线该服务的内核或内置插件包，不代表基础实现已移出 `@epscheduler/core`。nodes、assets、graph、jobs、runs、backfill、alerts 的基础实现仍在 `packages/core/src`；`admin` 与 `scheduler` 是整迁例外，位于 `plugins/builtin/admin` 与 `plugins/builtin/scheduler`。
+
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
 内核路由为 `GET /api/health`、`/api/auth/*`、`/api/plugins*`、`/api/ext/*`、
 `/api/system/info`、`/api/system/stats` 与 `/api/events`。其余 API 路由都是由内置插件
@@ -55,7 +57,8 @@ plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-mani
 `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
 是供 `apps/server` 导入的私有内置实现包（`@epscheduler/plugin-*` 包名不变）。仓库内的
 外置/可安装插件位于 `plugins/external/feishu`（`@epscheduler/plugin-feishu`）。内置清单
-仍为十二个；`plugins` 与 `settings` 仍是无独立包目录的 metadata-only 内置项。
+定义十一个条目；`general` 在启动时动态加载并追加为第十二个内置插件，因此共十二个内置
+插件；`plugins` 与 `settings` 仍是无独立包目录的 metadata-only 内置项。
 `@epscheduler/core` 只保留基础服务实现与 `feature-shared`；`plugins/builtin/admin` 拥有
 admin 插件代码，`plugins/builtin/scheduler` 拥有 scheduler 插件（含 Scheduler 类）。
 `pnpm-workspace.yaml` 包含 `plugins/builtin/*` 与 `plugins/external/*`。`packages/` 只剩
@@ -139,8 +142,8 @@ trigger-provider 端点。`GET /api/runs?triggerType=plugin` 与
 ## 内置插件
 
 组装根从单一清单 `apps/server/src/builtin-manifest.ts` 通过
-`ctx.plugins.registerBuiltin(input)` 在内存中注册 12 个内置插件：`input` 为
-`{name, version, displayName, description, permissions, nodes, canDisable?, component?, config?, order?, requires?, components?}`。
+`ctx.plugins.registerBuiltin(input)` 在内存中注册 11 个内置插件：`input` 为
+`{name, version, displayName, description, permissions, nodes, canDisable?, component?, config?, order?, requires?, components?}`；动态加载的 `general` 节点包追加为第 12 个内置插件。
 带 `component` 的内置插件由插件管理器在子 fiber 中应用
 （`config` 与 `{epsPlugin}` 运行时信息合并，`builtin: true`）：在 `init()`/`enable()`
 时加载，在 `disable()` 或失败时释放，并清除其全部注册项与 id 认领。`order`（默认 1000）
@@ -301,7 +304,7 @@ YAML 中，旧数据归一化为 `[]`；密钥值从 `ctx.secrets` 解析，`run
 `defaultParams` 在这些位置仍为明文。
 
 扩展是作为 `ctx.extensions` 提供的内存态注册表：活动插件以其运行时身份
-（`config.epsPlugin`）注册 Web 页面、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
+（`config.epsPlugin`）注册 Web 页面、slots、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
 完整宿主路由，宿主跟踪派生出的插件 id 的归属。注册表不持久化；插件停用、移除或激活
 失败时，其注册项与 id 认领会被移除。内置条目本身位于内存、永不写入
 `plugins`/`plugin_versions`；可停用内置插件的启停状态保存在 `builtin_plugin_state`，
@@ -379,6 +382,8 @@ runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（�
 `nextRunAt`。调度器以事务方式
 认领到期的 cron 发生，以 `triggerType: "cron"` 启动真实运行、推进 `nextRunAt`，并防止
 同一发生的重复触发。
+
+v1 不提供自定义 `ScheduleProvider` SPI。`ScheduleSpec` 固定为内置的 `manual`、`cron`、`interval`、`date` 四种 kind；新增 kind 需要修改内置 scheduler 与 schema。
 
 ## Web 与 CLI 承载壳
 
@@ -505,7 +510,7 @@ Web 界面面向人工操作者：文案使用简洁的简体中文，统一术�
 插件/设置（画布节点始终称「节点」而非「步骤」）；按钮使用动作词；错误说明发生了什么和
 下一步；次要细节放在 Tooltip 或高级区域；安全确认说明后果与可恢复性。
 
-Vite 演示 mock（`VITE_USE_MOCK=true`）在 13 个 mock 插件的 `requires`、单一内置组/第三方
+Vite 演示 mock（`VITE_USE_MOCK=true`）在 16 个 mock 插件（12 个内置 + 4 个外部）的 `requires`、单一内置组/第三方
 扁平列表、组件依赖解析与校验、节点 in_use 保护（简化种子数据）、插件级依赖校验、插件设置
 列表、扩展页面/slot 规范化与角色过滤以及运行历史 `status`/`triggerType` 过滤上与 core
 对齐（mock 设置分区默认空，测试可注入）；它复用 `utils` 中的共享纯函数（作业变量、批量
@@ -629,10 +634,13 @@ Cookie 认证写请求的 CSRF 校验，并且只从活动插件的 `web/` 目�
 被引用页面的 url/path/label），且仅列出活动插件中 Web 组件已启用的分区。只应安装受信任的
 插件。
 
-内置插件（general、nodes、assets、jobs、runs、scheduler、catalog、plugins、admin）是由
+外部 slot 按严格的页面/slot 角色白名单列出（admin 不豁免）；带页面的 slot 以该插件的 Web 页面
+在同源沙箱 iframe 中渲染，遵循相同信任规则；没有页面的 slot 不挂载。slot 随 owner 移除、引用页面注销或 disposer 运行而清理。
+
+内置插件（general、nodes、assets、jobs、runs、backfill、alerts、scheduler、catalog、plugins、settings、admin）是由
 插件管理器或组装根加载的受信任宿主代码；只有内置插件 owner 可以注册完整宿主路由。
-只读内置插件（general、nodes、plugins）不能通过 API 停用；可停用内置插件（assets、
-jobs、runs、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`，
+只读内置插件（general、nodes、plugins、settings）不能通过 API 停用；可停用内置插件（assets、
+jobs、runs、backfill、alerts、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`，
 停用期间其宿主路由与编译进控制台的页面消失。停用的内置插件释放其派生插件 id：不同包名
 但相同派生 id 的外部插件只能接管扩展面（`/api/ext/api/<id>/*`、iframe 页面与 CLI 命令），
 绝不能接管内置宿主路由或编译页面；“可停用/扩展面可替换”不等于内置插件整体可替换。

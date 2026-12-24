@@ -1,5 +1,5 @@
 /**
- * 内置 admin 功能插件契约（task-58 / task-60 / task-63 / task-69 9 内置持久化版）：
+ * 内置 admin 功能插件契约（task-58 / task-60 / task-63 / task-69 12 内置持久化版）：
  * - @epscheduler/plugin-admin：builtin:true、canDisable:true、requires []、系统管理；宿主路由 /api/users*、/api/system/audits
  * - admin 启停：admin cap + cookie 写 CSRF；返回 PluginInfo；停用后宿主路由对任何调用者（含未认证）404 not_found，
  *   内核路由（auth/health/system info|stats/plugins/jobs/nodetypes/ext）保持可用；启用恢复
@@ -109,7 +109,7 @@ describe('内置 admin 插件（系统管理）与宿主路由', () => {
     }
     const info = await admin().get('/api/system/info')
     expect(info.status, describeResponse(info)).toBe(200)
-    expect(info.body.plugins, '初始 9 个内置 active').toBe(BUILTIN_COUNT)
+    expect(info.body.plugins, '初始 12 个内置 active').toBe(BUILTIN_COUNT)
     expect((await admin().get('/api/system/stats')).body.plugins).toBe(0)
   })
 

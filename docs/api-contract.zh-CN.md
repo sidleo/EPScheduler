@@ -93,14 +93,9 @@ type ScheduleSpec =
   | { kind: "cron"; cron: string; timezone: string; misfireGraceSeconds: number; coalesce: boolean }
   | { kind: "interval"; intervalSeconds: number; timezone: string; misfireGraceSeconds: number; coalesce: boolean }
   | { kind: "date"; runDate: string; timezone: string }
+```
 
-Default timezone is `Asia/Shanghai`; when omitted for cron/interval,
-`misfireGraceSeconds` defaults to `86340` and `coalesce` to `true` (the legacy
-safe defaults). An explicitly supplied `misfireGraceSeconds` for cron/interval
-must be non-negative. The scheduler always tolerates at least one polling
-tick, so `misfireGraceSeconds: 0` with `coalesce: false` still fires a
-due occurrence within one tick instead of silently skipping it; occurrences
-later than the effective grace window are skipped when coalescing is off.
+默认时区为 `Asia/Shanghai`；cron/interval 省略时，`misfireGraceSeconds` 默认为 `86340`、`coalesce` 默认为 `true`（旧版安全默认值）。cron/interval 显式提供的 `misfireGraceSeconds` 必须为非负数。调度器始终容忍至少一个轮询 tick，因此 `misfireGraceSeconds: 0` 且 `coalesce: false` 时，到期发生在单个 tick 内仍会触发，而不是被静默跳过；关闭合并（coalesce）时，晚于有效宽限窗口的发生会被跳过。
 
 `cron` 类型使用 croner，支持标准 5 段（分 时 日 月 周）或 croner 可选的 6 段含秒格式
 （秒在前）；表达式按作业时区计算。7 段表达式、语法错误以及永远不会触发的表达式都会以
@@ -110,6 +105,9 @@ later than the effective grace window are skipped when coalescing is off.
 不启用作业也不设置 `nextRunAt`。调度器以事务方式认领每个到期的 cron 发生，以
 `triggerType: "cron"` 启动真实运行、推进 `nextRunAt`，并防止同一发生的重复触发。
 
+v1 不提供自定义 `ScheduleProvider` SPI：`ScheduleSpec` 固定为上文的四种内置 kind（`manual`、`cron`、`interval`、`date`）；新增 kind 需要修改内置 scheduler 与 schema。
+
+```ts
 interface ConcurrencySpec {
   policy: "allow" | "skip" | "queue"
   queueLimit: number
@@ -149,6 +147,7 @@ interface JobVariableDef {
   type: JobVariableType
   required?: boolean   // 默认 false
   secret?: boolean     // 默认 false
+  secretRef?: string   // 服务器密钥名；隐含 secret: true
   description?: string
 }
 
@@ -292,7 +291,7 @@ type RerunScope = "node" | "downstream"
 - `GET /api/runs?jobCode=&status=&triggerType=&page=&size=` → `{items: RunSummary[], total, page, size}`。由
   `general.job_call`/`general.foreach` 同步调用创建的运行带有 `parentJobCode`、
   `parentRunSeq` 与 `parentNodeKey`；顶层运行与历史运行这三个字段均为 `null`。可选过滤：
-  - `status` 按单个状态过滤（`pending`、`running`、`success`、`failed`、`cancelled`）；`triggerType` 按单个触发值过滤（`manual_test`、`manual_real`、`cron`、`webhook`、`retry`、`rerun`、`backfill`、`plugin`），并接受别名 `trigger_type`。只接受单值：逗号列表、重复查询键、未知值或非字符串返回 400 `invalid_request`（空值忽略）。过滤可与 `jobCode`、`rootOnly` 及父对参数组合，并影响 `items`/`total`。`triggerType: "plugin"` 的运行由已注册的 trigger provider 通过 `ctx.runner.startRun({triggerType: "plugin", ...})` 内部创建（没有 `/api/triggers` HTTP 端点；手动启动端点仍只创建 `manual_test`/`manual_real`）。
+  - `status` 按单个状态过滤（`pending`、`running`、`success`、`failed`、`cancelled`、`interrupted`）；`triggerType` 按单个触发值过滤（`manual_test`、`manual_real`、`cron`、`webhook`、`retry`、`rerun`、`backfill`、`plugin`），并接受别名 `trigger_type`。只接受单值：逗号列表、重复查询键、未知值或非字符串返回 400 `invalid_request`（空值忽略）。过滤可与 `jobCode`、`rootOnly` 及父对参数组合，并影响 `items`/`total`。`triggerType: "plugin"` 的运行由已注册的 trigger provider 通过 `ctx.runner.startRun({triggerType: "plugin", ...})` 内部创建（没有 `/api/triggers` HTTP 端点；手动启动端点仍只创建 `manual_test`/`manual_real`）。
   - SDK `ctx.runner.listRuns` 的 `status` 还接受单值或数组（空数组=不按状态过滤）；非法数组/值以 400 `invalid_request` 拒绝。HTTP 列表只接受单值。
   可选树筛选：
   - `parentJobCode` 与 `parentRunSeq` 必须成对提供，只返回该父运行的子运行；同时提供
@@ -550,12 +549,12 @@ JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与�
 
 `GET /api/plugins` 要求 `read`（任意活跃会话可读；匿名请求返回 401）。其余插件管理端点都要求 `admin`。
 
-- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。默认 12 个内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-backfill`（order 45、`canDisable: true`，requires `jobs`、`runs`，组件 `web:batch-runs`+`api:backfill`）、`@epscheduler/plugin-alerts`（order 47、`canDisable: true`，requires `[]`，组件 `web:alerts`+`api:alerts`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）、`@epscheduler/plugin-settings`（order 75、`canDisable: false`，metadata-only，组件 `web:settings`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`，仅 `api:users`/`api:audits`，无 `web:system`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
+- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。内置清单定义 11 个条目，`general` 在启动时动态加载并追加为第 12 个内置插件，因此默认 12 个内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-backfill`（order 45、`canDisable: true`，requires `jobs`、`runs`，组件 `web:batch-runs`+`api:backfill`）、`@epscheduler/plugin-alerts`（order 47、`canDisable: true`，requires `[]`，组件 `web:alerts`+`api:alerts`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）、`@epscheduler/plugin-settings`（order 75、`canDisable: false`，metadata-only，组件 `web:settings`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`，仅 `api:users`/`api:audits`，无 `web:system`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
 - `POST /api/plugins/resolve` 请求体 `{url, ref?}` → `PluginResolveResult`：`{release: {tag, commit, url}, plugins: PluginCandidate[]}`。`release.commit` 是作为 `expected.commit` 使用的权威完整 commit。
 - `POST /api/plugins/install` 请求体 `{url, ref?, package, confirm: true, expected: {commit, sha256}}` → `PluginInfo`。`expected` 将安装绑定到 resolve 展示的精确发布与 tarball；发布、commit、摘要或清单发生变化都会被拒绝。若安装会激活该包，激活后校验插件级 `requires` 与启用组件的 `requires`；失败会停用并返回 409 `plugin.dependency_unavailable`（见[插件组件](#插件组件)）。`install-bundle` 与 `install-upload` 使用相同的激活路径与校验。
 - `POST /api/plugins/resolve-bundle` 请求体 `{path}` → 针对服务端本地离线 bundle 的 `PluginResolveResult`。bundle 索引中的 commit 作为 `release.commit` 上报（`tag` 为其发布序列名）。
 - `POST /api/plugins/enable` / `disable` 请求体 `{name}` → `PluginInfo`。对内置插件，
-  仅当 `canDisable: true`（assets、jobs、runs、scheduler、catalog、admin）时允许启停，状态
+  仅当 `canDisable: true`（assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）时允许启停，状态
   持久化到 `builtin_plugin_state`（migration v2）；停用会释放内置组件并立即移除其宿主路由，
   启用会重新加载。缺少活动 `requires` 时启用返回 409 `plugin.dependency_unavailable`，
   details 为 `{name, requires, missing}`。仍被活动插件依赖时停用返回 409
@@ -787,7 +786,7 @@ owner 活跃时以实时注册刷新，空集合也会覆盖缓存（升级/回�
   `PluginInfo.components` 中。
 - `GET /api/ext/settings` 要求已认证会话并具备 `read` capability（admin、editor、operator、
   viewer 均返回 200；匿名请求返回 401），响应为 `{items: PluginSettingsInfo[]}`。条目按
-  `order` 升序，再按 `pluginDisplayName`、`pluginName` 与 `id`（码点比较）排序。
+  `order` 升序，再按 `pluginDisplayName`、`pluginName` 与 `id`（字符串比较）排序。
 
 ```ts
 interface PluginSettingsInfo {
@@ -857,10 +856,10 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 ## 插件扩展
 
 已启用的插件可通过宿主 `ctx.extensions` 服务（SDK `PluginExtensionsService`）
-提供服务端 API 路由、Web 页面、CLI 命令与设置分区。注册表位于内存，归属每个插件的
+提供服务端 API 路由、Web 页面、slot、CLI 命令与设置分区。这些贡献使用 `registerWebPage`、`registerSlot`、`registerApiRoute`、`registerCliCommand`、`registerHostRoute`（仅限内置 owner）与 `registerSettings`。注册表位于内存，归属每个插件的
 运行时身份（`config.epsPlugin = {name, version, id, dir, dataDir, builtin?}`；内置插件的
-`builtin` 为 true）；注册表容纳 Web 页面、扩展 API 路由、CLI 命令、内置宿主路由与设置
-分区。插件被停用、移除或激活失败时，其所有页面、路由、命令与设置分区立即消失，重新激活
+`builtin` 为 true）；注册表容纳 Web 页面、slots、扩展 API 路由、CLI 命令、内置宿主路由与设置
+分区。插件被停用、移除或激活失败时，其所有页面、slot、路由、命令与设置分区立即消失，重新激活
 后恢复。插件
 自行保存所需数据。个人账号不再属于核心功能：`/api/accounts*` 路径没有路由，
 返回 404 `not_found`，核心本身不提供账号界面；插件可提供账号页面并将其注册为设置分区
@@ -873,8 +872,8 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 使用 Cookie 认证的写请求都需要 `x-csrf-token`；使用 Bearer 认证的写请求免
 CSRF。
 
-- `GET /api/ext/ui` 与 `GET /api/ext/pages` → 200 `{items: PluginWebPageInfo[]}`（两者响应一致），按注册顺序返回，并在服务端按当前登录角色过滤。每个页面字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`label`、`title`（缺省为 `label`）、`roles`（规范化白名单数组；`[]` 表示所有已认证角色）、`path`（`/ext/<pluginId>/<pageId>`）与 `url`（`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`）。这些是通过 `ctx.extensions.registerWebPage` 注册的页面；内置控制台页面（jobs、runs、backfill、alerts、catalog、assets、plugins、settings、admin）编译进 Web，不在此列出。`roles` 为可选 `Role[]` 白名单（`admin`、`editor`、`operator`、`viewer`）；省略或空数组表示所有已登录角色，非空为严格白名单（admin 不绕过）；非法/非数组在页面注册时返回 422 `plugin.extension_invalid`；重复角色去重并保留顺序。仅列出活动插件且 `web:<pageId>` 组件启用、且 `roles` 允许当前角色的页面；Web 控制台对无权限角色隐藏导航入口、直达 `/ext/<pluginId>/<pageId>` 显示无权限视图（不渲染 iframe）、从落地页兜底中排除，并在插件生命周期/角色切换后刷新。`GET /api/ext/assets/*` 不是角色门控页面列表；页面仍在宿主角色检查通过后才在已登录 iframe 中加载。
-- `GET /api/ext/slots` → 200 `{items: PluginSlotInfo[]}`（已认证 `read`；匿名 401；四种角色 200；无查询参数）。每项字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`slot`（`run.detail.actions` | `run.artifact.renderer` | `job.settings.sections`）、`title`、`description`、`pageId`（`string | null`）、`pagePath`（`/ext/<pluginId>/<pageId>` 或 `null`）与 `roles`。排序为 slot 顺序（`run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`），再按 `pluginDisplayName`、`pluginName`、`pluginId`、`id`。仅列出活动 owner 的 slot；带 `pageId` 的 slot 在引用页面缺失、页面 Web 组件停用或当前角色不被页面 `roles` 允许时省略；slot 自身非空 `roles` 白名单也必须包含当前角色（空数组表示所有已认证角色；admin 不绕过）。非法贡献在注册时返回 422 `plugin.extension_invalid`；同一插件内重复 id 返回 409 `plugin.extension_conflict`。owner 清理/停用/卸载、引用页面注销或 disposer 调用时 slot 被移除。注册字段与 iframe `postMessage` 协议见 [docs/plugin-spec.md](plugin-spec.zh-CN.md#扩展运行时)。
+- `GET /api/ext/ui` 与 `GET /api/ext/pages` → 200 `{items: PluginWebPageInfo[]}`（两者响应一致），按注册顺序返回，并在服务端按当前登录角色过滤。每个页面字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`label`、`title`（缺省为 `label`）、`roles`（规范化白名单数组；`[]` 表示所有已认证角色）、`path`（`/ext/<pluginId>/<pageId>`）与 `url`（`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`）。这些是通过 `ctx.extensions.registerWebPage` 注册的页面；内置控制台页面由 jobs（含 `job-editor`）、runs、backfill、alerts、catalog、assets/files、plugins 与 settings 编译进 Web，不在此列出；admin 没有编译页面或 `web:system` 组件。`roles` 为可选 `Role[]` 白名单（`admin`、`editor`、`operator`、`viewer`）；省略或空数组表示所有已登录角色，非空为严格白名单（admin 不绕过）；非法/非数组在页面注册时返回 422 `plugin.extension_invalid`；重复角色去重并保留顺序。仅列出活动插件且 `web:<pageId>` 组件启用、且 `roles` 允许当前角色的页面；Web 控制台对无权限角色隐藏导航入口、直达 `/ext/<pluginId>/<pageId>` 显示无权限视图（不渲染 iframe）、从落地页兜底中排除，并在插件生命周期/角色切换后刷新。`GET /api/ext/assets/*` 不是角色门控页面列表；页面仍在宿主角色检查通过后才在已登录 iframe 中加载。
+- `GET /api/ext/slots` → 200 `{items: PluginSlotInfo[]}`（已认证 `read`；匿名 401；四种角色 200；无查询参数）。每项字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`slot`（`run.detail.actions` | `run.artifact.renderer` | `job.settings.sections`）、`title`、`description`、`pageId`（`string | null`）、`pagePath`（`/ext/<pluginId>/<pageId>` 或 `null`）与 `roles`。排序为 slot 顺序（`run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`），再按 `pluginDisplayName`、`pluginName` 与 `id`（字符串比较）。仅列出活动 owner 的 slot；带 `pageId` 的 slot 在引用页面缺失、页面 Web 组件停用或当前角色不被页面 `roles` 允许时省略；slot 自身非空 `roles` 白名单也必须包含当前角色（空数组表示所有已认证角色；admin 不绕过）。非法贡献在注册时返回 422 `plugin.extension_invalid`；同一插件内重复 id 返回 409 `plugin.extension_conflict`。owner 清理/停用/卸载、引用页面注销或 disposer 调用时 slot 被移除。注册字段与 iframe `postMessage` 协议见 [docs/plugin-spec.md](plugin-spec.zh-CN.md#扩展运行时)。
 - `GET /api/ext/commands` → 200 `{items: PluginCliCommandInfo[]}`，按注册顺序
   返回，包含 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、
   `name`、`summary` 与 `usage`。`cli:<name>` 组件停用的命令会被过滤。
@@ -931,6 +930,7 @@ interface PluginWebPageInfo {
   title: string
   path: string
   url: string
+  roles: Role[]
 }
 
 interface PluginCliCommandInfo {
@@ -1093,8 +1093,8 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 ## 安全说明与 v1 明确边界
 
 - **出站 HTTP 按设计不受限。** `general.http_request` 与插件可以访问回环地址、私网与元数据端点，因为私有集成需要如此。只有受信任的 editor 才能编写此类节点；请在受控网络中运行本服务。v1 不提供 SSRF 允许/拒绝列表。`general.http_request` 支持通过 `ctx.secrets` 解析的 `auth`，并用 `max_response_bytes` 限制响应体（默认 10,000,000 字节，最大 500,000,000）；超限响应会中止读取而不是继续缓冲。插件安装本身仅限于规范的 GitHub HTTPS URL（或 admin 提供的本地 bundle）。
-- **秘密引用。** `secret://name`、`secret:name` 与裸 `name` 都解析到同一个逻辑键。值来自内存注册或环境变量 `EPS_SECRET_<NORMALIZED_NAME>`（大写，连续的非字母数字字符转为 `_`）。值绝不会被持久化。节点输出、节点日志、运行参数与错误消息对授权用户可见，不得视作秘密存储。
-- **插件扩展。** 插件可以通过 `web/` 目录提供同源 Web 页面，以当前登录用户的会话加载在 iframe 中，并可注册扩展 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令与设置分区。内置插件还可以通过 `ctx.extensions.registerHostRoute` 注册完整宿主路由（`/api/*` 与公共 `/webhook/*`）；宿主强制认证、声明的 capability 或 `public` 访问，以及 Cookie 认证写请求的 CSRF 校验，并且只对活动插件提供资源、执行严格的路径与符号链接检查。插件 Web 页面与编译进控制台的内置页面都与其服务端代码处于同一信任级别；插件设置分区是嵌入设置页的插件 Web 页面，遵循相同的 iframe 沙箱与信任规则。`GET /api/ext/settings` 向每个已认证角色（匿名 401）暴露活动插件中由启用 Web 页面组件承载的设置分区元数据；只应安装受信任的插件。
+- **秘密引用。** `secret://name`、`secret:name` 与裸 `name` 都解析到同一个逻辑键。解析顺序为内存覆盖（`ctx.secrets.set`）> 按注册顺序的已注册 `SecretProvider` > 环境变量 `EPS_SECRET_<NORMALIZED_NAME>`（大写，连续的非字母数字字符转为 `_`）；抛错的 provider 被跳过，后续 provider/环境变量仍可解析。值绝不会被持久化。节点的 `output` 与错误消息不会自动脱敏；节点日志会擦除解析后的 `secretRef` 字符串，读取面/审计按[作业变量](#作业变量)的说明掩码。不得把输出、日志或错误消息视作秘密存储。
+- **插件扩展。** 插件可以通过 `web/` 目录提供同源 Web 页面，以当前登录用户的会话加载在 iframe 中，并可注册扩展 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令、设置分区与 slots。内置插件还可以通过 `ctx.extensions.registerHostRoute` 注册完整宿主路由（`/api/*` 与公共 `/webhook/*`）；宿主强制认证、声明的 capability 或 `public` 访问，以及 Cookie 认证写请求的 CSRF 校验，并且只对活动插件提供资源、执行严格的路径与符号链接检查。插件 Web 页面、slots 与编译进控制台的内置页面都与其服务端代码处于同一信任级别；插件设置分区与带页面的 slot 是嵌入同一沙箱 iframe 的插件 Web 页面，遵循相同的信任规则。`GET /api/ext/slots` 列出 slot（匿名 401，所有已认证角色 `read`）；带页面的 slot 在 owner 非活动、引用页面/组件缺失或停用，或页面/槽位 `roles` 白名单排除调用者时隐藏（空数组=所有已认证角色；admin 不绕过）；owner 清理、停用或卸载、引用页面注销或 disposer 运行时会移除 slot。`GET /api/ext/settings` 向每个已认证角色（匿名 401）暴露活动插件中由启用 Web 页面组件承载的设置分区元数据；只应安装受信任的插件。
 - **插件目录可见性。** `GET /api/plugins` 对每个已认证角色可读，返回内容包含 `source`、`error`、权限、节点元数据以及 `components`（id、label 与状态）。不要把密钥或敏感配置写入插件元数据、组件 label、设置分区 title/description 或错误文本；只在受控部署中安装受信任的插件。
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。

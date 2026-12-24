@@ -110,7 +110,7 @@ async function expectNoOverflow(page: Page, label: string): Promise<void> {
 }
 
 test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门控）', () => {
-  test('分组：内置 9 / 第三方空态；详情组件开关（web:jobs → nav 消失 + /jobs 兜底 /runs、web:job-editor 独立、api:jobs 404、web:system 兜底、web:plugins 只读、父插件停用开关 disabled）；1440/1024/819 无横溢、console/page error 0', async ({ page, request }) => {
+  test('分组：内置 12 / 第三方空态；详情组件开关（web:jobs → nav 消失 + /jobs 兜底 /runs、web:job-editor 独立、api:jobs 404、admin 仅 api:users/api:audits 且 web:system 已移除、设置归属不可停用的 settings 插件、web:plugins 只读、父插件停用开关 disabled）；1440/1024/819 无横溢、console/page error 0', async ({ page, request }) => {
     const token = await apiLogin(request)
     const pageErrors: string[] = []
     const consoleErrors: string[] = []

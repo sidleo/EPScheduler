@@ -73,9 +73,10 @@ The repository's external/installable plugin lives in `plugins/external/feishu`
 (`@epscheduler/plugin-feishu`). Package names remain `@epscheduler/plugin-*`.
 Built-in implementation packages are not installable plugin packages, have no
 release index/tarball, and are not accepted as a substitute for external plugin
-bundles. The built-in plugin metadata remains in
-`apps/server/src/builtin-manifest.ts` (12 built-ins; `plugins` and `settings`
-are metadata-only entries with no package directory). `@epscheduler/core` keeps
+bundles. The built-in plugin manifest at
+`apps/server/src/builtin-manifest.ts` defines eleven entries; `general` is
+loaded dynamically at startup and appended as the twelfth built-in. `plugins`
+and `settings` are metadata-only entries with no package directory. `@epscheduler/core` keeps
 only base service implementations plus `feature-shared`; admin and scheduler
 plugin code live in `plugins/builtin/admin` and `plugins/builtin/scheduler`.
 `packages/` contains only `core`, `sdk` and `plugin-tooling`:
@@ -122,7 +123,8 @@ API version, permissions and static node catalog.
   labels.
 - `epscheduler.nodes` is the static node catalog used for pre-install
   inspection. It MAY be omitted or empty for a plugin that contributes only
-  Web pages, API routes or CLI commands through the extension runtime. When
+  Web pages, slots, API routes, CLI commands or settings sections through the
+  extension runtime. When
   present, every node registered at activation MUST appear in it, and every
   declared node MUST be registered. Duplicate codes are invalid.
 - `epscheduler.requires` is an optional array of plugin ids (derived ids) the
@@ -404,8 +406,7 @@ authenticated roles). Only active owners' slots are listed; a slot with
 disallow the caller; the slot's own non-empty `roles` must also include the
 caller. Admin has no role bypass. Sorting is slot order
 `run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`,
-then `pluginDisplayName`, `pluginName`, `pluginId`, `id` (code-point
-comparison).
+then `pluginDisplayName`, `pluginName` and `id` (string comparison).
 
 **Iframe protocol.** External slots are hosted same-origin in an iframe
 (sandbox `allow-scripts allow-same-origin allow-forms allow-popups
@@ -471,7 +472,7 @@ The server composition root registers in-memory plugins through
   info carries `builtin: true`, its derived id, and the host data directory as
   `dir`/`dataDir`. On `init()` and `enable()` the component is applied in a
   child fiber; on `disable()` the fiber is disposed and all of its
-  registrations (Web pages, extension routes, CLI commands, host routes,
+  registrations (Web pages, slots, extension routes, CLI commands, host routes,
   settings sections and id claim) are cleared. Without a component the built-in is metadata-only (the
   host has already loaded it).
 - `order` is a finite number sorting built-ins in `GET /api/plugins` (lower
@@ -608,7 +609,9 @@ The default built-ins are:
   `canDisable: true`, `requires: ['jobs', 'runs']`): the `schedulerPlugin`
   component with `{tickMs, disabled}`; provides scheduling, self-starts its
   ticker when enabled, restarts on re-enable and stops on dispose; has no HTTP
-  routes.
+  routes. v1 has no custom `ScheduleProvider` SPI: schedules are fixed to the
+  built-in `manual`, `cron`, `interval` and `date` kinds; adding another kind
+  requires modifying the built-in scheduler and schema.
 - `@epscheduler/plugin-catalog` (id `catalog`, "节点目录", order 60,
   `canDisable: true`, `requires: ['nodes']`): the `catalogFeaturePlugin`
   component; registers `/api/nodetypes*` and `/api/runtime-environments`.
@@ -629,12 +632,14 @@ requests return 401); all other plugin management endpoints require `admin`.
 The response includes `source` and `error` for every plugin, so plugin
 metadata and error text must not contain secrets. Compiled-in Web console
 pages and CLI command modules are separate from extension registrations:
-`apps/web` ships the jobs, runs, backfill, alerts, catalog, assets, plugins, settings and admin pages, and
-`apps/cli` ships the `jobs` (job), `runs` (run), `catalog` (nodetypes) and
-`plugins` (plugin) modules; their metadata display names are English (`Jobs`,
-`Runs`, `Catalog`, `Plugins`). Server-side `registerWebPage`, `registerApiRoute`,
-`registerCliCommand`, `registerHostRoute` and `registerSettings` contributions
-follow the extension runtime rules above. See
+`apps/web` ships the jobs (including the job editor), runs, backfill, alerts,
+catalog, assets/files, plugins and settings pages; admin has no compiled page
+or `web:system` component. `apps/cli` ships the `jobs` (job), `runs` (run),
+`catalog` (nodetypes) and `plugins` (plugin) modules; their metadata display
+names are English (`Jobs`, `Runs`, `Catalog`, `Plugins`). Server-side
+`registerWebPage`, `registerSlot`, `registerApiRoute`, `registerCliCommand`,
+`registerHostRoute` and `registerSettings` contributions follow the extension
+runtime rules above. See
 [architecture.md](architecture.md#web-and-cli-shells) for the Web and CLI
 layout and [api-contract.md](api-contract.md#plugins) for the HTTP shapes.
 

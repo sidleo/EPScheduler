@@ -88,7 +88,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
   - `regex`：`value` 为合法正则字符串，对 key 值做 search。
   - `truthy` / `falsy`。
 - 输出**仅** `_branch` 与 `_value`：`_branch` 为命中规则的 `branch`（可为空串或 null），全部未命中时为 `default_branch`（为空则 null）；`_value` 是 key 在 scope 中取到的实际值（未定义时为 null）。
-- 边条件直接写分支名（如 `send`）时，运行器读取源节点输出的 `_branch` 做严格相等匹配。
+- 边条件直接写分支名（如 `notify`）时，运行器读取源节点输出的 `_branch` 做严格相等匹配。
 - 校验：无规则且无默认分支 → warning；重复 branch、`in` 的 `value` 非数组、大小比较的 `value` 非数字、regex 非法、未知 op → error。
 
 ```json
@@ -106,20 +106,20 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 
 - `selector` 是变量路径；`compare` 默认 `eq`；`value` 为顶层比较值。
 - `branches` 每项 `{ name?, branch?, selector?, compare?, value?, output? }`（未写的 `selector`/`compare`/`value` 回退到顶层；`branch` 是 `name` 的别名）。
-- 按顺序匹配，命中第一条：顶层 `branch` 与 `_branch` 为分支名（如 `skip-send`）；`output` 为对象时其字段展开到输出顶层，同时 `data`/`value` 等于 `output`（未提供时为 null）。
+- 按顺序匹配，命中第一条：顶层 `branch` 与 `_branch` 为分支名（如 `skip-notify`）；`output` 为对象时其字段展开到输出顶层，同时 `data`/`value` 等于 `output`（未提供时为 null）。
 - 全部未命中：`branch`/`_branch` 为 `defaultBranch`（为空则 null）；`defaultOutput` 按同样规则展开为输出、`data`/`value`。
 - 示例：
 
 ```json
 {
-  "selector": "params.send_card",
+  "selector": "params.notify_mode",
   "compare": "eq",
-  "value": false,
+  "value": "off",
   "branches": [
-    { "name": "skip-send", "selector": "params.send_card", "compare": "eq", "value": false, "output": { "decision": "skip" } }
+    { "name": "skip-notify", "selector": "params.notify_mode", "compare": "eq", "value": "off", "output": { "decision": "skip" } }
   ],
-  "defaultBranch": "send",
-  "defaultOutput": { "decision": "send" }
+  "defaultBranch": "notify",
+  "defaultOutput": { "decision": "notify" }
 }
 ```
 

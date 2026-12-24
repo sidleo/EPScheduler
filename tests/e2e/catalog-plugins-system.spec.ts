@@ -254,7 +254,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     await expect(page.getByTestId('plugin-detail-drawer')).toHaveCount(0)
   })
 
-  test('内置 admin 系统管理插件：详情抽屉仅停用（无切换版本/卸载）→ 停用后 nav-system 消失、/system 重定向 /jobs、users/audits 404、内核/ext 正常；启用恢复页面与接口', async ({ page, request }) => {
+  test('内置 admin 系统管理插件：详情抽屉仅停用（无切换版本/卸载）→ 停用后 nav-settings 保留、/system 重定向 /settings、admin 内置分区消失并显示 settings-empty、users/audits 404、内核/ext 正常；启用恢复内置分区与接口', async ({ page, request }) => {
     const token = await apiLogin(request)
     const adminId = safeId('@epscheduler/plugin-admin')
     const adminPluginName = '@epscheduler/plugin-admin'
@@ -386,12 +386,12 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await uiLogin(page)
       await page.goto('/plugins')
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
-      // 9 内置概览与行（无外部时）
+      // 12 内置概览与行（无外部时）
       await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       const builtinGroup = page.getByTestId('plugin-group-builtin')
       const builtinToggle = page.getByTestId('plugin-builtin-toggle')
       await expect(builtinGroup).toBeVisible()
-      // 单一「内置插件」折叠组：默认折叠（9 行不在 DOM；无子分组 testid）
+      // 单一「内置插件」折叠组：默认折叠（12 行不在 DOM；无子分组 testid）
       await expect(builtinToggle).toBeVisible()
       await expect(builtinToggle).toContainText('内置插件')
       await expect(builtinToggle).toContainText('12 个')

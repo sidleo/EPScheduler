@@ -43,9 +43,9 @@ web/                 # 可选的扩展 Web 界面静态页面
 是私有 workspace 包（`@epscheduler/plugin-<name>`），导出供服务端组合根使用的内存内置
 插件实现。仓库内的外置/可安装插件位于 `plugins/external/feishu`
 （`@epscheduler/plugin-feishu`）。包名保持 `@epscheduler/plugin-*`。内置实现包不是可安装
-插件包，没有发布索引/tarball，也不能替代外部插件 bundle；内置插件元数据仍在
-`apps/server/src/builtin-manifest.ts`（12 个内置；`plugins` 与 `settings` 为无独立包目录的
-metadata-only 项）。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；admin 与
+插件包，没有发布索引/tarball，也不能替代外部插件 bundle；内置插件清单在
+`apps/server/src/builtin-manifest.ts` 中定义 11 个条目；`general` 在启动时动态加载并追加为第 12 个内置插件；`plugins` 与 `settings` 为无独立包目录的
+metadata-only 项。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；admin 与
 scheduler 插件代码位于 `plugins/builtin/admin` 与 `plugins/builtin/scheduler`。`packages/`
 只剩 `core`、`sdk` 与 `plugin-tooling`：`@epscheduler/plugin-tooling` 是插件编写/CLI 工具包
 （原 `plugin-kit`；`eps-plugin-check` 与 `eps-plugin-pack` 命令名不变），外部插件仓库应
@@ -81,7 +81,7 @@ scheduler 插件代码位于 `plugins/builtin/admin` 与 `plugins/builtin/schedu
 - `engines.epscheduler` 必填，且必须覆盖宿主版本。宿主在解析、安装和激活时都会强制校验它。
 - `epscheduler.apiVersion` 必填，且必须等于宿主支持的契约版本（v1 支持 `1`）。
 - `epscheduler.permissions` 是仅用于展示的自由文本披露标签列表。
-- `epscheduler.nodes` 是用于安装前检查的静态目录。只通过扩展运行时贡献 Web 页面、API 路由或 CLI 命令的插件可以省略它或设为空数组。存在时，激活时注册的每个节点 MUST 出现在其中，目录中声明的每个节点也必须被注册。重复的 code 无效。
+- `epscheduler.nodes` 是用于安装前检查的静态目录。只通过扩展运行时贡献 Web 页面、slots、API 路由、CLI 命令或设置分区的插件可以省略它或设为空数组。存在时，激活时注册的每个节点 MUST 出现在其中，目录中声明的每个节点也必须被注册。重复的 code 无效。
 - `epscheduler.requires` 是可选的插件 id（派生 id）依赖数组，通过 `PluginInfo.requires` 暴露（默认 `[]`）。
 
 一个包的发布索引条目 MUST 与这些 manifest 字段完全一致。索引、tarball 内 manifest 与运行时注册之间的任何不一致，在安装或激活时都是硬失败。
@@ -230,7 +230,7 @@ Web 页面由包的 `web/` 目录提供，位于 `/api/ext/assets/<pluginId>/*`�
 资源；宿主只提供 MIME 白名单内的类型（`html`、`js`、`css`、`json`、`svg`、
 `png`、`jpg`、`jpeg`、`ico`、`woff2`、`txt`），响应带
 `Cache-Control: no-cache`，拒绝路径穿越与符号链接，其余情况返回 404
-`not_found`。插件页面本身仅管理员可访问（其他角色看到无权限视图）；
+`not_found`。插件管理页本身仅管理员可访问（其他角色看到无权限视图）；
 `GET /api/plugins` 仍对所有已认证角色可读。控制台中的十二个内置插件全部以扁平列表放在单一可折叠的「内置插件」分组中，
 每次页面加载默认收起；其他插件直接渲染为扁平、始终可见的列表（无单独标题或分组），没有
 时显示轻量提示「还没有安装其他插件」。概览文案为「共 N 个插件（内置 M 个）」（有失败时
@@ -257,7 +257,7 @@ kind 之一，`pageId` 未声明时为 `null`，`pagePath` 为 `/ext/<pluginId>/
 的 slot 在引用页面缺失、页面组件（`web:<pageId>` 或显式 `component`）停用、或页面 `roles`
 不允许当前角色时省略；slot 自身非空 `roles` 也必须包含当前角色。admin 没有角色豁免。排序为
 slot 顺序 `run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`，再按
-`pluginDisplayName`、`pluginName`、`pluginId`、`id`（码点比较）。
+`pluginDisplayName`、`pluginName` 与 `id`（字符串比较）。
 
 **iframe 协议。** 外部 slot 以同源 iframe 承载（sandbox `allow-scripts allow-same-origin
 allow-forms allow-popups allow-downloads`，`referrerPolicy="no-referrer"`）。frame URL 为
@@ -305,7 +305,7 @@ slot；`job.settings.sections` 已定义、校验、角色门控并由 `GET /api
   是可选的配置对象，应用组件时与 `{epsPlugin: runtimeInfo}` 合并；内置插件的运行时信息
   带有 `builtin: true`、派生出的 id，并以宿主数据目录作为 `dir`/`dataDir`。在
   `init()` 与 `enable()` 时组件在子 fiber 中应用；`disable()` 时释放 fiber，并清除其全部
-  注册项（Web 页面、扩展路由、CLI 命令、宿主路由、设置分区与 id 认领）。没有 `component` 的内置
+  注册项（Web 页面、slots、扩展路由、CLI 命令、宿主路由、设置分区与 id 认领）。没有 `component` 的内置
   插件仅提供元数据（宿主已自行加载组件）。
 - `order` 是有限数值，用于在 `GET /api/plugins` 中排序内置插件（数值小者在前，默认
   1000，相同时按注册顺序）。内置插件排在已安装外部插件之前，外部插件按包名排序。
@@ -406,7 +406,7 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）：组件为 `schedulerPlugin`，配置
   `{tickMs, disabled}`；提供调度能力，启用时自启动 ticker、禁用再启用后自动恢复、dispose
-  时停止；没有 HTTP 路由。
+  时停止；没有 HTTP 路由。v1 不提供自定义 `ScheduleProvider` SPI：调度固定为内置的 `manual`、`cron`、`interval`、`date` kind；新增 kind 需要修改内置 scheduler 与 schema。
 - `@epscheduler/plugin-catalog`（id `catalog`，显示名「节点目录」，order 60，
   `canDisable: true`，`requires: ['nodes']`）：组件为 `catalogFeaturePlugin`；注册
   `/api/nodetypes*` 与 `/api/runtime-environments`。
@@ -423,8 +423,8 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
 `GET /api/plugins` 要求 `read`（所有已认证用户可读；匿名请求返回 401）；其余插件管理
 端点要求 `admin`。响应包含每个插件的 `source` 与 `error`，因此插件元数据与错误文本
 不得包含密钥。编译进控制台的 Web 页面与 CLI 命令模块独立于扩展注册：`apps/web` 提供
-jobs、runs、catalog、assets、plugins 与 admin 页面，`apps/cli` 提供 `jobs`（job）、`runs`（run）、
-`catalog`（nodetypes）与 `plugins`（plugin 命令组）模块。服务端通过 `registerWebPage`、`registerApiRoute`、
+jobs（含作业编辑器）、runs、backfill、alerts、catalog、assets/files、plugins 与 settings 页面；admin 没有编译页面或 `web:system` 组件。`apps/cli` 提供 `jobs`（job）、`runs`（run）、
+`catalog`（nodetypes）与 `plugins`（plugin 命令组）模块。服务端通过 `registerWebPage`、`registerSlot`、`registerApiRoute`、
 `registerCliCommand`、`registerHostRoute` 与 `registerSettings` 的贡献遵循上述扩展运行时规则。
 编译进 CLI 的模块元数据英文显示名为 `Jobs`、`Runs`、`Catalog` 与 `Plugins`。Web 与 CLI 布局见
 [architecture.md](architecture.zh-CN.md#web-与-cli-承载壳)，HTTP 结构见

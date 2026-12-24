@@ -21,8 +21,10 @@ This is the implementation baseline for the Cordis-based rewrite.
 ## Core services
 
 The kernel keeps only the services required to boot, authenticate, audit,
-extend and manage plugins; business services live in the split built-in
-feature plugins.
+extend and manage plugins. Built-in plugin packages expose and wire the
+business services, while their base implementations remain in
+`@epscheduler/core` (`admin` and `scheduler` were moved in full to
+`plugins/builtin/admin` and `plugins/builtin/scheduler`).
 
 | Service | Owner | Responsibility |
 |---|---|---|
@@ -45,6 +47,13 @@ feature plugins.
 | `ctx.scheduler` | `@epscheduler/plugin-scheduler` (scheduler built-in) | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
 | `ctx.alerts` | `@epscheduler/plugin-alerts` (alerts built-in) | Alert provider registry, aggregate read/freshness (`lastTickAt`/`stale`/`sources`) and ack dispatch; default `watchdogFile` provider; `ctx.alerts.registerProvider()` SPI |
 
+In this table, Owner identifies the kernel or built-in plugin package that
+exposes or wires the service at runtime; it does not mean the base
+implementation moved out of `@epscheduler/core`. Base implementations for
+nodes, assets, graph, jobs, runs, backfill and alerts remain in
+`packages/core/src`; `admin` and `scheduler` are the full-migration exceptions
+and live in `plugins/builtin/admin` and `plugins/builtin/scheduler`.
+
 The implementation may split these services across files or packages, but the
 names above are the public seam. Kernel routes are `GET /api/health`,
 `/api/auth/*`, `/api/plugins*`, `/api/ext/*`, `/api/system/info`,
@@ -63,9 +72,10 @@ and `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,a
 are private built-in implementation packages imported by `apps/server`
 (`@epscheduler/plugin-*` package names unchanged). The repository's
 external/installable plugin lives in `plugins/external/feishu`
-(`@epscheduler/plugin-feishu`). The built-in manifest still lists twelve
-built-ins; `plugins` and `settings` remain metadata-only entries without
-package directories. `@epscheduler/core` keeps only base service
+(`@epscheduler/plugin-feishu`). The built-in manifest defines eleven entries;
+`general` is loaded dynamically at startup and appended as the twelfth
+built-in, for twelve built-ins total. `plugins` and `settings` remain
+metadata-only entries without package directories. `@epscheduler/core` keeps only base service
 implementations and `feature-shared`; `plugins/builtin/admin` owns the admin
 plugin code and `plugins/builtin/scheduler` owns the scheduler plugin (including
 its class). `pnpm-workspace.yaml` includes `plugins/builtin/*` and
@@ -179,11 +189,12 @@ protocol and validation.
 
 ## Built-in plugins
 
-The composition root registers the twelve built-ins in memory from the single
+The composition root registers eleven built-ins in memory from the single
 declarative manifest `apps/server/src/builtin-manifest.ts` via
 `ctx.plugins.registerBuiltin(input)` with fields `name`, `version`,
 `displayName`, `description`, `permissions`, `nodes`, and optional
-`canDisable`, `component`, `config`, `order`, `requires` and `components`.
+`canDisable`, `component`, `config`, `order`, `requires` and `components`, and
+appends the dynamically loaded `general` node pack as the twelfth built-in.
 A built-in with a `component` is applied by the plugin manager in a child fiber
 (its `config` merged with `{epsPlugin}` runtime info, `builtin: true`) on
 `init()`/`enable()` and disposed on `disable()` or failure; all of its
@@ -406,7 +417,7 @@ and `secretRef` values never appear in drafts, revisions, YAML, audit or logs.
 Ordinary non-secret `defaultParams` remain plaintext there.
 
 Extensions are an in-memory registry served as `ctx.extensions`: active
-plugins register Web pages, extension API routes, CLI commands, settings
+plugins register Web pages, slots, extension API routes, CLI commands, settings
 sections and (for built-ins) full host routes against their runtime identity
 (`config.epsPlugin`), and the host tracks ownership of the derived plugin id.
 The registry is not persisted; registrations and id claims are removed when a
@@ -519,6 +530,10 @@ malformed/never-firing expression, `invalid_timezone` for an unknown timezone)
 without enabling or setting `nextRunAt` when invalid. The scheduler claims due
 cron occurrences transactionally, starts a real run with `triggerType: "cron"`,
 advances `nextRunAt`, and prevents duplicate firing of the same occurrence.
+
+v1 has no custom `ScheduleProvider` SPI. `ScheduleSpec` is fixed to the four
+built-in kinds `manual`, `cron`, `interval` and `date`; adding another kind
+requires changing the built-in scheduler and schema.
 
 ## Web and CLI shells
 
@@ -673,7 +688,7 @@ like other built-in pages. Personal scope applies to these files and runtime
 execution; it is not a sandbox against trusted plugin/server code.
 
 The Plugins page (`/plugins`, owned by the read-only `plugins` built-in and
-admin-only) has exactly one collapsible 内置插件 group containing all nine
+admin-only) has exactly one collapsible 内置插件 group containing all twelve
 built-in plugins as flat rows sorted by package name; the group starts
 collapsed on every page load (expansion state is local and not persisted) and
 uses an `aria-expanded`/`aria-controls` toggle. Other plugins render directly
@@ -710,8 +725,8 @@ never 步骤), action-verb buttons, errors that say what happened and the next
 step, secondary details in tooltips or advanced sections, and safety
 confirmations that state consequences and recoverability.
 
-The Vite demo mock (`VITE_USE_MOCK=true`) mirrors the core for the 13 mock
-plugins' `requires`, single built-in group/flat third-party list, component dependency resolution and
+The Vite demo mock (`VITE_USE_MOCK=true`) mirrors the core for the 16 mock
+plugins (12 built-in + 4 external), their `requires`, single built-in group/flat third-party list, component dependency resolution and
 checks, node in-use protection (with simplified seed data), plugin-level
 dependency validation, plugin settings listing (mock settings sections default
 to empty and can be injected for UI tests), extension page/slot normalization
@@ -885,13 +900,20 @@ exposes section metadata (title, description, referenced page url/path/label)
 to authenticated roles and only lists active plugins whose referenced Web
 component is enabled. Only install trusted plugins.
 
-Built-in plugins (general, nodes, assets, jobs, runs, scheduler, catalog,
-plugins and admin) are trusted host code loaded by the plugin manager or the
-composition root; only built-in owners may register full host routes. The
-read-only built-ins (general, nodes, plugins) cannot be disabled through the
-API; disableable built-ins (assets, jobs, runs, scheduler, catalog, admin) can
-be enabled or disabled, persist that choice in `builtin_plugin_state`, and
-lose their host routes and compiled console pages while disabled. Disabling a
+External slots are listed with strict page/slot role allowlists (admin has no
+bypass) and, when page-backed, render that plugin's Web page in the
+same-origin sandboxed iframe with the same trust rules; slots without a page
+are not mounted. Slots are removed with their owner, referenced-page
+unregistration, or disposer.
+
+Built-in plugins (general, nodes, assets, jobs, runs, backfill, alerts,
+scheduler, catalog, plugins, settings and admin) are trusted host code loaded
+by the plugin manager or the composition root; only built-in owners may
+register full host routes. The read-only built-ins (general, nodes, plugins,
+settings) cannot be disabled through the API; disableable built-ins (assets,
+jobs, runs, backfill, alerts, scheduler, catalog, admin) can be enabled or
+disabled, persist that choice in `builtin_plugin_state`, and lose their host
+routes and any compiled console pages while disabled. Disabling a
 built-in releases its derived plugin id: an external plugin with the same
 derived id but a different package name can take over only extension routes
 (`/api/ext/api/<id>/*`), iframe pages and CLI commands; it never takes over

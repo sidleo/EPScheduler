@@ -1,7 +1,8 @@
 /**
  * EPScheduler Web 契约类型。
- * 与 SDK 完全一致的核心 DTO 直接以 type-only 方式复用 packages/sdk/src/contract（及 services 中的
- * Backfill 与 RunListQuery 等共享契约），不做任何运行时导入；仅保留 Web 视图专用类型或需要更宽松兼容的别名。
+ * 与 SDK 完全一致的核心 DTO 以 type-only 方式复用 packages/sdk/src/contract.ts、extensions.ts 与 services.ts
+ * （services 仅引入 Backfill* 等共享 DTO；RunListQuery 由 Web 在 api/client.ts 本地定义，以匹配单值
+ * status/triggerType 的 HTTP 约束），不做任何运行时导入；仅保留 Web 视图专用类型或需要更宽松兼容的别名。
  * 浏览器端只读这些类型，不执行任何插件代码。
  */
 import type {

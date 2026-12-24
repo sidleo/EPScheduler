@@ -18,10 +18,28 @@ Job code, scripts and commands run in bounded child processes. That protects
 the scheduler event loop and allows cancellation, but it is not a sandbox for
 untrusted plugins.
 
+Extension providers registered through host SPIs execute in the host process
+with the server account's full privileges and trust:
+`SecretProvider` implementations run in `ctx.secrets` and can supply secret
+values; `TriggerProvider` implementations run in `ctx.triggers` and can start
+runs through `ctx.runner.startRun({triggerType: "plugin", ...})`;
+`AlertProvider` implementations run in `ctx.alerts` and can supply and
+acknowledge alert feeds. Registering any provider is equivalent to running
+trusted code in the host; tolerated provider failures are reliability handling,
+not a sandbox. Register providers only from trusted plugins.
+
+Node `output` and error messages are visible to authorized users and are not
+automatically redacted; logs scrub resolved `secretRef` strings, and run
+parameters/audit details mask secrets as documented in the API contract, but
+credentials must never be written to outputs or errors. Artifacts are only the
+explicit `output.artifacts` array; the host stores it verbatim, does not
+validate URLs or store files, and the Web console renders only explicit
+`http:`/`https:` URLs. There is no core artifact store under the data directory.
+
 ## Plugin extensions
 
 Plugin server code runs in the host process and is trusted once installed.
-Plugins can also contribute same-origin Web pages, server API routes
+Plugins can also contribute same-origin Web pages, slots, server API routes
 (`/api/ext/api/<pluginId>/*`), CLI commands (`/api/ext/cli/...`) and settings
 sections backed by their Web pages. The host
 authenticates each request, enforces the route's declared capability and
@@ -29,18 +47,21 @@ requires the CSRF header for cookie-authenticated writes; Bearer-authenticated
 writes are exempt. Plugin API routes and CLI commands execute in the host
 process with the plugin's full privileges.
 
-The server also ships nine built-in plugins: general, nodes, assets, jobs,
-runs, scheduler, catalog, plugins and admin. The server loads the general node
-pack directly; the component-based built-ins are loaded in-process by the
-plugin manager, and `plugins` is metadata-only. Only built-in plugins may
+The server also ships twelve built-in plugins: general, nodes, assets, jobs,
+runs, backfill, alerts, scheduler, catalog, plugins, settings and admin. The
+server loads the general node pack directly; the component-based built-ins are
+loaded in-process by the plugin manager, while `plugins` and `settings` are
+metadata-only entries (the compiled settings page belongs to `settings`). Only
+built-in plugins may
 register full host routes under `/api/*` (and public `/webhook/*`); the host
 enforces each route's declared capability and CSRF rules, except that
 explicitly public webhook routes skip authentication. Read-only
-built-ins (general, nodes, plugins) cannot be disabled; disableable built-ins
-(assets, jobs, runs, scheduler, catalog, admin) can be enabled or disabled,
-with the choice persisted in `builtin_plugin_state` (migration v2). Disabling
-one removes its host routes and compiled console page while the kernel and
-remaining plugins keep running. Dependencies declared in `requires` block
+built-ins (general, nodes, plugins, settings) cannot be disabled; disableable
+built-ins (assets, jobs, runs, backfill, alerts, scheduler, catalog, admin)
+can be enabled or disabled, with the choice persisted in
+`builtin_plugin_state` (migration v2). Disabling one removes its host routes
+and any compiled console page it owns while the kernel and remaining plugins
+keep running. Dependencies declared in `requires` block
 disabling a still-required plugin (409 `plugin.required_by`) and enabling with
 missing active dependencies (409 `plugin.dependency_unavailable`), without
 cascading.
@@ -99,15 +120,27 @@ embeds the page; UI and persistence remain plugin-owned.
 401) and exposes section metadata only for active plugins whose referenced Web
 page component is enabled; disabling the plugin or that component hides the
 section immediately.
-The Settings page (`/settings`) is available to every authenticated role only
-while the built-in `admin` plugin and its `web:system` component are enabled.
-Admins see built-in system sections; non-admins see only plugin settings
-sections and make no admin API calls. Hiding referenced external plugin pages
-from the main navigation is a UI convenience, not an access-control boundary:
-direct `/ext/<pluginId>/<pageId>` routes and iframe pages remain reachable
-while their plugin is active, and navigation fails open on settings errors or
-when the Settings page is unavailable. This integration adds no database, key
-or account migration.
+The Settings page (`/settings`) belongs to the always-active built-in
+`settings` plugin (`web:settings`, non-disableable) and is available to every
+authenticated role independently of `admin`; disabling `admin` removes only
+its `/api/users*` and `/api/system/audits` APIs and leaves the Settings page in
+place. Admins see built-in system sections plus plugin settings sections;
+non-admins see only plugin settings sections and make no admin API calls.
+Hiding referenced external plugin pages from the main navigation is a UI
+convenience, not an access-control boundary: direct `/ext/<pluginId>/<pageId>`
+routes and iframe pages remain reachable while their plugin is active, and
+navigation fails open on settings errors or when the Settings page is
+unavailable. This integration adds no database, key or account migration.
+
+Plugin slots are contributed through `ctx.extensions.registerSlot` and listed
+by `GET /api/ext/slots` only for active owners. A slot with a `pageId` is
+rendered from the referenced plugin Web page in the same-origin sandboxed
+iframe with the same trust rules as other plugin pages; slots without a page
+are not mounted. Page and slot `roles` allowlists are strict: an empty list
+allows every authenticated role, a non-empty list excludes everyone else, and
+admins get no bypass. Slots disappear when their owner is disabled, removed or
+cleared, when the referenced page is unregistered, or when their disposer
+runs; page/component/role gating hides them from listings and mounting.
 
 Personal code assets provide per-user API/runtime scoping, not a sandbox
 against trusted plugin or server code: plugins with server filesystem access
@@ -167,8 +200,10 @@ even after partial failures, so later startups do not recopy or resurrect
 deleted copies. Legacy files remain on disk but personal APIs never serve the
 base root; a summary is logged.
 
-Built-in console pages (jobs, runs, catalog, assets, plugins and admin) are compiled
-into the Web app and are trusted host code. `GET /api/plugins` is readable by
+Built-in console pages (jobs including its job editor, runs, backfill, alerts,
+catalog, assets/files, plugins and settings) are compiled into the Web app and
+are trusted host code; admin has no compiled page or `web:system` component
+and exposes only `/api/users*` and `/api/system/audits`. `GET /api/plugins` is readable by
 every authenticated role and exposes plugin metadata including `source`,
 `error`, `permissions`, `requires`, nodes and `components` (ids, labels,
 `requires` and state): do not put secrets or sensitive configuration in plugin
@@ -189,6 +224,13 @@ accounts and current migrations (v1–v3) create no account tables.
   or audit logs.
 - Credentials are passed to nodes by reference. Audit records redact keys
   whose names indicate secrets.
+- Secret references resolve in order from in-memory overrides
+  (`ctx.secrets.set`), registered `SecretProvider`s in registration order, then
+  `EPS_SECRET_*` environment variables; a throwing provider is skipped and
+  later providers/environment variables still resolve. `SecretProvider`s are
+  trusted host-process code. Resolved values are never persisted; read
+  surfaces and logs mask them as documented, while node `output` and error
+  messages are not automatically redacted.
 
 ## Release checks
 
@@ -199,7 +241,8 @@ Before a public release:
   business data;
 - verify the release artifacts with a clean clone;
 - review changes to the plugin installer, authentication, CSRF, file
-  extraction and subprocess handling.
+  extraction, subprocess handling, provider SPIs and extension slot/role
+  gating.
 
 ## Reporting a vulnerability
 

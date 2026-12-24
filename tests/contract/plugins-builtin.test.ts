@@ -1,9 +1,9 @@
 /**
- * 内置插件契约（task-50 / task-60 / task-63 / task-69 细分 9 内置）：
- * - 列表顺序：general → nodes → assets → jobs → runs → scheduler → catalog → plugins → admin → 外部 DB 插件按 name ASC
+ * 内置插件契约（12 内置，含 general、backfill、alerts、settings）：
+ * - 列表顺序：general → nodes → assets → jobs → runs → backfill → alerts → scheduler → catalog → plugins → settings → admin → 外部 DB 插件按 name ASC
  * - 全部内置：builtin:true、version/activeVersion 与 installedVersions 对应各自版本（general 1.2.2，其余内核内置 1.0.0）、enabled:true/status active、source/error null、installedAt ISO、
  *   requires 暴露（默认声明数组；nodes/general/plugins 等按目录），permissions/nodes（general 除外为 []）
- * - general/nodes/plugins canDisable:false 只读；assets/jobs/runs/scheduler/catalog/admin canDisable:true
+ * - general/nodes/plugins/settings canDisable:false 只读；assets/jobs/runs/backfill/alerts/scheduler/catalog/admin canDisable:true
  * - general 只读：enable/disable/rollback/remove 409 plugin.builtin_readonly；同名安装 409 plugin.builtin_name_reserved
  * - 外部插件 builtin:false/canDisable:true/requires []；system/info.plugins 与 active 条目数一致
  */
@@ -79,10 +79,10 @@ async function generalNodeCatalog(): Promise<any[]> {
   return res.body.items.filter((i: any) => String(i.code).startsWith('general.')).sort((a: any, b: any) => a.code.localeCompare(b.code))
 }
 
-describe('内置插件（细分 9 个）：general 只读与完整内置目录', () => {
-  it('/api/plugins 内置目录顺序/字段：9 个内置 general→nodes→assets→jobs→runs→scheduler→catalog→plugins→admin（无 workspace/metadata 占位），requires/canDisable/字段准确', async () => {
+describe('内置插件（12 个）：general 只读与完整内置目录', () => {
+  it('/api/plugins 内置目录顺序/字段：12 个内置 general→nodes→assets→jobs→runs→backfill→alerts→scheduler→catalog→plugins→settings→admin（无 workspace/metadata 占位），requires/canDisable/字段准确', async () => {
     const items = await listPlugins()
-    expect(items.length, '全新隔离实例应含 9 个内置').toBeGreaterThanOrEqual(BUILTIN_COUNT)
+    expect(items.length, '全新隔离实例应含 12 个内置').toBeGreaterThanOrEqual(BUILTIN_COUNT)
     expect(items.map((p: any) => p.name).slice(0, BUILTIN_COUNT), '内置顺序').toEqual(BUILTIN_NAMES)
     expect(items.find((p: any) => p.name === '@epscheduler/plugin-workspace'), '旧 workspace 内置应已移除').toBeFalsy()
     expect(items.filter((p: any) => p.builtin)).toHaveLength(BUILTIN_COUNT)
@@ -267,7 +267,7 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
       expect(beforeItems.map((p: any) => p.name)).toEqual(BUILTIN_NAMES)
       const beforeBuiltin = beforeItems[0]
       let counts = await activeInfoCount()
-      expect(counts.apiActive, '初始 9 个内置 active').toBe(BUILTIN_COUNT)
+      expect(counts.apiActive, '初始 12 个内置 active').toBe(BUILTIN_COUNT)
       expect(counts.infoPlugins, 'system/info.plugins 应包含内置 active 计数').toBe(counts.apiActive)
 
       const resolved = await admin().post('/api/plugins/resolve-bundle', { path: fixture.dir })
@@ -299,10 +299,10 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
       expect(Array.isArray(ext.nodes)).toBe(true)
       expect(afterInstall[0], '内置条目不受外部安装影响').toEqual(beforeBuiltin)
       counts = await activeInfoCount()
-      expect(counts.apiActive, '9 内置 + 外部 active').toBe(BUILTIN_COUNT + 1)
+      expect(counts.apiActive, '12 内置 + 外部 active').toBe(BUILTIN_COUNT + 1)
       expect(counts.infoPlugins).toBe(counts.apiActive)
 
-      // 停用外部 → 仅外部 disabled；内置保持 active，system/info 回到 9
+      // 停用外部 → 仅外部 disabled；内置保持 active，system/info 回到 12
       const dis = await admin().post('/api/plugins/disable', { name: extName })
       expect(dis.status, `停用外部插件：${describeResponse(dis)}`).toBe(200)
       const afterDisable = await listPlugins()
@@ -313,7 +313,7 @@ describe('内置插件（细分 9 个）：general 只读与完整内置目录',
       expect(counts.infoPlugins).toBe(BUILTIN_COUNT)
       expectErr(await admin().post('/api/plugins/disable', { name: BUILTIN }), 409, 'plugin.builtin_readonly', '外部停用后 general 仍只读')
 
-      // 启用外部 → active 10；卸载外部 → 回到仅 9 内置
+      // 启用外部 → active 13；卸载外部 → 回到仅 12 内置
       const en = await admin().post('/api/plugins/enable', { name: extName })
       expect(en.status, describeResponse(en)).toBe(200)
       counts = await activeInfoCount()

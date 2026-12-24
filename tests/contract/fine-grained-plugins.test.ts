@@ -1,6 +1,6 @@
 /**
  * 细粒度内置插件拆分契约（task-66 / task-69）：
- * - workspace 删除；内置 9：general→nodes→assets→jobs→runs→scheduler→catalog→plugins→admin → 外部按 name
+ * - 内置 12：general→nodes→assets→jobs→runs→backfill→alerts→scheduler→catalog→plugins→settings→admin → 外部按 name
  * - PluginInfo 含 requires（16 字段）；GET /api/plugins read（匿名 401、四角色 200）、写 admin-only
  * - 依赖启停：缺依赖 enable → 409 plugin.dependency_unavailable {name,requires,missing}；
  *   被依赖 disable → 409 plugin.required_by {name,id,dependents}（不级联）
@@ -124,7 +124,7 @@ describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', ()
       expect(res.body.items.filter((p: any) => p.builtin)).toHaveLength(BUILTIN_COUNT)
     }
 
-    // 系统计数：info.plugins 含 9 个 active 内置；stats.plugins 仅外部 DB 行（0）
+    // 系统计数：info.plugins 含 12 个 active 内置；stats.plugins 仅外部 DB 行（0）
     expect((await admin().get('/api/system/info')).body.plugins).toBe(BUILTIN_COUNT)
     expect((await admin().get('/api/system/stats')).body.plugins).toBe(0)
 
@@ -514,7 +514,7 @@ describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', ()
       expect((await ac.get('/api/ext/api/jobs/ping')).status).toBe(200)
       expect((await ac.get('/api/jobs')).status).toBe(404)
 
-      // 停用外部 → 释放 id；可启用内置 jobs/runs/scheduler 恢复；卸载外部 → 列表回到 9 内置
+      // 停用外部 → 释放 id；可启用内置 jobs/runs/scheduler 恢复；卸载外部 → 列表回到 12 内置
       const disExt = await setEnabled(ac, fixture.pluginName, false)
       expect(disExt.status, describeResponse(disExt)).toBe(200)
       externalEnabled = false
