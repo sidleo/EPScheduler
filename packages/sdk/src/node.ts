@@ -12,15 +12,39 @@ export interface NodeLogger {
   log(line: string): void
 }
 
-export interface SecretsService {
-  /** Resolve a secret by name. `secret://name`, `secret:name` and plain `name` are accepted. Values are never persisted or audited. */
+/**
+ * Read-only secret resolution facade exposed to nodes and hooks at runtime. It intentionally
+ * has no mutation/provider-registration capabilities; a live value is never persisted/audited.
+ */
+export interface SecretReader {
+  /** Resolve a secret by name. `secret://name`, `secret:name` and plain `name` are accepted. */
   get(name: string): string | undefined
   has(name: string): boolean
   /** Same as get() but throws when the secret is missing. */
   require(name: string): string
-  /** Register an in-memory secret (never persisted). */
+}
+
+/** Secret backend SPI registered through `ctx.secrets.registerProvider()`. */
+export interface SecretProvider {
+  id: string
+  label?: string
+  /** Return the secret for a normalized name (prefix stripped), or undefined when not found. */
+  get(name: string): string | undefined
+}
+
+export interface SecretProviderInfo {
+  id: string
+  label?: string
+}
+
+/** Host/plugin-facing secret service (`ctx.secrets`); nodes/hooks only receive SecretReader. */
+export interface SecretsService extends SecretReader {
+  /** Register an in-memory override secret (never persisted). */
   set(name: string, value: string): void
   delete(name: string): boolean
+  /** Register a read-only provider; returns an idempotent disposer. Providers are tried in registration order. */
+  registerProvider(provider: SecretProvider): () => void
+  listProviders(): SecretProviderInfo[]
 }
 
 export interface ProcessRunOptions {
@@ -157,7 +181,7 @@ export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeT
   /** Aborted on run cancellation, job timeout, node timeout, or when this node attempt settles (rejecting/cancelling detached subjob calls). */
   signal: AbortSignal
   logger: NodeLogger
-  secrets: SecretsService
+  secrets: SecretReader
   process: ProcessService
   /** Resolve relative asset paths safely under EPS_ASSETS_DIR (legacy/global scope; kept for compatibility). */
   assets: AssetsService

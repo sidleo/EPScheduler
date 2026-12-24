@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Button } from 'antd'
 import { BellOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
@@ -11,6 +11,7 @@ import { ToneTag } from '../components/StatusTag'
 import { useResource } from '../hooks/useResource'
 import { alertAckOf, alertKindLabel, alertKindTone, alertRunPath, alertSourceLabel, normalizeAlertsResponse } from '../utils/alerts'
 import { formatDateTime } from '../utils/format'
+import { ALERTS_POLL_INTERVAL_MS, startVisibilityPolling } from '../utils/polling'
 import { safeTestId } from '../utils/plugins'
 
 function AlertList({
@@ -130,13 +131,33 @@ export function AlertsPage() {
   const auth = useAuth()
   const canRun = auth.can('operator')
   const { message } = App.useApp()
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null)
   const alertsRes = useResource(
-    async (signal) => normalizeAlertsResponse(await api.getAlerts(signal)),
+    async (signal) => {
+      const normalized = normalizeAlertsResponse(await api.getAlerts(signal))
+      if (!signal.aborted) setLastRefreshedAt(new Date().toISOString())
+      return normalized
+    },
     [],
     { keepPreviousData: true },
   )
   const [ackingKey, setAckingKey] = useState<string | null>(null)
   const [ackError, setAckError] = useState<string | null>(null)
+  const ackingRef = useRef<string | null>(null)
+  ackingRef.current = ackingKey
+
+  // 页面可见时每 15 秒静默刷新；页面隐藏暂停，卸载清理；ack 进行中跳过自动刷新以免打断操作
+  const reloadAlerts = alertsRes.reload
+  useEffect(
+    () =>
+      startVisibilityPolling({
+        intervalMs: ALERTS_POLL_INTERVAL_MS,
+        onTick: () => {
+          if (ackingRef.current === null) reloadAlerts()
+        },
+      }),
+    [reloadAlerts],
+  )
 
   const data = alertsRes.data
   const active = data?.active ?? []
@@ -187,6 +208,12 @@ export function AlertsPage() {
         }
       />
 
+      <div className="inline-note alerts-refresh-meta" role="note" data-testid="alerts-refresh-meta">
+        <span>每 15 秒自动刷新（页面隐藏时暂停）</span>
+        <span data-testid="alerts-last-refreshed">
+          {lastRefreshedAt ? `最后刷新：${formatDateTime(lastRefreshedAt)}` : '最后刷新：尚未完成'}
+        </span>
+      </div>
       {data?.available && data.source && data.source !== 'none' && (
         <div className="inline-note alerts-source" role="note" data-testid="alerts-source">
           数据来源：{alertSourceLabel(data)}

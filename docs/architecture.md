@@ -30,19 +30,20 @@ feature plugins.
 | `ctx.events` | kernel | Server-sent-event fanout on `/api/events` for run, node, log and plugin updates |
 | `ctx.audit` | kernel | Append-only audit records with secret redaction |
 | `ctx.auth` | kernel | Users, sessions, password hashing, RBAC and CSRF checks; `/api/auth/*` |
-| `ctx.extensions` | kernel | In-memory registry for extension Web pages, settings sections, `/api/ext/api` routes, CLI commands and built-in host routes, gated by component state |
+| `ctx.extensions` | kernel | In-memory registry for extension Web pages (role allowlists), slots, settings sections, `/api/ext/api` routes, CLI commands and built-in host routes, gated by component state, page component state and role allowlists |
 | `ctx.plugins` | kernel | Built-in registration/component lifecycle, component-level enable/disable state and external package discovery, install, activation, rollback and health |
 | `ctx.api` | kernel | Fastify HTTP server, kernel/extension routes, dynamic host-route dispatcher, static Web hosting and SPA fallback |
 | `ctx.nodes` | nodes built-in | Node type registry; plugins register node definitions here; disabled node components are hidden |
-| `ctx.assets` | assets built-in | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
-| `ctx.graph` | jobs built-in | Graph normalization, job variable/reference analysis and validation (including secretRef rules) |
-| `ctx.jobs` | jobs built-in | Jobs, drafts, immutable revisions, publishing and version pins |
-| `ctx.secrets` | kernel (root bootstrap) | Credential reference resolution (`EPS_SECRET_*` / in-memory); loaded by the composition root, not owned by the disableable runs plugin; values never enter storage or audit |
+| `ctx.assets` | `@epscheduler/plugin-assets` (assets built-in) | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
+| `ctx.graph` | `@epscheduler/plugin-jobs` (jobs built-in) | Graph normalization, job variable/reference analysis and validation (including secretRef rules) |
+| `ctx.jobs` | `@epscheduler/plugin-jobs` (jobs built-in) | Jobs, drafts, immutable revisions, publishing and version pins |
+| `ctx.secrets` | kernel (root bootstrap) | `SecretsService`: in-memory overrides (`set`/`delete`) > registered `SecretProvider`s in registration order > `EPS_SECRET_*` env; provider errors skipped, duplicate ids 409 `secret_provider_conflict`. Nodes/hooks receive only a frozen read-only `SecretReader` (`get`/`has`/`require`); values never enter storage, logs or audit |
+| `ctx.triggers` | kernel (root bootstrap) | Trigger provider registry (`TriggerProvider` SPI: `registerProvider`/`list`); starts on mount, immediately starts providers registered while started, stops active providers in reverse registration order on shutdown/disposer, tolerates failures; duplicate ids 409 `trigger_provider_conflict`; providers start runs through `ctx.runner.startRun` with `triggerType: "plugin"` |
 | `ctx.process` | kernel (root bootstrap) | Bounded subprocess execution with process-tree termination; loaded by the composition root, independent of disableable runs |
-| `ctx.runner` | runs built-in | DAG execution, retries, per-node/downstream reruns (triggerType `rerun`, provenance, conservative prior-node reuse), timeouts, cancellation, hooks, resource gates and graceful shutdown (503 `runner_shutdown`) |
-| `ctx.backfill` | backfill built-in | Batch-run manager: plan, serial execution, cancel/cancelAll/dispose, abort signals, SQLite persistence (`backfill_records`/`backfill_items`), restart recovery and latest-50 in-memory view |
-| `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
-| `ctx.alerts` | alerts built-in | Alert provider registry, aggregate read/freshness (`lastTickAt`/`stale`/`sources`) and ack dispatch; default `watchdogFile` provider; `ctx.alerts.registerProvider()` SPI |
+| `ctx.runner` | `@epscheduler/plugin-runs` (runs built-in) | DAG execution, retries, per-node/downstream reruns (triggerType `rerun`, provenance, conservative prior-node reuse), timeouts, cancellation, hooks, resource gates and graceful shutdown (503 `runner_shutdown`) |
+| `ctx.backfill` | `@epscheduler/plugin-backfill` (backfill built-in) | Batch-run manager: plan, serial execution, cancel/cancelAll/dispose, abort signals, SQLite persistence (`backfill_records`/`backfill_items`), restart recovery and latest-50 in-memory view |
+| `ctx.scheduler` | scheduler built-in (still in `@epscheduler/core`) | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
+| `ctx.alerts` | `@epscheduler/plugin-alerts` (alerts built-in) | Alert provider registry, aggregate read/freshness (`lastTickAt`/`stale`/`sources`) and ack dispatch; default `watchdogFile` provider; `ctx.alerts.registerProvider()` SPI |
 
 The implementation may split these services across files or packages, but the
 names above are the public seam. Kernel routes are `GET /api/health`,
@@ -54,10 +55,19 @@ jobs; runs by runs; `/api/jobs/:code/backfill*` and `/api/backfills*` by
 backfill; `/api/alerts*` by alerts; node catalog and runtime environments by
 catalog; scheduler and settings have no routes; plugins is metadata-only).
 The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`;
-core feature modules are split into `feature-*.ts` (assets/jobs/runs/backfill/
-alerts/catalog/shared) with the plugin manager wiring metadata and config.
-`ctx.secrets` and `ctx.process` are bootstrapped at the composition root and
-are not disableable with the runs plugin.
+the six feature plugins are implemented in private workspace packages
+`packages/plugin-assets`, `plugin-jobs`, `plugin-runs`, `plugin-backfill`,
+`plugin-alerts` and `plugin-catalog` (`@epscheduler/plugin-*`), which export
+only the in-memory `*FeaturePlugin` implementations imported by `apps/server`;
+`@epscheduler/core` keeps base services plus `feature-shared`, while `admin`
+and `scheduler` remain in core. These workspace packages are not installable
+plugin bundles and do not allow external takeover of built-in host routes or
+compiled pages. The plugin manager wires manifest metadata/config to each
+component. `apps/server` build (and its `build:deps`) builds the six package
+`dist` outputs, and deployments must ship those `dist` directories alongside
+the server/core/sdk outputs. `ctx.secrets`, `ctx.process` and `ctx.triggers`
+are bootstrapped at the composition root and are not disableable with the runs
+plugin.
 
 ### Job variables, secretRef and masking
 
@@ -98,6 +108,56 @@ revisions and YAML contain `secretRef` definitions but no secret values from
 the secret store. Limits: ordinary non-secret `defaultParams` remain plaintext
 in drafts/revisions/YAML/`GET /api/jobs`; node `output` is not automatically
 masked — never put real credentials in plaintext defaults or outputs.
+
+### Secrets, triggers and extension slots
+
+`SecretReader` exposes only `get`/`has`/`require` over normalized names
+(`secret://name`, `secret:name`, plain `name`) and is the only facade injected
+into node/hook execution contexts. The host/plugin-facing `ctx.secrets`
+(`SecretsService extends SecretReader`) adds `set`/`delete`,
+`registerProvider({id, label?, get})` and `listProviders()`. Resolution is
+in-memory overrides > registered providers in registration order > environment
+`EPS_SECRET_<NORMALIZED_NAME>`; a provider returning a string wins, `undefined`
+falls through, and a throwing provider is tolerated/skipped. Invalid provider
+definitions return 400 `invalid_request`, duplicate ids 409
+`secret_provider_conflict`; the disposer is idempotent. Resolved values are
+never persisted, logged or audited and remain masked on read surfaces.
+
+`ctx.triggers` is a root service (`triggersPlugin`, not a disableable built-in).
+`TriggerProvider` is `{id, label?, description?, start?, stop?}`; invalid
+definitions return 400 `invalid_request` and duplicate ids 409
+`trigger_provider_conflict`. Registration returns an idempotent disposer that
+stops and removes the provider; `list()` returns `{id, label?, description?}` in
+registration order. Providers are started on mount, immediately when registered
+while started, and stopped in reverse registration order on shutdown (failures
+are logged/tolerated; app shutdown calls `triggers.stop()`). Providers create
+runs through `ctx.runner.startRun({triggerType: "plugin", ...})`; there is no
+HTTP trigger-provider endpoint. `GET /api/runs?triggerType=plugin` and
+`ctx.runner.listRuns({triggerType: "plugin"})` are supported.
+
+`ctx.extensions.registerSlot(owner, {id, slot, title?, pageId?, roles?,
+description?})` registers in-memory slots of three kinds:
+`run.detail.actions`, `run.artifact.renderer` and
+`job.settings.sections`. `GET /api/ext/slots` returns role-gated
+`PluginSlotInfo` items (anonymous 401, `read` for all four roles), ordered by
+kind then display/plugin/id; a slot is hidden when its owner is inactive, its
+referenced page/component is missing or disabled, or page/slot role allowlists
+exclude the caller (admin has no bypass). `GET /api/ext/ui` (and the identical
+alias `GET /api/ext/pages`) likewise filters external pages by role allowlists
+and enabled page components. Invalid contributions return 422
+`plugin.extension_invalid`, duplicate slot ids 409 `plugin.extension_conflict`;
+slots are removed with the owner, referenced page removal or disposer.
+External slots render same-origin in a sandboxed iframe whose URL is
+`<pagePath>?slot=<kind>&jobCode=<jobCode>&runSeq=<runSeq>`; the host posts
+`eps:slot:context` on load and accepts `eps:slot:action` only from the same
+origin and that iframe, with `rerun-node`, `open-url` (http/https) and
+`navigate` (safe internal path) payloads. The Web host mounts
+`run.detail.actions` and `run.artifact.renderer` on the run detail page
+(built-in React contributions `node-rerun-actions`/`artifact-card` share the
+same kinds); `job.settings.sections` is validated/listed/role-gated and has
+protocol definitions but no host mount yet. See
+[plugin-spec.md](plugin-spec.md#extension-slots-and-roles) for the exact
+protocol and validation.
 
 ## Built-in plugins
 
@@ -450,16 +510,24 @@ Business pages are compiled React pages registered in
 - runs: `/runs` (navigation, order 20) and `/runs/:jobCode/:runSeq` (not in
   navigation), owned by the disableable `runs` plugin (`web:runs`,
   `web:run-detail`, `api:runs`); the list has a **仅顶层运行** (`rootOnly`)
-  toggle, the detail page links a child run to its parent run/node and lists
-  its child job runs, offers node/downstream rerun with optional parameter
-  overrides, marks reused nodes (`复用自 #N`) and warns about stale reuse for
-  `scope: "node"` downstream nodes, and shows explicit output artifacts;
+  toggle plus status (`status`) and trigger-type (`triggerType`, legacy
+  `trigger_type` normalized on change) filters synced to URL query params
+  (changing a filter resets `page` to 1; auto-refresh defaults on), the detail
+  page links a child run to its parent run/node and lists its child job runs,
+  offers node/downstream rerun with optional parameter overrides, marks reused
+  nodes (`复用自 #N`) and warns about stale reuse for `scope: "node"` downstream
+  nodes, shows explicit output artifacts, and mounts external/built-in
+  `run.detail.actions` and `run.artifact.renderer` slots;
 - backfill: `/batch-runs` (批量运行, navigation order 22; internal page id
   remains `backfill`, owned by the disableable `backfill` plugin; component
   `web:batch-runs` requires `api:backfill`; legacy `/backfill` redirects to
   `/batch-runs` preserving query string and hash);
 - alerts: `/alerts` (告警中心, navigation order 24, owned by the disableable
-  `alerts` plugin; component `web:alerts`, internal page id `alerts`);
+  `alerts` plugin; component `web:alerts`, internal page id `alerts`); while
+  visible, the page silently refreshes every 15 seconds (`ALERTS_POLL_INTERVAL_MS`
+  / `startVisibilityPolling`), pauses when hidden and resumes when visible,
+  cleans up on unmount, skips automatic refreshes while an ack is in flight,
+  keeps the manual refresh control and shows `最后刷新` time;
 - catalog: `/catalog` (navigation, order 30);
 - assets: `/files` (navigation label 文件管理, order 35, all authenticated roles,
   owned by the disableable `assets` plugin; internal page id `files`, component
@@ -544,9 +612,23 @@ example an `accounts` section).
 Pages reached by a disallowed role render the page's own no-permission view.
 `/jobs/new` is a new-draft mode: it starts from a local blank draft, and saving
 creates the job, updates it and navigates to `/jobs/:code`. External plugin
-pages are listed by `GET /api/ext/ui` and rendered in the iframe host;
-unavailable external pages use the same fallback, and entries disappear
-immediately when the plugin or its web component is disabled.
+pages (including `PluginWebPageInfo.roles` allowlists; empty means all
+authenticated roles, non-empty is strict with no admin bypass) are listed by
+`GET /api/ext/ui` / `GET /api/ext/pages`, filtered server-side by role and
+rendered in the iframe host; the Web shell additionally hides disallowed
+navigation entries, rejects direct `/ext/<pluginId>/<pageId>` access with a
+no-permission view without rendering the iframe, excludes the page from
+landing fallback, and refreshes after role/plugin changes. Unavailable or
+disallowed external pages use the same fallback, and entries disappear
+immediately when the plugin, its web component or role access changes.
+External slots use the same-origin iframe + `postMessage` protocol described
+under Secrets, triggers and extension slots; the host mounts
+`run.detail.actions`/`run.artifact.renderer` on the run detail page (the
+`job.settings.sections` kind is listed and role-gated but has no mount yet).
+Web DTOs are imported type-only from the SDK contract (`api/types.ts`, no
+runtime SDK import); the Vite mock reuses shared pure helpers (job variables,
+backfill, extension page/slot normalization, `isRunStatus`/`isTriggerType`,
+etc.) instead of duplicating validation logic.
 
 The 文件管理 page (`/files`, navigation order 35) is owned by the `assets`
 built-in through component `web:files` (requiring `api:assets`), visible to
@@ -609,9 +691,12 @@ confirmations that state consequences and recoverability.
 The Vite demo mock (`VITE_USE_MOCK=true`) mirrors the core for the 13 mock
 plugins' `requires`, single built-in group/flat third-party list, component dependency resolution and
 checks, node in-use protection (with simplified seed data), plugin-level
-dependency validation, and plugin settings listing (mock settings sections
-default to empty and can be injected for UI tests); mock business API routes
-remain ungated for demo purposes.
+dependency validation, plugin settings listing (mock settings sections default
+to empty and can be injected for UI tests), extension page/slot normalization
+and role filtering, and runs `status`/`triggerType` filtering; it imports
+shared pure helpers from `utils` (job variables, backfill, extension
+pages/slots, format guards) rather than re-implementing them. Mock business API
+routes remain ungated for demo purposes.
 
 **CLI (`apps/cli`).** The shell keeps `serve`, `login`, `health`, the global
 `--server`/`--token` options, HTTP/output helpers, the `ext` host

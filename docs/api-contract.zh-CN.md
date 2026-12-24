@@ -39,7 +39,7 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
 | 公开：`/api/health`、`POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/change-password`（任意活跃会话；仅本人密码） | ✓ | ✓ | ✓ | ✓ |
 | 读取作业、修订、节点类型、运行、日志、事件、系统信息/统计 | ✓ | ✓ | ✓ | ✓ |
-| 读取扩展目录/UI/设置/命令与扩展静态资源（`/api/ext/ui`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`） | ✓ | ✓ | ✓ | ✓ |
+| 读取扩展目录/UI/slots/设置/命令与扩展静态资源（`/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`） | ✓ | ✓ | ✓ | ✓ |
 | 创建/读取/更新/删除自己的个人代码资产（`/api/assets/code*`，仅本人作用域） | ✓ | ✓ | ✓ | ✓ |
 | 调用扩展 API/CLI 路由（按各自声明的 capability 校验） | ✓ | ✓ | ✓ | ✓ |
 | 启动 test/real 运行、停止运行、重试失败运行 | | ✓ | ✓ | ✓ |
@@ -63,7 +63,7 @@ Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token
 | `GET /api/health`、`/api/auth/*` | 内核（`ctx.auth` / `ctx.api`） | 始终可用 |
 | `GET /api/plugins` | 内核（`ctx.plugins`） | `read`；匿名 401 |
 | `/api/plugins/*` 管理与解析、上传端点 | 内核（`ctx.plugins`） | `admin`；始终可用 |
-| `/api/ext/ui`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`、`/api/ext/api/*`、`/api/ext/cli/*` | 内核（`ctx.extensions`） | 路由始终存在；贡献项随插件生命周期生效 |
+| `/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`、`/api/ext/api/*`、`/api/ext/cli/*` | 内核（`ctx.extensions`） | 路由始终存在；贡献项随插件生命周期、组件状态与角色白名单生效 |
 | `/api/system/info`、`/api/system/stats`、`GET /api/events` | 内核（`ctx.api`） | 始终可用 |
 | `/api/assets/code`（`GET`/`PUT`/`DELETE`，`read`）、`/api/assets/code/files`（`GET`，`read`） | 内置 `@epscheduler/plugin-assets`（id `assets`） | 可停用且受 `api:assets` 门控；停用期间对所有调用者 404；每个用户只能访问自己的个人作用域 |
 | `/api/jobs*`、`/api/transfer/import/*`、`/webhook/:token`、`/api/webhooks/:token`、`/api/hooks/:token` | 内置 `@epscheduler/plugin-jobs`（id `jobs`，requires `nodes`、`assets`） | 可停用；停用期间 404；`runs` 停用而 `jobs` 启用时公开 webhook 返回 409 `plugin.dependency_unavailable` |
@@ -250,7 +250,7 @@ interface Issue {
 
 - `key` 必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`；重复 key 被拒绝。以下保留名不能声明：内置变量（`date`、`sdate`、`yesterday`、`edate`、`today_dash`、`yyyymm`、`yyyy`、`mm`、`dd`、`now`、`ts`、`job_code`、`run_seq`、`trigger_type`）、命名空间 `params`、`run`、`_eps`，以及图中任意节点键。
 - `type` 必须是 `string`、`number`、`boolean` 或 `json`；`required` 与 `secret` 为可选布尔值；`description` 为可选字符串。
-- `secretRef` 是可选的服务器密钥名，通过 `ctx.secrets.require(ref)` 解析（会规范化 `secret://`/`secret:` 前缀；环境变量形式为 `EPS_SECRET_<NORMALIZED_NAME>`）。它必须是非空、无空白或控制字符的字符串，隐含 `secret: true`，仅支持 `type: "string"`，且声明 `secret: true` 时必须提供。`secretRef` 变量不得在 `defaultParams` 中有明文条目。
+- `secretRef` 是可选的服务器密钥名，通过 `ctx.secrets.require(ref)` 解析（会规范化 `secret://`/`secret:`/裸名称；环境变量形式为 `EPS_SECRET_<NORMALIZED_NAME>`）。解析优先级为内存覆盖（`ctx.secrets.set`）> 按注册顺序的 `SecretProvider` > `EPS_SECRET_*` 环境变量；provider 返回 `string | undefined`，抛错的 provider 被跳过并继续尝试后续 provider/环境。节点与钩子只拿到冻结的只读 `SecretReader`（`get`/`has`/`require`）；`set`/`delete`/`registerProvider`/`listProviders` 仅在宿主/插件侧 `ctx.secrets` 上（`SecretProvider` SPI，重复 id 返回 409 `secret_provider_conflict`）。它必须是非空、无空白或控制字符的字符串，隐含 `secret: true`，仅支持 `type: "string"`，且声明 `secret: true` 时必须提供。`secretRef` 变量不得在 `defaultParams` 中有明文条目。
 - 普通变量存在 `defaultParams[key]` 时，其值必须严格匹配声明类型：`string` 要求字符串，`number` 要求有限数字，`boolean` 要求布尔值，`json` 接受任意 JSON 值（含 `null`、数组与对象）。不做隐式字符串/数字转换。
 - 引用仍使用 `${params.key}` 与 `${key}` 语法（可解析时支持嵌套路径）。已在 `variableDefs` 声明的 key 即使没有 `defaultParams` 条目也算已定义；引用未声明的参数/节点/内置变量仍在校验时报告 `unknown_variable`。
 
@@ -284,14 +284,17 @@ type RunStatus =
 type NodeStatus =
   | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled"
 type RunTriggerType =
-  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill"
+  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill" | "plugin"
 type RerunScope = "node" | "downstream"
 ```
 
 - `POST /api/jobs/:code/runs` 请求体 `{mode: "test" | "real", params?: object}` → 201 `RunDetail`。运行异步执行；请轮询或订阅 `/api/events`。
-- `GET /api/runs?jobCode=&page=&size=` → `{items: RunSummary[], total, page, size}`。由
+- `GET /api/runs?jobCode=&status=&triggerType=&page=&size=` → `{items: RunSummary[], total, page, size}`。由
   `general.job_call`/`general.foreach` 同步调用创建的运行带有 `parentJobCode`、
-  `parentRunSeq` 与 `parentNodeKey`；顶层运行与历史运行这三个字段均为 `null`。可选树筛选：
+  `parentRunSeq` 与 `parentNodeKey`；顶层运行与历史运行这三个字段均为 `null`。可选过滤：
+  - `status` 按单个状态过滤（`pending`、`running`、`success`、`failed`、`cancelled`）；`triggerType` 按单个触发值过滤（`manual_test`、`manual_real`、`cron`、`webhook`、`retry`、`rerun`、`backfill`、`plugin`），并接受别名 `trigger_type`。只接受单值：逗号列表、重复查询键、未知值或非字符串返回 400 `invalid_request`（空值忽略）。过滤可与 `jobCode`、`rootOnly` 及父对参数组合，并影响 `items`/`total`。`triggerType: "plugin"` 的运行由已注册的 trigger provider 通过 `ctx.runner.startRun({triggerType: "plugin", ...})` 内部创建（没有 `/api/triggers` HTTP 端点；手动启动端点仍只创建 `manual_test`/`manual_real`）。
+  - SDK `ctx.runner.listRuns` 的 `status` 还接受单值或数组（空数组=不按状态过滤）；非法数组/值以 400 `invalid_request` 拒绝。HTTP 列表只接受单值。
+  可选树筛选：
   - `parentJobCode` 与 `parentRunSeq` 必须成对提供，只返回该父运行的子运行；同时提供
     `jobCode` 时匹配被列出运行自身的作业 code。
   - `rootOnly=1`（或 `true`）只返回顶层运行（`parentJobCode` 为 `null`），不能与
@@ -870,15 +873,8 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 使用 Cookie 认证的写请求都需要 `x-csrf-token`；使用 Bearer 认证的写请求免
 CSRF。
 
-- `GET /api/ext/ui` → 200 `{items: PluginWebPageInfo[]}`，按注册顺序返回。每个
-  页面包含 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、
-  `id`、`label`、`title`（默认取 `label`）、`path`（`/ext/<pluginId>/<pageId>`）
-  与 `url`（`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`）。这些是通过
-  `ctx.extensions.registerWebPage` 注册的页面；内置控制台页面（jobs、runs、catalog、
-  assets、plugins 与 admin）编译在 Web 应用中，不会出现在这里。Web 控制台为每个页面渲染
-  导航入口，并在 iframe 中加载 `url`；插件生命周期变化后刷新列表，页面不可用或插件
-  停用时重定向到当前用户第一个可用页面，没有可用页面时显示内核空态。`web:<pageId>`
-  组件停用的页面会被过滤。
+- `GET /api/ext/ui` 与 `GET /api/ext/pages` → 200 `{items: PluginWebPageInfo[]}`（两者响应一致），按注册顺序返回，并在服务端按当前登录角色过滤。每个页面字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`label`、`title`（缺省为 `label`）、`roles`（规范化白名单数组；`[]` 表示所有已认证角色）、`path`（`/ext/<pluginId>/<pageId>`）与 `url`（`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`）。这些是通过 `ctx.extensions.registerWebPage` 注册的页面；内置控制台页面（jobs、runs、backfill、alerts、catalog、assets、plugins、settings、admin）编译进 Web，不在此列出。`roles` 为可选 `Role[]` 白名单（`admin`、`editor`、`operator`、`viewer`）；省略或空数组表示所有已登录角色，非空为严格白名单（admin 不绕过）；非法/非数组在页面注册时返回 422 `plugin.extension_invalid`；重复角色去重并保留顺序。仅列出活动插件且 `web:<pageId>` 组件启用、且 `roles` 允许当前角色的页面；Web 控制台对无权限角色隐藏导航入口、直达 `/ext/<pluginId>/<pageId>` 显示无权限视图（不渲染 iframe）、从落地页兜底中排除，并在插件生命周期/角色切换后刷新。`GET /api/ext/assets/*` 不是角色门控页面列表；页面仍在宿主角色检查通过后才在已登录 iframe 中加载。
+- `GET /api/ext/slots` → 200 `{items: PluginSlotInfo[]}`（已认证 `read`；匿名 401；四种角色 200；无查询参数）。每项字段为 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、`id`、`slot`（`run.detail.actions` | `run.artifact.renderer` | `job.settings.sections`）、`title`、`description`、`pageId`（`string | null`）、`pagePath`（`/ext/<pluginId>/<pageId>` 或 `null`）与 `roles`。排序为 slot 顺序（`run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`），再按 `pluginDisplayName`、`pluginName`、`pluginId`、`id`。仅列出活动 owner 的 slot；带 `pageId` 的 slot 在引用页面缺失、页面 Web 组件停用或当前角色不被页面 `roles` 允许时省略；slot 自身非空 `roles` 白名单也必须包含当前角色（空数组表示所有已认证角色；admin 不绕过）。非法贡献在注册时返回 422 `plugin.extension_invalid`；同一插件内重复 id 返回 409 `plugin.extension_conflict`。owner 清理/停用/卸载、引用页面注销或 disposer 调用时 slot 被移除。注册字段与 iframe `postMessage` 协议见 [docs/plugin-spec.md](plugin-spec.zh-CN.md#扩展运行时)。
 - `GET /api/ext/commands` → 200 `{items: PluginCliCommandInfo[]}`，按注册顺序
   返回，包含 `pluginId`、`pluginName`、`pluginVersion`、`pluginDisplayName`、
   `name`、`summary` 与 `usage`。`cli:<name>` 组件停用的命令会被过滤。
@@ -1103,7 +1099,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。
 - **反向代理。** 仅当请求经由受信任的反向代理到达时才设置 `EPS_TRUST_PROXY=1`（或 Fastify 接受的受信任代理 CIDR/列表），以便登录节流与审计记录使用真实的客户端 IP。成功登录会清除该用户与来源 IP 的失败计数桶。
-- **作业变量敏感值。** `secretRef` 变量通过 `ctx.secrets`（`EPS_SECRET_*` / 内存密钥）解析真实凭据；`runs.params_json` 只保存 `secret://<ref>` 标记，草稿、修订与 YAML 不含密钥值。明文默认值/覆盖会被拒绝，读取面/日志/`run.start` 审计/批量运行响应把值掩码为 `'***'`；节点 `output` 不会自动脱敏，普通非敏感 `defaultParams` 仍为明文。详见[作业变量](#作业变量)。
+- **作业变量敏感值。** `secretRef` 变量通过 `ctx.secrets`（内存覆盖 > 已注册 `SecretProvider` > `EPS_SECRET_*`）解析真实凭据；`runs.params_json` 只保存 `secret://<ref>` 标记，草稿、修订与 YAML 不含密钥值。明文默认值/覆盖会被拒绝，读取面/日志/`run.start` 审计/批量运行响应把值掩码为 `'***'`；节点 `output` 不会自动脱敏，普通非敏感 `defaultParams` 仍为明文。详见[作业变量](#作业变量)。
 - **子进程节点** 以服务账号与服务器环境运行。资产根目录与工作目录检查用于防止配置导致的意外路径逃逸；它们不是操作系统沙箱。
 
 ## 旧版兼容性

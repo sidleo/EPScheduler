@@ -20,6 +20,7 @@ import { formatDateTime } from '../utils/format'
 import { describePermission } from '../utils/permissions'
 import { InstallWizard } from './plugins/InstallWizard'
 import { invalidateUiExtensionPagesCache } from '../utils/extensionPages'
+import { invalidateUiExtensionSlotsCache } from '../utils/extensionSlots'
 import { invalidatePluginCatalogCache } from '../utils/pluginCatalog'
 import { invalidatePluginSettingsCache } from '../utils/pluginSettings'
 import {
@@ -124,6 +125,7 @@ export function PluginsPage() {
           const info = enable ? await api.enablePlugin(plugin.name) : await api.disablePlugin(plugin.name)
           replacePlugin(info)
           invalidateUiExtensionPagesCache()
+          invalidateUiExtensionSlotsCache()
           invalidatePluginCatalogCache()
       invalidatePluginSettingsCache()
           message.success(enable ? `已启用插件「${label}」` : `已停用插件「${label}」`)
@@ -160,6 +162,7 @@ export function PluginsPage() {
       const info = await api.rollbackPlugin(rollbackTarget.name, rollbackVersion)
       replacePlugin(info)
       invalidateUiExtensionPagesCache()
+          invalidateUiExtensionSlotsCache()
       invalidatePluginCatalogCache()
       invalidatePluginSettingsCache()
       message.success(`已将插件「${pluginDisplayName(rollbackTarget)}」切换到版本 v${rollbackVersion}`)
@@ -185,6 +188,7 @@ export function PluginsPage() {
     try {
       await api.removePlugin(removeTarget.name)
       invalidateUiExtensionPagesCache()
+          invalidateUiExtensionSlotsCache()
       invalidatePluginCatalogCache()
       invalidatePluginSettingsCache()
       message.success(`已卸载插件「${pluginDisplayName(removeTarget)}」`)
@@ -216,6 +220,7 @@ export function PluginsPage() {
       invalidatePluginCatalogCache()
       invalidatePluginSettingsCache()
       invalidateUiExtensionPagesCache()
+          invalidateUiExtensionSlotsCache()
       message.success(`已${nextEnabled ? '启用' : '停用'}组件「${component.label}」`)
     } catch (err) {
       message.error(pluginErrorMessage(err), 6)
@@ -733,6 +738,7 @@ export function PluginsPage() {
         onClose={() => setWizardOpen(false)}
         onInstalled={() => {
           invalidateUiExtensionPagesCache()
+          invalidateUiExtensionSlotsCache()
           invalidatePluginCatalogCache()
       invalidatePluginSettingsCache()
           reload()

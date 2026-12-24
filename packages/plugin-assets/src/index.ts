@@ -1,7 +1,13 @@
 import type { Component, Context } from 'cordis'
-import { assetsPlugin } from './assets.js'
-import { ERR } from './errors.js'
-import { asObject, hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig, type CodeAssetsService } from './feature-shared.js'
+import {
+  ERR,
+  asObject,
+  assetsPlugin,
+  hostRuntime,
+  requireBuiltinOwner,
+  type BuiltinFeatureConfig,
+  type CodeAssetsService,
+} from '@epscheduler/core'
 
 /** Built-in assets plugin (`@epscheduler/plugin-assets`, id assets, canDisable true): assets service + /api/assets/code. */
 export const assetsFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -46,3 +52,5 @@ export const assetsFeaturePlugin: Component<BuiltinFeatureConfig> = {
 
   },
 }
+
+export default assetsFeaturePlugin

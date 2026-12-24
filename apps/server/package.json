@@ -17,15 +17,22 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "dev": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsx src/index.ts",
+    "dev": "pnpm run build:deps && tsx src/index.ts",
     "start": "node dist/index.js",
-    "build": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsc -p tsconfig.json",
-    "typecheck": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && tsc --noEmit -p tsconfig.json",
-    "test": "vitest run --root ../.. apps/server/tests"
+    "build": "pnpm run build:deps && tsc -p tsconfig.json",
+    "typecheck": "pnpm run build:deps && tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --root ../.. apps/server/tests",
+    "build:deps": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-general build && pnpm --filter @epscheduler/plugin-assets build && pnpm --filter @epscheduler/plugin-jobs build && pnpm --filter @epscheduler/plugin-runs build && pnpm --filter @epscheduler/plugin-backfill build && pnpm --filter @epscheduler/plugin-alerts build && pnpm --filter @epscheduler/plugin-catalog build"
   },
   "dependencies": {
     "@epscheduler/core": "workspace:*",
+    "@epscheduler/plugin-alerts": "workspace:*",
+    "@epscheduler/plugin-assets": "workspace:*",
+    "@epscheduler/plugin-backfill": "workspace:*",
+    "@epscheduler/plugin-catalog": "workspace:*",
     "@epscheduler/plugin-general": "workspace:*",
+    "@epscheduler/plugin-jobs": "workspace:*",
+    "@epscheduler/plugin-runs": "workspace:*",
     "@epscheduler/sdk": "workspace:*",
     "cordis": "4.0.0-rc.16",
     "fastify": "^5.6.2"

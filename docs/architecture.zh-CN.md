@@ -27,19 +27,20 @@
 | `ctx.events` | 内核 | `GET /api/events` 上面向运行、节点、日志与插件更新的服务端事件（SSE）扇出 |
 | `ctx.audit` | 内核 | 带密钥脱敏的仅追加审计记录 |
 | `ctx.auth` | 内核 | 用户、会话、口令哈希、RBAC 与 CSRF 校验；`/api/auth/*` |
-| `ctx.extensions` | 内核 | 扩展 Web 页面、设置分区、`/api/ext/api` 路由、CLI 命令与内置宿主路由的内存态注册表，受组件状态门控 |
+| `ctx.extensions` | 内核 | 扩展 Web 页面（角色白名单）、slot、设置分区、`/api/ext/api` 路由、CLI 命令与内置宿主路由的内存态注册表，受组件状态、页面组件状态与角色白名单门控 |
 | `ctx.plugins` | 内核 | 内置插件注册/组件生命周期、组件级启停状态，以及外部插件包发现、安装、激活、回滚与健康状态 |
 | `ctx.api` | 内核 | Fastify HTTP 服务器、内核/扩展路由、动态宿主路由分发、静态 Web 托管与 SPA 回退 |
 | `ctx.nodes` | 内置 nodes | 节点类型注册表；插件在此注册节点定义；停用的节点组件会被隐藏 |
-| `ctx.assets` | 内置 assets | `EPS_ASSETS_DIR` 下的旧版共享资产作用域，以及用于代码/脚本编辑、文件管理与运行时执行的按用户个人作用域（`users/<userId>/`） |
-| `ctx.graph` | 内置 jobs | 图归一化、作业变量/引用分析及校验（含 secretRef 规则） |
-| `ctx.jobs` | 内置 jobs | 作业、草稿、不可变修订、发布与版本钉住 |
-| `ctx.secrets` | 内核（根引导） | 凭据引用解析（`EPS_SECRET_*` / 内存）；由组合根加载，不归可停用的 runs 插件所有；值永不进入存储或审计 |
+| `ctx.assets` | `@epscheduler/plugin-assets`（内置 assets） | `EPS_ASSETS_DIR` 下的旧版共享资产作用域，以及用于代码/脚本编辑、文件管理与运行时执行的按用户个人作用域（`users/<userId>/`） |
+| `ctx.graph` | `@epscheduler/plugin-jobs`（内置 jobs） | 图归一化、作业变量/引用分析及校验（含 secretRef 规则） |
+| `ctx.jobs` | `@epscheduler/plugin-jobs`（内置 jobs） | 作业、草稿、不可变修订、发布与版本钉住 |
+| `ctx.secrets` | 内核（根引导） | `SecretsService`：内存覆盖（`set`/`delete`）> 按注册顺序的 `SecretProvider` > `EPS_SECRET_*` 环境变量；provider 抛错被跳过，重复 id 返回 409 `secret_provider_conflict`。节点/钩子只收到冻结只读 `SecretReader`（`get`/`has`/`require`）；值永不进入存储、日志或审计 |
+| `ctx.triggers` | 内核（根引导） | Trigger provider 注册表（`TriggerProvider` SPI：`registerProvider`/`list`）；挂载时启动，已启动时注册的 provider 立即启动，关闭/disposer 时按注册逆序停止活动 provider 并容忍失败；重复 id 返回 409 `trigger_provider_conflict`；provider 通过 `ctx.runner.startRun` 以 `triggerType: "plugin"` 启动运行 |
 | `ctx.process` | 内核（根引导） | 有界子进程执行与进程树终止；由组合根加载，独立于可停用的 runs 插件 |
-| `ctx.runner` | 内置 runs | DAG 执行、重试、按节点/下游重跑（triggerType `rerun`、来源记录、保守旧节点复用）、超时、取消、钩子、资源闸门与优雅关闭（503 `runner_shutdown`） |
-| `ctx.backfill` | 内置 backfill | 可选的内存态批量运行管理器：计划、串行执行、cancel/cancelAll/dispose、AbortSignal 与最近 50 条记录（本波不持久化） |
-| `ctx.scheduler` | 内置 scheduler | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
-| `ctx.alerts` | 内置 alerts | provider 注册表、聚合读取/新鲜度（`lastTickAt`/`stale`/`sources`）与确认路由；默认 `watchdogFile` provider；`ctx.alerts.registerProvider()` SPI |
+| `ctx.runner` | `@epscheduler/plugin-runs`（内置 runs） | DAG 执行、重试、按节点/下游重跑（triggerType `rerun`、来源记录、保守旧节点复用）、超时、取消、钩子、资源闸门与优雅关闭（503 `runner_shutdown`） |
+| `ctx.backfill` | `@epscheduler/plugin-backfill`（内置 backfill） | 批量运行管理器：计划、串行执行、cancel/cancelAll/dispose、AbortSignal、SQLite 持久化（`backfill_records`/`backfill_items`）、重启恢复与最近 50 条内存视图 |
+| `ctx.scheduler` | scheduler 内置（仍位于 `@epscheduler/core`） | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
+| `ctx.alerts` | `@epscheduler/plugin-alerts`（内置 alerts） | provider 注册表、聚合读取/新鲜度（`lastTickAt`/`stale`/`sources`）与确认路由；默认 `watchdogFile` provider；`ctx.alerts.registerProvider()` SPI |
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
 内核路由为 `GET /api/health`、`/api/auth/*`、`/api/plugins*`、`/api/ext/*`、
@@ -47,9 +48,15 @@
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
 节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；`/api/jobs/:code/backfill*` 与
 `/api/backfills*` 属于 backfill；`/api/alerts*` 属于 alerts；scheduler 与 settings 无路由，
-plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`，核心功能拆分为
-`feature-*.ts`（assets/jobs/runs/backfill/alerts/catalog/shared），由插件管理器统一装配
-元数据与配置。`ctx.secrets` 与 `ctx.process` 在组合根引导，不随 runs 插件停用。
+plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`；六个功能插件实现位于私有
+workspace 包 `packages/plugin-assets`、`plugin-jobs`、`plugin-runs`、`plugin-backfill`、
+`plugin-alerts`、`plugin-catalog`（`@epscheduler/plugin-*`），仅导出供 `apps/server`
+导入的内存 `*FeaturePlugin` 实现；`@epscheduler/core` 只保留基础服务与 `feature-shared`，
+`admin` 与 `scheduler` 仍在 core。这些 workspace 包不是可安装的插件 bundle，也不允许
+外部接管内置宿主路由或编译页面。插件管理器把清单元数据/配置接到各组件。
+`apps/server` 构建（及其 `build:deps`）会构建六个包的 `dist`，部署时必须随
+server/core/sdk 产物一起携带。`ctx.secrets`、`ctx.process` 与 `ctx.triggers` 在组合根
+引导，不随 runs 插件停用。
 
 ### 作业变量、secretRef 与掩码
 
@@ -80,6 +87,42 @@ log SSE 行擦除解析后的密钥字符串，长值优先）、`run.start` 审
 批量运行记录。草稿、修订与 YAML 只包含 `secretRef` 定义，不包含来自密钥存储的值。
 限制：普通非敏感 `defaultParams` 在草稿/修订/YAML/`GET /api/jobs` 中仍为明文；节点
 `output` 不会自动掩码——不要把真实凭据放入明文默认值或输出。
+
+### 密钥、触发器与扩展 slot
+
+`SecretReader` 只暴露基于规范化名称（`secret://name`、`secret:name`、裸 `name`）的
+`get`/`has`/`require`，是节点/钩子执行上下文中注入的唯一门面。宿主/插件侧 `ctx.secrets`
+（`SecretsService extends SecretReader`）额外提供 `set`/`delete`、`registerProvider({id,
+label?, get})` 与 `listProviders()`。解析顺序为内存覆盖 > 按注册顺序的 provider > 环境变量
+`EPS_SECRET_<NORMALIZED_NAME>`；provider 返回字符串即命中，返回 `undefined` 继续，抛错被
+容忍/跳过。非法 provider 定义返回 400 `invalid_request`，重复 id 返回 409
+`secret_provider_conflict`；disposer 幂等。解析后的值绝不持久化、记录日志或审计，并在读取面
+保持掩码。
+
+`ctx.triggers` 是根服务（`triggersPlugin`，不是可停用内置插件）。`TriggerProvider` 为
+`{id, label?, description?, start?, stop?}`；非法定义返回 400 `invalid_request`，重复 id
+返回 409 `trigger_provider_conflict`。注册返回幂等 disposer（停止并移除 provider）；
+`list()` 按注册顺序返回 `{id, label?, description?}`。provider 在服务挂载时启动、服务已
+启动时注册立即启动、关闭时按注册逆序停止（失败记录/容忍；应用关闭调用 `triggers.stop()`）。
+provider 通过 `ctx.runner.startRun({triggerType: "plugin", ...})` 创建运行；没有 HTTP
+trigger-provider 端点。`GET /api/runs?triggerType=plugin` 与
+`ctx.runner.listRuns({triggerType: "plugin"})` 均支持。
+
+`ctx.extensions.registerSlot(owner, {id, slot, title?, pageId?, roles?, description?})`
+注册三种内存 slot：`run.detail.actions`、`run.artifact.renderer` 与
+`job.settings.sections`。`GET /api/ext/slots` 返回按角色门控的 `PluginSlotInfo`（匿名 401，
+四种角色 `read`），按 kind 再按 display/plugin/id 排序；owner 非活动、引用页面/组件缺失或
+停用、页面或 slot 的角色白名单排除调用者时不返回（admin 不绕过）。`GET /api/ext/ui`（及
+等价别名 `GET /api/ext/pages`）同样按角色白名单与已启用页面组件过滤外部页面。非法贡献返回
+422 `plugin.extension_invalid`，重复 slot id 返回 409 `plugin.extension_conflict`；slot
+随 owner 清理、引用页面注销或 disposer 移除。外部 slot 在同源沙箱 iframe 中渲染，URL 为
+`<pagePath>?slot=<kind>&jobCode=<jobCode>&runSeq=<runSeq>`；宿主加载后发送
+`eps:slot:context`，仅接受同源且来自该 iframe 的 `eps:slot:action`，支持
+`rerun-node`、`open-url`（http/https）与 `navigate`（安全站内路径）。Web 宿主在运行详情页
+挂载 `run.detail.actions` 与 `run.artifact.renderer`（内置 React 贡献
+`node-rerun-actions`/`artifact-card` 共享同一 kind）；`job.settings.sections` 已校验、
+列出、角色门控并定义协议，但宿主尚无挂载点。精确协议与校验见
+[plugin-spec.md](plugin-spec.zh-CN.md#扩展-slot-与角色)。
 
 ## 内置插件
 
@@ -332,14 +375,18 @@ runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（�
   （不在导航中）；
 - runs：`/runs`（导航，order 20）与 `/runs/:jobCode/:runSeq`（不在导航中），属于可停用的
   `runs` 插件（`web:runs`/`web:run-detail`/`api:runs`）；列表提供 **仅顶层运行**
-  （`rootOnly`）开关；详情页可跳转父运行/所在节点、列出子作业运行、支持按节点/下游重跑
-  并可选覆盖参数、对复用节点显示 `复用自 #N`、对 `scope:"node"` 的下游复用给出陈旧提示，
-  并展示显式输出产物；
+  （`rootOnly`）开关以及状态（`status`）与触发方式（`triggerType`，兼容 `trigger_type`，
+  切换时规范化）过滤，并与 URL 查询参数同步（切换过滤重置 `page=1`；自动刷新默认开启）；
+  详情页可跳转父运行/所在节点、列出子作业运行、支持按节点/下游重跑并可选覆盖参数、对复用
+  节点显示 `复用自 #N`、对 `scope:"node"` 的下游复用给出陈旧提示、展示显式输出产物，并
+  挂载外部/内置 `run.detail.actions` 与 `run.artifact.renderer` slot；
 - backfill：`/batch-runs`（批量运行，导航 order 22；内部页面 id 仍为 `backfill`，属于可停用的
   `backfill` 插件；组件 `web:batch-runs` requires `api:backfill`；旧 `/backfill` 兼容跳转到
   `/batch-runs`，保留查询参数与 hash）；
 - alerts：`/alerts`（告警中心，导航 order 24，属于可停用的 `alerts` 插件；组件 `web:alerts`，
-  内部页面 id `alerts`）；
+  内部页面 id `alerts`）；页面可见时每 15 秒静默刷新（`ALERTS_POLL_INTERVAL_MS`/
+  `startVisibilityPolling`），隐藏时暂停、恢复可见后继续、卸载时清理；确认操作进行中跳过
+  自动刷新；保留手动刷新并显示「最后刷新」时间；
 - catalog：`/catalog`（导航，order 30）；
 - assets：`/files`（导航「文件管理」，order 35，所有已登录角色，属于可停用的 `assets` 内置
   插件；内部页面 id `files`，组件 `web:files` requires `api:assets`）；
@@ -394,8 +441,16 @@ referrer）在 iframe 中嵌入被引用页面；宿主不在 iframe 之外执�
 插件页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）。
 角色不满足时由页面自身渲染无权限视图。
 `/jobs/new` 是新建草稿模式：从本地空白草稿开始，保存时创建作业、更新作业并跳转到
-`/jobs/:code`。外部插件页面通过 `GET /api/ext/ui` 列出并在 iframe 宿主中渲染；不可用的
-外部页面走相同兜底，插件或其 web 组件停用后其入口立即消失。
+`/jobs/:code`。外部插件页面（含 `PluginWebPageInfo.roles` 白名单；空数组=所有已认证角色，
+非空为严格白名单、admin 不豁免）通过 `GET /api/ext/ui` / `GET /api/ext/pages` 列出，在
+服务端按角色过滤并在 iframe 宿主中渲染；Web 壳层还会对无权限角色隐藏导航、直达
+`/ext/<pluginId>/<pageId>` 时显示无权限视图且不渲染 iframe、从落地页兜底中排除，并在
+角色/插件变化后刷新。不可用或无权限的外部页面走相同兜底，插件、其 web 组件或角色访问权限
+变化后其入口立即消失。外部 slot 使用“密钥、触发器与扩展 slot”中的同源 iframe +
+`postMessage` 协议；宿主在运行详情页挂载 `run.detail.actions`/`run.artifact.renderer`
+（`job.settings.sections` kind 已列出并角色门控，但尚无挂载点）。Web DTO 以 type-only 方式
+从 SDK 契约导入（`api/types.ts`，无运行时 SDK 导入）；Vite mock 复用共享纯函数（作业变量、
+批量运行、扩展页面/slot 规范化、`isRunStatus`/`isTriggerType` 等），不再重复校验逻辑。
 
 **文件管理**页面（`/files`，导航顺序 35）由 `assets` 内置插件通过组件 `web:files`
 （requires `api:assets`）提供，对所有已认证角色可见。它只列出当前用户的个人文件，支持
@@ -436,9 +491,10 @@ Web 界面面向人工操作者：文案使用简洁的简体中文，统一术�
 下一步；次要细节放在 Tooltip 或高级区域；安全确认说明后果与可恢复性。
 
 Vite 演示 mock（`VITE_USE_MOCK=true`）在 13 个 mock 插件的 `requires`、单一内置组/第三方
-扁平列表、
-组件依赖解析与校验、节点 in_use 保护（简化种子数据）、插件级依赖校验与插件设置列表上与
-core 对齐（mock 设置分区默认空，测试可注入）；mock 业务 API 路由保持不门控。
+扁平列表、组件依赖解析与校验、节点 in_use 保护（简化种子数据）、插件级依赖校验、插件设置
+列表、扩展页面/slot 规范化与角色过滤以及运行历史 `status`/`triggerType` 过滤上与 core
+对齐（mock 设置分区默认空，测试可注入）；它复用 `utils` 中的共享纯函数（作业变量、批量
+运行、扩展页面/slot、格式守卫），而不是重复实现。mock 业务 API 路由保持不门控。
 
 **CLI（`apps/cli`）。** 承载壳保留 `serve`、`login`、`health`、全局 `--server`/`--token`
 选项、HTTP/输出辅助、`ext` 宿主（`eps ext list [--json]`、

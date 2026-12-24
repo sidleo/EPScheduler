@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Navigate, useLocation, useParams } from 'react-router-dom'
+import { Button } from 'antd'
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { UiExtensionPage } from '../api/types'
+import { useAuth } from '../auth/AuthContext'
 import { BuiltinPagesEmpty } from '../components/BuiltinPagesEmpty'
-import { ErrorState, LoadingBlock } from '../components/StateBlocks'
+import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
 import { useAvailableLanding } from '../hooks/useAvailableLanding'
 import { useExtensionPages } from '../hooks/useExtensionPages'
-import { findUiExtensionPage } from '../utils/extensionPages'
+import { extensionRolesAllowed, findUiExtensionPage } from '../utils/extensionPages'
 
 function pageFrameKey(page: UiExtensionPage): string {
   return `${page.pluginId}:${page.id}:${page.url}`
@@ -23,7 +25,9 @@ function pageFrameKey(page: UiExtensionPage): string {
  */
 export function ExtPageHost() {
   const params = useParams<{ pluginId: string; pageId: string }>()
+  const auth = useAuth()
   const location = useLocation()
+  const navigate = useNavigate()
   const pluginId = params.pluginId ?? ''
   const pageId = params.pageId ?? ''
   const { pages, loading } = useExtensionPages()
@@ -34,6 +38,7 @@ export function ExtPageHost() {
   )
   const [frameLoaded, setFrameLoaded] = useState(false)
   const frameKey = page ? pageFrameKey(page) : ''
+  const pageAllowed = page ? extensionRolesAllowed(page.roles, auth.user?.role) : false
 
   useEffect(() => {
     setFrameLoaded(false)
@@ -43,6 +48,24 @@ export function ExtPageHost() {
     return (
       <div className="card ext-page-state" data-testid="ext-page-loading">
         <LoadingBlock label="正在加载扩展页面…" rows={4} />
+      </div>
+    )
+  }
+
+  if (page && !pageAllowed) {
+    return (
+      <div className="page">
+        <div className="card" data-testid="ext-page-forbidden">
+          <EmptyState
+            title="无权限访问该页面"
+            description="当前账号的角色不在该扩展页面允许的范围内。如需访问，请联系管理员调整角色或页面权限。"
+            action={
+              <Button type="primary" onClick={() => navigate('/')}>
+                返回首页
+              </Button>
+            }
+          />
+        </div>
       </div>
     )
   }

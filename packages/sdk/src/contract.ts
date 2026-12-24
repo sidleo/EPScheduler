@@ -212,6 +212,7 @@ export type RunTriggerType =
   | 'retry'
   | 'rerun'
   | 'backfill'
+  | 'plugin'
 
 export interface RunSummary {
   jobCode: string

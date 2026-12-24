@@ -13,6 +13,7 @@ import {
   pluginsPlugin,
   processPlugin,
   secretsPlugin,
+  triggersPlugin,
   type Fetcher,
   type Plugins,
   type Runner,
@@ -132,6 +133,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   // disableable runs plugin) so node packs/other plugins can rely on them independently.
   await ctx.plugin(processPlugin)
   await ctx.plugin(secretsPlugin)
+  await ctx.plugin(triggersPlugin)
   await ctx.plugin(pluginsPlugin, {
     dataDir,
     hostVersion: version,
@@ -249,6 +251,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     try {
       schedulerService?.stop()
       lazyService<{ stop(): void }>('scheduler')?.stop()
+    } catch {
+      /* ignore */
+    }
+    try {
+      await lazyService<{ stop?: () => Promise<void> | void }>('triggers')?.stop?.()
     } catch {
       /* ignore */
     }

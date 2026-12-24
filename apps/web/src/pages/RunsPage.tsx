@@ -9,13 +9,27 @@ import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
 import { ModeTag, RunStatusTag, triggerTypeLabel } from '../components/StatusTag'
 import { useEventStream } from '../hooks/useEventStream'
 import { useResource } from '../hooks/useResource'
-import { formatDateTime, formatDuration, isRunActive } from '../utils/format'
+import {
+  RUN_STATUS_LABEL,
+  RUN_STATUS_VALUES,
+  TRIGGER_TYPE_LABEL,
+  TRIGGER_TYPE_VALUES,
+  formatDateTime,
+  formatDuration,
+  isRunActive,
+  isRunStatus,
+  isTriggerType,
+} from '../utils/format'
 
 export function RunsPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const jobCode = searchParams.get('jobCode') ?? searchParams.get('job_code') ?? ''
   const rootOnly = searchParams.get('rootOnly') === '1' || searchParams.get('rootOnly') === 'true'
+  const rawStatus = searchParams.get('status') ?? ''
+  const rawTriggerType = searchParams.get('triggerType') ?? searchParams.get('trigger_type') ?? ''
+  const statusFilter = isRunStatus(rawStatus) ? rawStatus : ''
+  const triggerTypeFilter = isTriggerType(rawTriggerType) ? rawTriggerType : ''
   const page = Math.max(1, Number(searchParams.get('page') ?? '1') || 1)
   const size = Number(searchParams.get('size') ?? '10') || 10
   const [autoRefresh, setAutoRefresh] = useState(true)
@@ -24,6 +38,8 @@ export function RunsPage() {
     (patch: Record<string, string | null>) => {
       const next = new URLSearchParams(searchParams)
       next.delete('job_code')
+      // 清除 legacy 别名，避免清空触发方式筛选后旧 trigger_type 仍生效
+      if ('triggerType' in patch) next.delete('trigger_type')
       for (const [key, value] of Object.entries(patch)) {
         if (value === null || value === '') next.delete(key)
         else next.set(key, value)
@@ -36,10 +52,17 @@ export function RunsPage() {
   const runsRes = useResource(
     (signal) =>
       api.listRuns(
-        { jobCode: jobCode || undefined, rootOnly: rootOnly || undefined, page, size },
+        {
+          jobCode: jobCode || undefined,
+          rootOnly: rootOnly || undefined,
+          status: statusFilter || undefined,
+          triggerType: triggerTypeFilter || undefined,
+          page,
+          size,
+        },
         signal,
       ),
-    [jobCode, rootOnly, page, size],
+    [jobCode, rootOnly, statusFilter, triggerTypeFilter, page, size],
     { keepPreviousData: true },
   )
 
@@ -65,12 +88,19 @@ export function RunsPage() {
 
   const reloadSilently = useCallback(() => {
     api
-      .listRuns({ jobCode: jobCode || undefined, rootOnly: rootOnly || undefined, page, size })
+      .listRuns({
+        jobCode: jobCode || undefined,
+        rootOnly: rootOnly || undefined,
+        status: statusFilter || undefined,
+        triggerType: triggerTypeFilter || undefined,
+        page,
+        size,
+      })
       .then((res) => runsRes.setData(res))
       .catch(() => {
         /* 静默轮询失败不打断页面，下一次轮询或手动刷新会重试 */
       })
-  }, [jobCode, rootOnly, page, size, runsRes])
+  }, [jobCode, rootOnly, statusFilter, triggerTypeFilter, page, size, runsRes])
 
   // SSE：run.updated 触发合并刷新
   const refreshTimer = useRef<number | null>(null)
@@ -237,6 +267,26 @@ export function RunsPage() {
               className="filter-select filter-select--wide"
               data-testid="runs-job-filter"
             />
+            <Select
+              allowClear
+              placeholder="全部状态"
+              aria-label="按运行状态筛选运行记录"
+              value={statusFilter || undefined}
+              options={RUN_STATUS_VALUES.map((value) => ({ value, label: RUN_STATUS_LABEL[value] }))}
+              onChange={(value) => updateParams({ status: value ?? null, page: '1' })}
+              className="filter-select"
+              data-testid="runs-status-filter"
+            />
+            <Select
+              allowClear
+              placeholder="全部触发方式"
+              aria-label="按触发方式筛选运行记录"
+              value={triggerTypeFilter || undefined}
+              options={TRIGGER_TYPE_VALUES.map((value) => ({ value, label: TRIGGER_TYPE_LABEL[value] }))}
+              onChange={(value) => updateParams({ triggerType: value ?? null, page: '1' })}
+              className="filter-select"
+              data-testid="runs-trigger-filter"
+            />
             <label
               className="switch-field"
               title="只显示没有父运行的顶层运行，隐藏子作业调用产生的运行"
@@ -304,18 +354,31 @@ export function RunsPage() {
                 updateParams({ page: String(nextPage), size: String(nextSize) }),
             }}
             locale={{
-              emptyText: jobCode || rootOnly ? (
+              emptyText: jobCode || rootOnly || statusFilter || triggerTypeFilter ? (
                 <EmptyState
                   compact
-                  title={jobCode ? '该作业暂无运行记录' : '暂无顶层运行记录'}
+                  title={jobCode ? '该作业暂无运行记录' : '当前筛选条件下暂无运行记录'}
                   description={
-                    rootOnly
-                      ? '当前只显示顶层运行；关闭「仅顶层运行」可查看子作业运行。'
-                      : '切换到全部作业，或在作业编辑器中发起试运行或正式运行。'
+                    statusFilter || triggerTypeFilter
+                      ? '当前按状态或触发方式筛选；清除筛选可查看全部或其它运行记录。'
+                      : rootOnly
+                        ? '当前只显示顶层运行；关闭「仅顶层运行」可查看子作业运行。'
+                        : '切换到全部作业，或在作业编辑器中发起试运行或正式运行。'
                   }
                   action={
-                    <Button onClick={() => updateParams({ jobCode: null, rootOnly: null, page: '1' })}>
-                      查看全部运行
+                    <Button
+                      onClick={() =>
+                        updateParams({
+                          jobCode: null,
+                          rootOnly: null,
+                          status: null,
+                          triggerType: null,
+                          page: '1',
+                        })
+                      }
+                      data-testid="runs-clear-filters"
+                    >
+                      清除筛选
                     </Button>
                   }
                 />

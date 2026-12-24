@@ -1,9 +1,14 @@
 import type { Component, Context } from 'cordis'
 import type { BackfillRecord, BackfillRequest, BackfillService, JobsService } from '@epscheduler/sdk'
-import { backfillPlugin } from './backfill.js'
-import { ERR } from './errors.js'
-import { asObject, hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig } from './feature-shared.js'
-import { maskSecretParams } from './variable-defs.js'
+import {
+  ERR,
+  asObject,
+  backfillPlugin,
+  hostRuntime,
+  maskSecretParams,
+  requireBuiltinOwner,
+  type BuiltinFeatureConfig,
+} from '@epscheduler/core'
 
 /** Built-in backfill plugin (`@epscheduler/plugin-backfill`, id backfill, requires jobs+runs): batch service + /api/backfills routes. */
 export const backfillFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -39,3 +44,5 @@ export const backfillFeaturePlugin: Component<BuiltinFeatureConfig> = {
     })
   },
 }
+
+export default backfillFeaturePlugin

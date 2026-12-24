@@ -1,4 +1,4 @@
-import type { User } from './contract.js'
+import type { Role, User } from './contract.js'
 import type { Capability } from './services.js'
 
 /** Runtime identity/config passed to an installed plugin as `config.epsPlugin`. */
@@ -37,6 +37,41 @@ export interface PluginWebPageContribution {
   component?: string
   /** Additional component ids required by this component (merged with inferred/default dependencies). */
   componentRequires?: string[]
+  /** Optional role allowlist; omitted/empty means all authenticated roles. */
+  roles?: Role[]
+}
+
+/** Host-recognised extension slot kinds (mount points in the built-in Web console). */
+export const PLUGIN_SLOT_KINDS = ['run.detail.actions', 'run.artifact.renderer', 'job.settings.sections'] as const
+export type PluginSlotKind = (typeof PLUGIN_SLOT_KINDS)[number]
+
+/** A plugin-contributed slot entry (e.g. an action button, artifact renderer or settings section). */
+export interface PluginSlotContribution {
+  /** Slot contribution id, `^[a-z0-9][a-z0-9_-]{0,31}$`, unique within the plugin. */
+  id: string
+  /** One of PLUGIN_SLOT_KINDS. */
+  slot: string
+  title?: string
+  /** Optional id of a Web page already registered by the same plugin. */
+  pageId?: string
+  /** Optional role allowlist; omitted/empty means all authenticated roles. */
+  roles?: Role[]
+  description?: string
+}
+
+export interface PluginSlotInfo {
+  pluginId: string
+  pluginName: string
+  pluginVersion: string
+  pluginDisplayName: string
+  id: string
+  slot: PluginSlotKind
+  title: string
+  description: string
+  pageId: string | null
+  /** SPA path `/ext/<pluginId>/<pageId>` of the referenced page, or null when pageId is omitted. */
+  pagePath: string | null
+  roles: Role[]
 }
 
 export type PluginApiRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -92,6 +127,8 @@ export interface PluginWebPageInfo {
   title: string
   path: string
   url: string
+  /** Role allowlist; empty means all authenticated roles. */
+  roles: Role[]
 }
 
 /** Request context passed to a built-in plugin's host route handler. */
@@ -179,12 +216,18 @@ export interface PluginCliCommandInfo {
  */
 export interface PluginExtensionsService {
   registerWebPage(owner: PluginRuntimeInfo, page: PluginWebPageContribution): () => void
+  /** Register an extension slot contribution; optional pageId must reference the same plugin's Web page. */
+  registerSlot(owner: PluginRuntimeInfo, contribution: PluginSlotContribution): () => void
   registerApiRoute(owner: PluginRuntimeInfo, route: PluginApiRouteContribution): () => void
   registerCliCommand(owner: PluginRuntimeInfo, command: PluginCliCommandContribution): () => void
   /** Register a full host API route (`/api/...`, preserving existing URLs). Built-in plugins only. */
   registerHostRoute(owner: PluginRuntimeInfo, route: PluginHostRouteContribution): () => void
   /** Register a settings section backed by one of the plugin's Web pages (resolved at list time). */
   registerSettings(owner: PluginRuntimeInfo, contribution: PluginSettingsContribution): () => void
+  /** List available Web pages (optionally filtered to a caller role). */
+  listWebPages(role?: Role): PluginWebPageInfo[]
+  /** List available slot contributions (optionally filtered to a caller role). */
+  listSlots(role?: Role): PluginSlotInfo[]
   /** Wrap an arbitrary status/body response (204 sends no body). */
   reply(status: number, body?: unknown): PluginExtensionResponse
   /** Return the standard `{error:{code,message,details}}` envelope with the given status. */

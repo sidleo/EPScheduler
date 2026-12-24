@@ -7575,6 +7575,69 @@ textarea.ant-input:focus-visible,
   margin-left: auto;
 }
 
+.run-ext-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 16px 0;
+}
+
+.ext-slot {
+  margin: 0;
+}
+
+.ext-slot--card {
+  padding: 18px 20px;
+}
+
+.ext-slot--plain {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.ext-slot__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.ext-slot__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.ext-slot__description {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.ext-slot__body {
+  position: relative;
+}
+
+.ext-slot__iframe {
+  display: block;
+  width: 100%;
+  min-height: 160px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.alerts-refresh-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
 @media (max-width: 640px) {
   .run-artifact__actions {
     width: 100%;

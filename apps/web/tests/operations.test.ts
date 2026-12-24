@@ -7,6 +7,7 @@ import {
   getMockAlertsForTesting,
   getMockBackfillForTesting,
   getMockRunDetailForTesting,
+  getMockRunsForTesting,
   planMockBackfillForTesting,
   rerunMockRunForTesting,
   setMockAlertsAvailableForTesting,
@@ -37,7 +38,12 @@ import {
   todayInTimezone,
   legacyBackfillRedirectTarget,
 } from '../src/utils/backfill'
-import { TRIGGER_TYPE_LABEL } from '../src/utils/format'
+import {
+  RUN_STATUS_LABEL,
+  TRIGGER_TYPE_LABEL,
+  isRunStatus,
+  isTriggerType,
+} from '../src/utils/format'
 import {
   RERUN_PARAMS_PLACEHOLDER,
   canRerunTerminalRun,
@@ -797,5 +803,60 @@ describe('导航与 client 接口（批量运行/告警/重跑）', () => {
     expect(fetchMock.mock.calls[3]![0]).toBe('/api/alerts/k%2F1/ack')
     expect(fetchMock.mock.calls[3]![1]).toMatchObject({ method: 'POST' })
     expect(ack).toEqual({ by: 'admin', at: '2026-12-24T01:00:00.000Z' })
+  })
+})
+
+
+describe('运行历史过滤：status / triggerType（含 plugin 插件触发）', () => {
+  it('触发标签包含 plugin「插件触发」；状态/触发方式校验辅助与 RunsPage 过滤接线', () => {
+    expect(TRIGGER_TYPE_LABEL.plugin).toBe('插件触发')
+    expect(RUN_STATUS_LABEL.failed).toBe('失败')
+    expect(isRunStatus('success')).toBe(true)
+    expect(isRunStatus('pending')).toBe(true)
+    expect(isRunStatus('unknown')).toBe(false)
+    expect(isTriggerType('plugin')).toBe(true)
+    expect(isTriggerType('rerun')).toBe(true)
+    expect(isTriggerType('bad')).toBe(false)
+    const page = readFileSync(new URL('../src/pages/RunsPage.tsx', import.meta.url), 'utf8')
+    expect(page).toContain('runs-status-filter')
+    expect(page).toContain('runs-trigger-filter')
+    expect(page).toContain('RUN_STATUS_VALUES')
+    expect(page).toContain('TRIGGER_TYPE_VALUES')
+    expect(page).toContain('status: statusFilter || undefined')
+    expect(page).toContain('triggerType: triggerTypeFilter || undefined')
+    expect(page).toContain('status: value ?? null')
+    expect(page).toContain('triggerType: value ?? null')
+    expect(page).toContain('runs-clear-filters')
+    // 状态筛选选项包含全部状态；触发方式选项经 TRIGGER_TYPE_LABEL 显示（含插件触发）
+    expect(page).toContain('RUN_STATUS_LABEL[value]')
+    expect(page).toContain('TRIGGER_TYPE_LABEL[value]')
+  })
+
+  it('client listRuns 透传 status/triggerType（单值）与既有分页/顶层过滤参数', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ items: [], total: 0, page: 2, size: 20 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await api.listRuns({ jobCode: 'job a', rootOnly: true, status: 'failed', triggerType: 'plugin', page: 2, size: 20 })
+    const requestUrl = new URL(String(fetchMock.mock.calls[0]?.[0]), 'http://localhost')
+    expect(requestUrl.pathname).toBe('/api/runs')
+    expect(requestUrl.searchParams.get('jobCode')).toBe('job a')
+    expect(requestUrl.searchParams.get('rootOnly')).toBe('1')
+    expect(requestUrl.searchParams.get('status')).toBe('failed')
+    expect(requestUrl.searchParams.get('triggerType')).toBe('plugin')
+    expect(requestUrl.searchParams.get('page')).toBe('2')
+    expect(requestUrl.searchParams.get('size')).toBe('20')
+  })
+
+  it('mock getMockRunsForTesting 支持 status / triggerType 过滤并可与 jobCode 组合', () => {
+    const success = getMockRunsForTesting({ status: 'success' })
+    expect(success.length).toBeGreaterThan(0)
+    expect(success.every((run) => run.status === 'success')).toBe(true)
+    const cron = getMockRunsForTesting({ triggerType: 'cron' })
+    expect(cron.length).toBeGreaterThan(0)
+    expect(cron.every((run) => run.triggerType === 'cron')).toBe(true)
+    const weeklyCron = getMockRunsForTesting({ jobCode: 'weekly-rollup', triggerType: 'cron', status: 'success' })
+    expect(weeklyCron.length).toBeGreaterThan(0)
+    expect(weeklyCron.every((run) => run.jobCode === 'weekly-rollup' && run.triggerType === 'cron' && run.status === 'success')).toBe(true)
+    // 当前演示数据没有 plugin 触发记录，过滤结果为空且不报错
+    expect(getMockRunsForTesting({ triggerType: 'plugin' })).toEqual([])
   })
 })

@@ -16,6 +16,7 @@ import {
   sortNavItems,
 } from '../utils/builtinPlugins'
 import { settingsBackedExternalPageKeys, settingsExternalPageKey } from '../utils/settings'
+import { extensionRolesAllowed } from '../utils/extensionPages'
 import { ErrorState, LoadingBlock } from './StateBlocks'
 import { RoleTag } from './StatusTag'
 import { ROLE_LABEL } from '../utils/format'
@@ -149,11 +150,14 @@ function AppShell() {
     settingsState.items === null &&
     settingsState.loading &&
     (settingsState.error === null || settingsState.error === undefined)
+  const roleVisibleExtensionPages = extensionPages.filter((page) =>
+    extensionRolesAllowed(page.roles, user.role),
+  )
   const visibleExtensionPages = settingsPending
     ? []
     : settingsBackedKeys
-      ? extensionPages.filter((page) => !settingsBackedKeys.has(settingsExternalPageKey(page.pluginId, page.id)))
-      : extensionPages
+      ? roleVisibleExtensionPages.filter((page) => !settingsBackedKeys.has(settingsExternalPageKey(page.pluginId, page.id)))
+      : roleVisibleExtensionPages
   const extensionNavItems: NavItem[] = visibleExtensionPages.map((page, index) => ({
     key: `ext-${page.pluginId}-${page.id}`,
     to: extensionPagePath(page),

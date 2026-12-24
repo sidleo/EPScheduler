@@ -156,6 +156,7 @@ describe('扩展运行时 · 通用 fixture（Web/API/CLI/停用清理）', () =
             title: '演示扩展',
             path: '/ext/demo/home',
             url: '/api/ext/assets/demo/index.html?v=1.0.0',
+            roles: [],
           },
           {
             pluginId: 'demo',
@@ -167,6 +168,7 @@ describe('扩展运行时 · 通用 fixture（Web/API/CLI/停用清理）', () =
             title: '第二页标题',
             path: '/ext/demo/second',
             url: '/api/ext/assets/demo/sub/page.html?v=1.0.0',
+            roles: [],
           },
         ],
       })

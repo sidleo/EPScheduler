@@ -36,7 +36,10 @@ import type {
   WebhookTokenStatus,
   RuntimeEnvironments,
   UiExtensionPageListResponse,
+  UiExtensionSlotListResponse,
   PluginSettingsListResponse,
+  RunStatus,
+  TriggerType,
   CodeAssetFileListResponse,
 } from './types'
 import { uploadArchiveContentType } from '../utils/upload'
@@ -189,6 +192,10 @@ export interface RunListQuery {
   parentRunSeq?: number
   /** 仅返回顶层运行（parentJobCode 为 null）；不能与 parentJobCode/parentRunSeq 同时使用。 */
   rootOnly?: boolean
+  /** 状态筛选（单值；HTTP 仅接受单值） */
+  status?: RunStatus
+  /** 触发方式筛选（单值；含 'plugin'） */
+  triggerType?: TriggerType
   page?: number
   size?: number
 }
@@ -320,6 +327,8 @@ export const api = {
         parentJobCode: query.parentJobCode,
         parentRunSeq: query.parentRunSeq,
         rootOnly: query.rootOnly ? 1 : undefined,
+        status: query.status,
+        triggerType: query.triggerType,
         page: query.page,
         size: query.size,
       },
@@ -492,6 +501,10 @@ export const api = {
   /* ------------------------------- 扩展：插件贡献的页面 / 通用远程选项 ------------------------------- */
   listUiExtensions(signal?: AbortSignal): Promise<UiExtensionPageListResponse> {
     return request<UiExtensionPageListResponse>('GET', '/api/ext/ui', { signal })
+  },
+  /** 插件贡献的页面 slot（GET /api/ext/slots；按当前登录用户角色过滤）。 */
+  listUiExtensionSlots(signal?: AbortSignal): Promise<UiExtensionSlotListResponse> {
+    return request<UiExtensionSlotListResponse>('GET', '/api/ext/slots', { signal })
   },
   /** 插件贡献的设置分区（仅 active 插件且引用页面可用；任何已登录角色可读）。 */
   listPluginSettings(signal?: AbortSignal): Promise<PluginSettingsListResponse> {

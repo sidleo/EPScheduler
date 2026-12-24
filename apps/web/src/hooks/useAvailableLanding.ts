@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { registeredBuiltinPages } from '../plugins/builtinRegistry'
 import { firstAvailableBuiltinPage } from '../utils/builtinPlugins'
-import { extensionPagePath, sortUiExtensionPages } from '../utils/extensionPages'
+import { extensionPagePath, extensionRolesAllowed, sortUiExtensionPages } from '../utils/extensionPages'
 import { useExtensionPages } from './useExtensionPages'
 import { usePluginCatalog } from './usePluginCatalog'
 
@@ -34,7 +34,7 @@ export function useAvailableLanding(): AvailableLanding {
     if (builtin) {
       path = builtin.page.path
     } else if (ext.pages !== null) {
-      const firstExt = sortUiExtensionPages(ext.pages)[0]
+      const firstExt = sortUiExtensionPages(ext.pages.filter((page) => extensionRolesAllowed(page.roles, role)))[0]
       path = firstExt ? extensionPagePath(firstExt) : null
     }
   }

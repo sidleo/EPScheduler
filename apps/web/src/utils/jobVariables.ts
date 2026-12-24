@@ -119,7 +119,7 @@ function cloneVariableValue(value: unknown): unknown {
   }
 }
 
-function isVariableType(value: unknown): value is JobVariableType {
+export function isJobVariableType(value: unknown): value is JobVariableType {
   return value === 'string' || value === 'number' || value === 'boolean' || value === 'json'
 }
 
@@ -141,7 +141,7 @@ export function buildVariableRows(draft: Pick<JobDraft, 'defaultParams' | 'varia
     if (key) declaredKeys.add(key)
     const hasDefault = Object.prototype.hasOwnProperty.call(defaults, key) && defaults[key] !== undefined
     const value = hasDefault ? defaults[key] : undefined
-    const type: JobVariableType = isVariableType(def.type) ? def.type : hasDefault ? inferVariableType(value) : 'string'
+    const type: JobVariableType = isJobVariableType(def.type) ? def.type : hasDefault ? inferVariableType(value) : 'string'
     const secretRef = typeof def.secretRef === 'string' ? def.secretRef : ''
     const secret = Boolean(def.secret) || secretRef !== ''
     rows.push({
@@ -303,6 +303,44 @@ export function secretRefFormatError(ref: string): string | null {
 }
 
 /** 声明了 secretRef 的变量 key（按声明顺序去重）。 */
+/**
+ * 归一化 variableDefs 元数据（与后端 normalize 对齐）：仅保留已知字段；secretRef 存在时 secret 强制 true；
+ * 非法值保留给 validate 报 issue。供 mock 草稿保存/读取复用。
+ */
+export function normalizeJobVariableDefs(raw: unknown): JobVariableDef[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return entry as unknown as JobVariableDef
+    }
+    const e = entry as Record<string, unknown>
+    const cleaned: Record<string, unknown> = {}
+    if (e.key !== undefined) cleaned.key = e.key
+    if (e.type !== undefined) cleaned.type = e.type
+    cleaned.required = e.required === undefined ? false : e.required
+    cleaned.secret = e.secretRef !== undefined ? true : e.secret === undefined ? false : e.secret
+    if (e.description !== undefined) cleaned.description = e.description
+    if (e.secretRef !== undefined) cleaned.secretRef = e.secretRef
+    return cleaned as unknown as JobVariableDef
+  })
+}
+
+/** secretRef 变量条目（key + 非空 secretRef）；供 mock 注入标记/校验复用。 */
+export function secretRefVariableEntries(
+  defs: JobVariableDef[] | undefined | null,
+): Array<{ key: string; secretRef: string }> {
+  if (!Array.isArray(defs)) return []
+  const entries: Array<{ key: string; secretRef: string }> = []
+  for (const raw of defs) {
+    if (!raw || typeof raw !== 'object') continue
+    const def = raw as unknown as Record<string, unknown>
+    if (typeof def.key !== 'string' || def.key === '') continue
+    if (typeof def.secretRef !== 'string' || def.secretRef === '') continue
+    entries.push({ key: def.key, secretRef: def.secretRef })
+  }
+  return entries
+}
+
 export function secretRefVariableKeys(defs: JobVariableDef[] | undefined | null): string[] {
   if (!Array.isArray(defs)) return []
   const keys: string[] = []

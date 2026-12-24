@@ -32,6 +32,9 @@ import type {
   NodeDefinition,
   NodeRegistryService,
   ProcessService,
+  SecretProvider,
+  SecretProviderInfo,
+  SecretReader,
   SecretsService,
 } from './node.js'
 
@@ -281,6 +284,33 @@ export interface AlertsService {
   readonly staleAfterMs: number
 }
 
+/**
+ * Trigger source SPI: bundles/external plugins can register schedulers, pollers, webhook listeners
+ * or other run producers. Providers are started lazily when the service is already started and
+ * stopped (reverse registration order, failures tolerated) when disposed or on app shutdown.
+ */
+export interface TriggerProvider {
+  id: string
+  label?: string
+  description?: string
+  start?(): void | Promise<void>
+  stop?(): void | Promise<void>
+}
+
+export interface TriggerProviderInfo {
+  id: string
+  label?: string
+  description?: string
+}
+
+/** Trigger provider registry served as root `ctx.triggers`. */
+export interface TriggersService {
+  /** Register a trigger provider; returns an idempotent disposer that stops and removes it. */
+  registerProvider(provider: TriggerProvider): () => void
+  /** List registered providers in registration order. */
+  list(): TriggerProviderInfo[]
+}
+
 export interface BackfillService {
   plan(jobCode: string, input: BackfillRequest): BackfillPlan
   create(jobCode: string, input: BackfillRequest, actor: string): Promise<BackfillRecord>
@@ -295,6 +325,10 @@ export interface BackfillService {
 
 export interface RunListQuery {
   jobCode?: string
+  /** Filter by one or more run statuses (HTTP lists accept a single status). */
+  status?: RunStatus | RunStatus[]
+  /** Filter by trigger type (`plugin` is a valid value after the TriggerProvider SPI). */
+  triggerType?: RunTriggerType
   /** Filter subjob runs by their parent run; must be paired with `parentRunSeq`. */
   parentJobCode?: string
   parentRunSeq?: number
@@ -453,6 +487,18 @@ export interface CoreServices {
   /** Optional in-memory backfill manager (provided by the built-in runs plugin). */
   backfill?: BackfillService
   alerts?: AlertsService
+  triggers: TriggersService
 }
 
-export type { AssetsService, NodeDefinition, NodeRegistryService, NodeTypeInfo, ProcessService, SecretsService, PluginPin }
+export type {
+  AssetsService,
+  NodeDefinition,
+  NodeRegistryService,
+  NodeTypeInfo,
+  ProcessService,
+  SecretProvider,
+  SecretProviderInfo,
+  SecretReader,
+  SecretsService,
+  PluginPin,
+}

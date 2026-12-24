@@ -222,6 +222,7 @@ describe('plugin v2 extension runtime (/api/ext/*)', () => {
         title: '演示页面',
         path: '/ext/demo/home',
         url: '/api/ext/assets/demo/index.html?v=1.0.0',
+        roles: [],
       },
       {
         pluginId: 'demo',
@@ -233,6 +234,7 @@ describe('plugin v2 extension runtime (/api/ext/*)', () => {
         title: 'Sub Page',
         path: '/ext/demo/sub_page',
         url: '/api/ext/assets/demo/sub/page.html?v=1.0.0',
+        roles: [],
       },
     ])
     // Plugin without registered pages contributes no UI entry.

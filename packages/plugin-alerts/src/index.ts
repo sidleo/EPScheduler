@@ -1,8 +1,6 @@
 import type { Component, Context } from 'cordis'
 import type { AlertsService } from '@epscheduler/sdk'
-import { alertsPlugin } from './alerts.js'
-import { ERR } from './errors.js'
-import { hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig } from './feature-shared.js'
+import { ERR, alertsPlugin, hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig } from '@epscheduler/core'
 
 /** Built-in alerts plugin (`@epscheduler/plugin-alerts`, id alerts): ctx.alerts + /api/alerts routes. */
 export const alertsFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -31,3 +29,5 @@ export const alertsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     })
   },
 }
+
+export default alertsFeaturePlugin

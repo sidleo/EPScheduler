@@ -1,14 +1,10 @@
-import {
-  adminPlugin,
-  alertsFeaturePlugin,
-  assetsFeaturePlugin,
-  backfillFeaturePlugin,
-  catalogFeaturePlugin,
-  jobsFeaturePlugin,
-  nodesPlugin,
-  runsFeaturePlugin,
-  schedulerPlugin,
-} from '@epscheduler/core'
+import { adminPlugin, nodesPlugin, schedulerPlugin } from '@epscheduler/core'
+import { alertsFeaturePlugin } from '@epscheduler/plugin-alerts'
+import { assetsFeaturePlugin } from '@epscheduler/plugin-assets'
+import { backfillFeaturePlugin } from '@epscheduler/plugin-backfill'
+import { catalogFeaturePlugin } from '@epscheduler/plugin-catalog'
+import { jobsFeaturePlugin } from '@epscheduler/plugin-jobs'
+import { runsFeaturePlugin } from '@epscheduler/plugin-runs'
 import type { BuiltinPluginInput } from '@epscheduler/sdk'
 
 export interface BuiltinManifestOptions {

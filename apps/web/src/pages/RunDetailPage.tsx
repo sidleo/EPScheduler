@@ -23,6 +23,10 @@ import {
 import { RunModal } from '../components/RunModal'
 import { useEventStream } from '../hooks/useEventStream'
 import { useResource } from '../hooks/useResource'
+import { useExtensionSlots } from '../hooks/useExtensionSlots'
+import { useExtensionPages } from '../hooks/useExtensionPages'
+import { ExtensionSlotFrame } from '../components/ExtensionSlotFrame'
+import { listBuiltinSlots } from '../plugins/slots'
 import {
   NODE_STATUS_LABEL,
   formatDateTime,
@@ -34,9 +38,13 @@ import {
 import { runParentOf, runPath } from '../utils/runTree'
 import { extractRunArtifacts } from '../utils/artifacts'
 import {
+  buildExtensionSlotUrl,
+  filterVisibleExtensionSlots,
+  type SlotAction,
+} from '../utils/extensionSlots'
+import {
   RERUN_PARAMS_PLACEHOLDER,
   canRerunTerminalRun,
-  formatArtifactRerunParams,
   parseRerunParamsOverride,
   reusedNodeLabel,
 } from '../utils/rerun'
@@ -86,6 +94,8 @@ export function RunDetailPage() {
   )
   const jobName = jobRes.data?.name ?? jobCode
   const jobResRef = jobRes
+  const extensionSlotsState = useExtensionSlots(`${jobCode}/${runSeq}`)
+  const extensionPagesState = useExtensionPages(`${jobCode}/${runSeq}`)
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState('logs')
@@ -101,7 +111,7 @@ export function RunDetailPage() {
     nodeTitle: string
     scope: RerunScope
     paramsText: string
-    reason: 'node' | 'artifact'
+    reason: 'node' | 'artifact' | 'slot'
   } | null>(null)
   const [rerunPending, setRerunPending] = useState(false)
   const [rerunError, setRerunError] = useState<string | null>(null)
@@ -353,7 +363,7 @@ export function RunDetailPage() {
     nodeKey: string,
     scope: RerunScope,
     paramsText = '',
-    reason: 'node' | 'artifact' = 'node',
+    reason: 'node' | 'artifact' | 'slot' = 'node',
   ): void => {
     const node = detail?.nodes.find((item) => item.nodeKey === nodeKey)
     setRerunError(null)
@@ -443,6 +453,53 @@ export function RunDetailPage() {
   const reusedNodes = detail.nodes.filter((node) => node.reused === true)
   const rerunOf = detail.rerunOf ?? null
   const selectedReusedLabel = reusedNodeLabel(selectedNode)
+  const userRole = auth.user?.role
+  const externalActionSlots = filterVisibleExtensionSlots(
+    extensionSlotsState.slots ?? [],
+    'run.detail.actions',
+    userRole,
+    extensionPagesState.pages,
+  ).filter((slot) => buildExtensionSlotUrl(slot, { jobCode, runSeq }) !== null)
+  const externalArtifactSlots = filterVisibleExtensionSlots(
+    extensionSlotsState.slots ?? [],
+    'run.artifact.renderer',
+    userRole,
+    extensionPagesState.pages,
+  ).filter((slot) => buildExtensionSlotUrl(slot, { jobCode, runSeq }) !== null)
+  const builtinActionSlots = listBuiltinSlots('run.detail.actions')
+  // 内置 run.artifact.renderer slot（ArtifactCardSlot）负责解析 artifact.rerun，并用 formatArtifactRerunParams 生成预填参数后回调 onRerun
+  const builtinArtifactSlots = listBuiltinSlots('run.artifact.renderer')
+  const slotContext: Record<string, unknown> = {
+    status: detail.status,
+    mode: detail.mode,
+    triggerType: detail.triggerType,
+    selectedNodeKey: selectedNode?.nodeKey ?? null,
+    artifactCount: artifacts.length,
+  }
+  const handleSlotAction = (action: SlotAction): void => {
+    if (action.action === 'rerun-node') {
+      if (!canRerunRun) {
+        message.warning('当前无法重跑该运行，请确认运行已结束且具有操作权限。')
+        return
+      }
+      const node = detail.nodes.find((item) => item.nodeKey === action.payload.nodeKey)
+      if (!node) {
+        message.warning(`未找到节点「${action.payload.nodeKey}」，无法重跑。`)
+        return
+      }
+      // 复用与产物/节点动作相同的确认弹窗、JSON 参数校验、权限与 rerun API 流程
+      const paramsText = action.payload.params ? JSON.stringify(action.payload.params, null, 2) : ''
+      openRerun(node.nodeKey, 'node', paramsText, 'slot')
+      return
+    }
+    if (action.action === 'open-url') {
+      window.open(action.payload.url, '_blank', 'noopener,noreferrer')
+      return
+    }
+    if (action.action === 'navigate') {
+      navigate(action.payload.path)
+    }
+  }
 
   const statusAlert =
     detail.status === 'failed' ? (
@@ -787,33 +844,14 @@ export function RunDetailPage() {
                 </div>
                 <NodeStatusTag status={selectedNode.status} />
               </div>
-              {canRerunRun && (
-                <div className="run-node-actions" data-testid="run-node-actions">
-                  <div className="run-node-actions__buttons">
-                    <Tooltip title="重新执行该节点及其下游节点，其余已完成节点复用原结果">
-                      <Button
-                        size="small"
-                        onClick={() => openRerun(selectedNode.nodeKey, 'downstream')}
-                        data-testid="run-rerun-downstream"
-                      >
-                        从此节点继续运行
-                      </Button>
-                    </Tooltip>
-                    <Tooltip title="只重新执行该节点，其余已完成节点复用原结果">
-                      <Button
-                        size="small"
-                        onClick={() => openRerun(selectedNode.nodeKey, 'node')}
-                        data-testid="run-rerun-node"
-                      >
-                        仅重跑此节点
-                      </Button>
-                    </Tooltip>
-                  </div>
-                  <p className="hint-text">
-                    重跑会新建一次运行并复用其余已完成节点的结果；正式运行可能产生真实副作用。
-                  </p>
-                </div>
-              )}
+              {canRerunRun &&
+                builtinActionSlots.map(({ id, component: ActionComponent }) => (
+                  <ActionComponent
+                    key={id}
+                    nodeKey={selectedNode.nodeKey}
+                    onRerun={(scope: RerunScope) => openRerun(selectedNode.nodeKey, scope)}
+                  />
+                ))}
               {selectedNode.error && (
                 <Alert
                   className="run-side__error"
@@ -938,65 +976,65 @@ export function RunDetailPage() {
         </section>
       </div>
 
-      {artifacts.length > 0 && (
+      {externalActionSlots.length > 0 && (
+        <div className="run-ext-slots" data-testid="run-ext-slots-actions">
+          {externalActionSlots.map((slot) => (
+            <ExtensionSlotFrame
+              key={`${slot.pluginId}:${slot.id}`}
+              slot={slot}
+              jobCode={jobCode}
+              runSeq={runSeq}
+              context={slotContext}
+              onAction={handleSlotAction}
+            />
+          ))}
+        </div>
+      )}
+
+      {(artifacts.length > 0 || externalArtifactSlots.length > 0) && (
         <section className="card run-artifacts" aria-label="运行产物" data-testid="run-artifacts">
           <div className="card__head">
             <div>
-              <h2 className="card__title">运行产物</h2>
+              <h2 className="card__title">{artifacts.length > 0 ? '运行产物' : '扩展产物展示'}</h2>
               <span className="card__hint">
-                共 {artifacts.length} 项；点击「打开预览/下载」在新窗口打开（仅 http/https 地址）。
+                {artifacts.length > 0
+                  ? `共 ${artifacts.length} 项；点击「打开预览/下载」在新窗口打开（仅 http/https 地址）。`
+                  : '由扩展插件提供产物展示。'}
               </span>
             </div>
           </div>
-          <ul className="run-artifacts__list">
-            {artifacts.map((artifact, index) => (
-              <li key={artifact.id} className="run-artifact" data-testid={`run-artifact-${index}`}>
-                <div className="run-artifact__main">
-                  <div className="run-artifact__title">
-                    <span className="run-artifact__name">{artifact.name}</span>
-                    {artifact.kind && <span className="small-text muted">{artifact.kind}</span>}
-                  </div>
-                  {artifact.description && <p className="run-artifact__desc">{artifact.description}</p>}
-                  <div className="run-artifact__meta">
-                    <span>
-                      节点：<span className="mono">{artifact.nodeTitle}</span>
-                      {artifact.nodeTitle !== artifact.nodeKey ? (
-                        <span className="muted">（{artifact.nodeKey}）</span>
-                      ) : null}
-                    </span>
-                  </div>
-                </div>
-                <div className="run-artifact__actions">
-                  <a
-                    href={artifact.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="row-link"
-                    data-testid={`run-artifact-open-${index}`}
-                    aria-label={`在新窗口打开 ${artifact.name}`}
-                  >
-                    打开预览/下载
-                  </a>
-                  {canRerunRun && artifact.rerun && (
-                    <Button
-                      size="small"
-                      onClick={() =>
-                        openRerun(
-                          artifact.rerun!.nodeKey,
-                          'node',
-                          formatArtifactRerunParams(artifact.rerun),
-                          'artifact',
-                        )
-                      }
-                      data-testid={`run-artifact-rerun-${index}`}
-                    >
-                      重新执行该节点
-                    </Button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
+          {artifacts.length > 0 && (
+            <ul className="run-artifacts__list">
+              {artifacts.map((artifact, index) =>
+                builtinArtifactSlots.map(({ id, component: ArtifactComponent }) => (
+                  <ArtifactComponent
+                    key={`${artifact.id}:${id}`}
+                    artifact={artifact}
+                    index={index}
+                    canRerunRun={canRerunRun}
+                    onRerun={(nodeKey: string, paramsText: string) =>
+                      openRerun(nodeKey, 'node', paramsText, 'artifact')
+                    }
+                  />
+                )),
+              )}
+            </ul>
+          )}
+          {externalArtifactSlots.length > 0 && (
+            <div className="run-ext-slots run-ext-slots--artifacts" data-testid="run-ext-slots-artifacts">
+              {externalArtifactSlots.map((slot) => (
+                <ExtensionSlotFrame
+                  key={`${slot.pluginId}:${slot.id}`}
+                  slot={slot}
+                  jobCode={jobCode}
+                  runSeq={runSeq}
+                  context={slotContext}
+                  variant="plain"
+                  onAction={handleSlotAction}
+                />
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -1057,6 +1095,11 @@ export function RunDetailPage() {
             {rerunDialog.reason === 'artifact' && (
               <p className="hint-text">
                 已根据产物声明的 <code>rerun</code> 预填参数覆盖；可在下方查看或修改，留空表示不覆盖。
+              </p>
+            )}
+            {rerunDialog.reason === 'slot' && (
+              <p className="hint-text" data-testid="rerun-slot-hint">
+                此重跑请求来自扩展插件；请在确认前核对节点与参数覆盖，实际执行仍复用同一重跑接口与权限校验。
               </p>
             )}
             <div className="form-field">

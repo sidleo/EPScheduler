@@ -1,16 +1,19 @@
 import type { Component, Context } from 'cordis'
-import type { RunnerService } from '@epscheduler/sdk'
-import { ERR } from './errors.js'
-import { runnerPlugin } from './runner.js'
-import { isPlainObject, parsePagination } from './util.js'
+import type { RunStatus, RunTriggerType, RunnerService } from '@epscheduler/sdk'
 import {
+  ERR,
+  RUN_STATUS_VALUES,
+  RUN_TRIGGER_TYPE_VALUES,
   asObject,
   hostRuntime,
+  isPlainObject,
   parseBooleanQuery,
   parseId,
+  parsePagination,
   requireBuiltinOwner,
+  runnerPlugin,
   type BuiltinFeatureConfig,
-} from './feature-shared.js'
+} from '@epscheduler/core'
 
 /** Built-in runs plugin (`@epscheduler/plugin-runs`, id runs, requires nodes+assets+jobs): runner service + run routes. */
 export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -61,6 +64,22 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       if (rootOnly === true && parentJobCode !== undefined) {
         throw ERR.invalidRequest('rootOnly cannot be combined with parentJobCode/parentRunSeq')
       }
+      const statusRaw = q.status
+      let status: RunStatus | undefined
+      if (statusRaw !== undefined && statusRaw !== '') {
+        if (typeof statusRaw !== 'string' || !RUN_STATUS_VALUES.includes(statusRaw as RunStatus)) {
+          throw ERR.invalidRequest(`status must be one of ${RUN_STATUS_VALUES.join(', ')}`)
+        }
+        status = statusRaw as RunStatus
+      }
+      const triggerRaw = q.triggerType ?? q.trigger_type
+      let triggerType: RunTriggerType | undefined
+      if (triggerRaw !== undefined && triggerRaw !== '') {
+        if (typeof triggerRaw !== 'string' || !RUN_TRIGGER_TYPE_VALUES.includes(triggerRaw as RunTriggerType)) {
+          throw ERR.invalidRequest(`triggerType must be one of ${RUN_TRIGGER_TYPE_VALUES.join(', ')}`)
+        }
+        triggerType = triggerRaw as RunTriggerType
+      }
       return runner.listRuns({
         page,
         size,
@@ -68,6 +87,8 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
         parentJobCode,
         parentRunSeq,
         rootOnly: rootOnly === true ? true : undefined,
+        status,
+        triggerType,
       })
     })
     register('GET', '/api/runs/:jobCode/:runSeq', 'read', 200, (c) => {
@@ -110,3 +131,5 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     })
   },
 }
+
+export default runsFeaturePlugin

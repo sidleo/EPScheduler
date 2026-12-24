@@ -1,8 +1,6 @@
 import type { Component, Context } from 'cordis'
 import type { NodeRegistryService } from '@epscheduler/sdk'
-import { buildRuntimeEnvironments } from './api.js'
-import { ERR } from './errors.js'
-import { hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig } from './feature-shared.js'
+import { ERR, buildRuntimeEnvironments, hostRuntime, requireBuiltinOwner, type BuiltinFeatureConfig } from '@epscheduler/core'
 
 /** Built-in catalog plugin (`@epscheduler/plugin-catalog`, id catalog, requires nodes): nodetypes + runtime-environments routes. */
 export const catalogFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -34,3 +32,5 @@ export const catalogFeaturePlugin: Component<BuiltinFeatureConfig> = {
     })
   },
 }
+
+export default catalogFeaturePlugin

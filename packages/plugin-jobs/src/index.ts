@@ -1,18 +1,20 @@
 import type { Component, Context } from 'cordis'
 import type { JobsService, PluginHostRouteContext, RunnerService } from '@epscheduler/sdk'
-import { AppError, ERR } from './errors.js'
-import { graphPlugin } from './graph.js'
-import { jobsPlugin } from './jobs.js'
-import { isPlainObject, parsePagination } from './util.js'
 import {
+  AppError,
   BuiltinHttpResult,
+  ERR,
   asObject,
+  graphPlugin,
   hostRuntime,
+  isPlainObject,
+  jobsPlugin,
   parseBooleanQuery,
   parseId,
+  parsePagination,
   requireBuiltinOwner,
   type BuiltinFeatureConfig,
-} from './feature-shared.js'
+} from '@epscheduler/core'
 
 /** Built-in jobs plugin (`@epscheduler/plugin-jobs`, id jobs, requires nodes+assets): graph/jobs services + jobs/transfer/webhooks routes. */
 export const jobsFeaturePlugin: Component<BuiltinFeatureConfig> = {
@@ -131,3 +133,5 @@ export const jobsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     }
   },
 }
+
+export default jobsFeaturePlugin

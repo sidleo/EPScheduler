@@ -17,7 +17,6 @@ import type {
   Issue,
   JobDetail,
   JobDraft,
-  JobVariableDef,
   JobRevision,
   JobSummary,
   NodeRun,
@@ -40,6 +39,7 @@ import type {
   SystemStats,
   TriggerType,
   UiExtensionPage,
+  UiExtensionSlot,
   User,
 } from './types'
 import { emitMockEvent } from './events'
@@ -48,6 +48,7 @@ import { invalidatePluginCatalogCache } from '../utils/pluginCatalog'
 import { invalidatePluginSettingsCache } from '../utils/pluginSettings'
 import { cloneJson, getRequiredFields, getSchemaProperties, schemaFieldLabel } from '../utils/schema'
 import { countIssueLevels, topologicalOrder } from '../utils/graph'
+import { isRunStatus, isTriggerType } from '../utils/format'
 import {
   MockCodeAssetError,
   mockReadCodeAsset,
@@ -56,13 +57,18 @@ import {
   mockListCodeAssets,
   mockDeleteCodeAsset,
 } from './mockCodeAssets'
-import { invalidateUiExtensionPagesCache } from '../utils/extensionPages'
-import { buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, localDateString } from '../utils/backfill'
+import { extensionRolesAllowed, invalidateUiExtensionPagesCache } from '../utils/extensionPages'
+import { invalidateUiExtensionSlotsCache, sortUiExtensionSlots } from '../utils/extensionSlots'
+import { BACKFILL_MAX_DATES, BACKFILL_MAX_SLOTS, buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, todayInTimezone } from '../utils/backfill'
 import {
   BUILTIN_VARIABLE_NAMES,
+  isJobVariableType,
   isValueOfVariableType,
   isValidVariableKey,
   maskSecretParams,
+  normalizeJobVariableDefs,
+  secretRefFormatError,
+  secretRefVariableEntries,
 } from '../utils/jobVariables'
 
 const API_PREFIX = '/api'
@@ -1285,6 +1291,8 @@ interface MockState {
   codeAssetsByUser: Record<string, MockCodeAssetStore>
   /** 插件贡献的 Web 页面（GET /api/ext/ui；演示模式默认空，测试辅助可设置） */
   extensionPages: UiExtensionPage[]
+  /** 插件贡献的 slot（GET /api/ext/slots；演示模式默认空，测试辅助可设置） */
+  extensionSlots: UiExtensionSlot[]
   /** 插件贡献的设置分区（GET /api/ext/settings；演示模式默认空，测试辅助可设置） */
   extensionSettings: PluginSettingsInfo[]
   /** 演示用：模拟设置分区列表接口失败（测试错误态/重试） */
@@ -1325,26 +1333,6 @@ function baseSchedule(kind: ScheduleSpec['kind'] = 'manual'): ScheduleSpec {
   }
 }
 
-/** 归一化 variableDefs 元数据（仅保留已知字段；secretRef 隐含 secret:true；非法值保留给 validate 报 issue）。 */
-function normalizeMockVariableDefs(raw: unknown): JobVariableDef[] {
-  if (!Array.isArray(raw)) return []
-  return raw.map((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      return entry as unknown as JobVariableDef
-    }
-    const e = entry as Record<string, unknown>
-    const cleaned: Record<string, unknown> = {}
-    if (e.key !== undefined) cleaned.key = e.key
-    if (e.type !== undefined) cleaned.type = e.type
-    cleaned.required = e.required === undefined ? false : e.required
-    cleaned.secret =
-      e.secretRef !== undefined ? true : e.secret === undefined ? false : e.secret
-    if (e.description !== undefined) cleaned.description = e.description
-    if (e.secretRef !== undefined) cleaned.secretRef = e.secretRef
-    return clone(cleaned) as unknown as JobVariableDef
-  })
-}
-
 function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
   return {
     name: partial.name,
@@ -1355,7 +1343,7 @@ function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
     schedule: partial.schedule ?? baseSchedule('manual'),
     concurrency: partial.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams: partial.defaultParams ?? {},
-    variableDefs: normalizeMockVariableDefs(partial.variableDefs),
+    variableDefs: normalizeJobVariableDefs(partial.variableDefs),
     retryNum: partial.retryNum ?? 0,
     nodeTimeoutSeconds: partial.nodeTimeoutSeconds ?? 300,
     runTimeoutSeconds: partial.runTimeoutSeconds ?? 3600,
@@ -2526,6 +2514,7 @@ function buildInitialState(): MockState {
     uploads: {},
     codeAssetsByUser: {},
     extensionPages: [],
+    extensionSlots: [],
     extensionSettings: [],
     extensionSettingsFail: false,
     backfills: [],
@@ -2667,6 +2656,8 @@ interface MockRunFilter {
   parentJobCode?: string
   parentRunSeq?: number
   rootOnly?: boolean
+  status?: RunStatus
+  triggerType?: TriggerType
 }
 
 /** 与后端 GET /api/runs 过滤语义一致：parent 两参数必须成对且不能与 rootOnly 同用。 */
@@ -2685,6 +2676,8 @@ function filterMockRuns(state: MockState, filter: MockRunFilter): MockRunRecord[
     list = list.filter((r) => r.parentJobCode === filter.parentJobCode && r.parentRunSeq === filter.parentRunSeq)
   }
   if (filter.rootOnly === true) list = list.filter((r) => r.parentJobCode === null)
+  if (filter.status) list = list.filter((r) => r.status === filter.status)
+  if (filter.triggerType) list = list.filter((r) => r.triggerType === filter.triggerType)
   list.sort((a, b) => (b.createdAt > a.createdAt ? 1 : b.createdAt < a.createdAt ? -1 : b.runSeq - a.runSeq))
   return list
 }
@@ -2763,10 +2756,6 @@ function findRun(state: MockState, jobCode: string, runSeq: number): MockRunReco
 
 /* ------------------------------- 作业校验 ------------------------------- */
 
-function isValidVariableTypeValue(value: unknown): value is 'string' | 'number' | 'boolean' | 'json' {
-  return value === 'string' || value === 'number' || value === 'boolean' || value === 'json'
-}
-
 function validateDraftVariables(draft: JobDraft): Issue[] {
   const issues: Issue[] = []
   const rawDefs = draft.variableDefs
@@ -2833,7 +2822,7 @@ function validateDraftVariables(draft: JobDraft): Issue[] {
       }
     }
     const type = def.type
-    const validType = isValidVariableTypeValue(type)
+    const validType = isJobVariableType(type)
     if (!validType) {
       issues.push({
         level: 'error',
@@ -2882,12 +2871,7 @@ function validateDraftVariables(draft: JobDraft): Issue[] {
         })
       }
     } else {
-      if (
-        typeof secretRefRaw !== 'string' ||
-        secretRefRaw === '' ||
-        /\s/.test(secretRefRaw) ||
-        /[\x00-\x1f\x7f]/.test(secretRefRaw)
-      ) {
+      if (typeof secretRefRaw !== 'string' || secretRefRaw === '' || secretRefFormatError(secretRefRaw) !== null) {
         issues.push({
           level: 'error',
           code: 'invalid_variable_secret_ref',
@@ -2953,19 +2937,6 @@ function mockSecretRefUnavailable(ref: string): boolean {
   return /^(missing|unconfigured)/i.test(name)
 }
 
-function secretRefEntries(definition: JobDraft): Array<{ key: string; secretRef: string }> {
-  const defs = Array.isArray(definition.variableDefs) ? definition.variableDefs : []
-  const entries: Array<{ key: string; secretRef: string }> = []
-  for (const raw of defs) {
-    if (!raw || typeof raw !== 'object') continue
-    const def = raw as unknown as Record<string, unknown>
-    if (typeof def.key !== 'string' || def.key === '') continue
-    if (typeof def.secretRef !== 'string' || def.secretRef === '') continue
-    entries.push({ key: def.key, secretRef: def.secretRef })
-  }
-  return entries
-}
-
 function validateRuntimeVariables(definition: JobDraft, params: Record<string, unknown>): RuntimeVariableIssue[] {
   const issues: RuntimeVariableIssue[] = []
   const defs = Array.isArray(definition.variableDefs) ? definition.variableDefs : []
@@ -2981,7 +2952,7 @@ function validateRuntimeVariables(definition: JobDraft, params: Record<string, u
       if (def.required === true) issues.push({ key, reason: 'missing' })
       continue
     }
-    if (isValidVariableTypeValue(def.type) && !isValueOfVariableType(def.type, value)) {
+    if (isJobVariableType(def.type) && !isValueOfVariableType(def.type, value)) {
       issues.push({ key, reason: 'invalid_type' })
     }
   }
@@ -2999,7 +2970,7 @@ function validateRuntimeSecretRefs(
     definition.defaultParams && typeof definition.defaultParams === 'object' && !Array.isArray(definition.defaultParams)
       ? definition.defaultParams
       : {}
-  for (const { key, secretRef } of secretRefEntries(definition)) {
+  for (const { key, secretRef } of secretRefVariableEntries(definition.variableDefs)) {
     if (
       (userParams && Object.prototype.hasOwnProperty.call(userParams, key)) ||
       Object.prototype.hasOwnProperty.call(defaults, key)
@@ -3016,7 +2987,7 @@ function validateRuntimeSecretRefs(
 
 /** 把 secretRef 变量以引用标记写入 run.params（模拟后端 params_json 仅存 secret://<ref>）；响应时由 masking 变成 ***。 */
 function injectMockSecretRefParams(definition: JobDraft, params: Record<string, unknown>): void {
-  for (const { key, secretRef } of secretRefEntries(definition)) {
+  for (const { key, secretRef } of secretRefVariableEntries(definition.variableDefs)) {
     params[key] =
       secretRef.startsWith('secret://') || secretRef.startsWith('secret:')
         ? secretRef
@@ -3217,7 +3188,7 @@ function ensureValidDraft(body: Partial<JobDraft>): JobDraft {
       body.defaultParams && typeof body.defaultParams === 'object' && !Array.isArray(body.defaultParams)
         ? body.defaultParams
         : {},
-    variableDefs: normalizeMockVariableDefs(body.variableDefs),
+    variableDefs: normalizeJobVariableDefs(body.variableDefs),
     retryNum: typeof body.retryNum === 'number' ? body.retryNum : 0,
     nodeTimeoutSeconds: typeof body.nodeTimeoutSeconds === 'number' ? body.nodeTimeoutSeconds : 300,
     runTimeoutSeconds: typeof body.runTimeoutSeconds === 'number' ? body.runTimeoutSeconds : 3600,
@@ -3667,14 +3638,14 @@ function parseBackfillRequest(input: Record<string, unknown>): {
   skipExisting: boolean
 } {
   const datesRaw = input.dates
-  if (!Array.isArray(datesRaw) || datesRaw.length < 1 || datesRaw.length > 31) {
+  if (!Array.isArray(datesRaw) || datesRaw.length < 1 || datesRaw.length > BACKFILL_MAX_DATES) {
     throw new MockHttpError(400, 'invalid_request', 'dates 必须是 1–31 个日期的数组')
   }
   if (datesRaw.some((item) => typeof item !== 'string')) {
     throw new MockHttpError(400, 'invalid_request', 'dates 的每一项必须是 YYYY-MM-DD 字符串')
   }
   const slotsRaw = input.slots
-  if (!Array.isArray(slotsRaw) || slotsRaw.length < 1 || slotsRaw.length > 12) {
+  if (!Array.isArray(slotsRaw) || slotsRaw.length < 1 || slotsRaw.length > BACKFILL_MAX_SLOTS) {
     throw new MockHttpError(400, 'invalid_request', 'slots 必须是 1–12 个档位的数组')
   }
   if (slotsRaw.some((item) => typeof item !== 'string')) {
@@ -3701,7 +3672,7 @@ function buildBackfillPlanItems(
   req: { dates: string[]; slots: string[]; skipExisting: boolean },
   now: Date = new Date(),
 ): BackfillItem[] {
-  const today = todayInMockTimezone(job.draft.schedule.timezone, now)
+  const today = todayInTimezone(job.draft.schedule.timezone, now)
   const items: BackfillItem[] = []
   for (const date of req.dates) {
     for (const slot of req.slots) {
@@ -3728,26 +3699,6 @@ function buildBackfillPlanItems(
     }
   }
   return items
-}
-
-function todayInMockTimezone(timezone: string | null | undefined, now: Date): string {
-  const tz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'Asia/Shanghai'
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(now)
-    const get = (type: string): string => parts.find((part) => part.type === type)?.value ?? ''
-    const y = get('year')
-    const m = get('month')
-    const d = get('day')
-    if (y && m && d) return `${y}-${m}-${d}`
-  } catch {
-    /* fall back to local date */
-  }
-  return localDateString(now)
 }
 
 function createMockBackfill(
@@ -4266,9 +4217,31 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     return jsonResponse(200, MOCK_RUNTIME_ENVIRONMENTS)
   }
 
-  // 插件贡献的 Web 页面（GET /api/ext/ui）：只返回已注册/激活插件注册的页面；演示模式默认空，测试辅助可设置
-  if (segments[1] === 'ext' && segments[2] === 'ui' && segments.length === 3 && method === 'GET') {
-    return jsonResponse(200, { items: state.extensionPages.map((page) => ({ ...page })) })
+  // 插件贡献的 Web 页面（GET /api/ext/ui 与同形别名 /api/ext/pages）：按当前用户角色过滤；演示模式默认空
+  if (
+    segments[1] === 'ext' &&
+    (segments[2] === 'ui' || segments[2] === 'pages') &&
+    segments.length === 3 &&
+    method === 'GET'
+  ) {
+    const pages = state.extensionPages
+      .filter((page) => extensionRolesAllowed(page.roles ?? [], user.role))
+      .map((page) => ({ ...page, roles: page.roles ? [...page.roles] : [] }))
+    return jsonResponse(200, { items: pages })
+  }
+  // 插件贡献的 slot（GET /api/ext/slots）：按当前用户角色 + 引用页面 roles/存在性过滤
+  if (segments[1] === 'ext' && segments[2] === 'slots' && segments.length === 3 && method === 'GET') {
+    const items = sortUiExtensionSlots(
+      state.extensionSlots.filter((slot) => {
+        if (!extensionRolesAllowed(slot.roles ?? [], user.role)) return false
+        if (!slot.pageId) return true
+        const page = state.extensionPages.find(
+          (item) => item.pluginId === slot.pluginId && item.id === slot.pageId,
+        )
+        return Boolean(page && extensionRolesAllowed(page.roles ?? [], user.role))
+      }),
+    ).map((slot) => ({ ...slot, roles: [...slot.roles] }))
+    return jsonResponse(200, { items })
   }
   // 插件贡献的设置分区（GET /api/ext/settings）：演示模式默认空；测试辅助可注入条目/模拟失败
   if (segments[1] === 'ext' && segments[2] === 'settings' && segments.length === 3 && method === 'GET') {
@@ -4569,7 +4542,51 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
       if (rootOnly === true && parentJobCode !== undefined) {
         throw new MockHttpError(400, 'invalid_request', 'rootOnly cannot be combined with parentJobCode/parentRunSeq')
       }
-      const list = filterMockRuns(state, { jobCode: jobCode || undefined, parentJobCode, parentRunSeq, rootOnly })
+      const readSingleQuery = (names: readonly string[], label: string): { value: string | null; present: boolean } => {
+        let chosen: { value: string | null; present: boolean } = { value: null, present: false }
+        for (const name of names) {
+          const all = url.searchParams.getAll(name)
+          if (all.length === 0) continue
+          if (all.length > 1) {
+            throw new MockHttpError(400, 'invalid_request', `${label} only accepts a single value`)
+          }
+          const raw = all[0] ?? ''
+          if (!chosen.present && raw !== '') chosen = { value: raw, present: true }
+        }
+        return chosen
+      }
+      const statusRaw = readSingleQuery(['status'], 'status')
+      let status: RunStatus | undefined
+      if (statusRaw.present) {
+        if (!isRunStatus(statusRaw.value)) {
+          throw new MockHttpError(
+            400,
+            'invalid_request',
+            `status must be one of: pending, running, success, failed, cancelled, interrupted`,
+          )
+        }
+        status = statusRaw.value
+      }
+      const triggerRaw = readSingleQuery(['triggerType', 'trigger_type'], 'triggerType')
+      let triggerType: TriggerType | undefined
+      if (triggerRaw.present) {
+        if (!isTriggerType(triggerRaw.value)) {
+          throw new MockHttpError(
+            400,
+            'invalid_request',
+            `triggerType must be one of: manual_test, manual_real, cron, webhook, retry, rerun, backfill, plugin`,
+          )
+        }
+        triggerType = triggerRaw.value
+      }
+      const list = filterMockRuns(state, {
+        jobCode: jobCode || undefined,
+        parentJobCode,
+        parentRunSeq,
+        rootOnly,
+        status,
+        triggerType,
+      })
       const paged = pageOf(list, url)
       return jsonResponse(200, { ...paged, items: paged.items.map(runSummary) })
     }
@@ -5190,6 +5207,23 @@ export function resetMockExtensionPagesForTesting(): void {
   setMockExtensionPagesForTesting([])
 }
 
+/** 仅供单元测试/审查读取当前演示扩展 slot 列表。 */
+export function getMockExtensionSlotsForTesting(): UiExtensionSlot[] {
+  return stateRef.extensionSlots.map((slot) => ({ ...slot, roles: [...slot.roles] }))
+}
+
+/** 测试辅助（mock 专用）：设置插件贡献的 slot 并通知 UI 重新拉取。 */
+export function setMockExtensionSlotsForTesting(slots: UiExtensionSlot[]): void {
+  stateRef.extensionSlots = sortUiExtensionSlots(
+    slots.map((slot) => ({ ...slot, roles: slot.roles ? [...slot.roles] : [] })),
+  )
+  invalidateUiExtensionSlotsCache()
+}
+
+export function resetMockExtensionSlotsForTesting(): void {
+  setMockExtensionSlotsForTesting([])
+}
+
 /** 仅测试/演示：设置插件贡献的设置分区（供 Settings 页 iframe/分区渲染验证）。 */
 export function setMockExtensionSettingsForTesting(items: PluginSettingsInfo[]): void {
   stateRef.extensionSettings = items.map((item) => ({ ...item }))
@@ -5243,6 +5277,9 @@ export function installMock(): void {
     setExtensionPages: (pages: UiExtensionPage[]) => setMockExtensionPagesForTesting(pages),
     clearExtensionPages: () => setMockExtensionPagesForTesting([]),
     resetExtensionPages: () => resetMockExtensionPagesForTesting(),
+    setExtensionSlots: (slots: UiExtensionSlot[]) => setMockExtensionSlotsForTesting(slots),
+    clearExtensionSlots: () => setMockExtensionSlotsForTesting([]),
+    resetExtensionSlots: () => resetMockExtensionSlotsForTesting(),
     clearThirdPartyPlugins: () => clearMockThirdPartyPluginsForTesting(),
     setExtensionSettings: (items: PluginSettingsInfo[]) => setMockExtensionSettingsForTesting(items),
     setExtensionSettingsFail: (fail: boolean) => setMockExtensionSettingsFailForTesting(fail),

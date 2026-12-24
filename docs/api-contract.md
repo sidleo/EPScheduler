@@ -78,7 +78,7 @@ Capability matrix (anything not listed is denied):
 | Public: `/api/health`, `POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/change-password` (any active session; own password only) | ✓ | ✓ | ✓ | ✓ |
 | Read jobs, revisions, node types, runs, logs, events, system info/stats | ✓ | ✓ | ✓ | ✓ |
-| Read extension catalog/UI/settings/commands and static extension assets (`/api/ext/ui`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`) | ✓ | ✓ | ✓ | ✓ |
+| Read extension catalog/UI/slots/settings/commands and static extension assets (`/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`) | ✓ | ✓ | ✓ | ✓ |
 | Create/read/update/delete own personal code assets (`/api/assets/code*`, own scope only) | ✓ | ✓ | ✓ | ✓ |
 | Call extension API/CLI routes (each enforces its declared capability) | ✓ | ✓ | ✓ | ✓ |
 | Start test/real runs, stop runs, retry failed runs | | ✓ | ✓ | ✓ |
@@ -110,7 +110,7 @@ they are available only while the owning built-in plugin is enabled.
 | `GET /api/health`, `/api/auth/*` | Kernel (`ctx.auth` / `ctx.api`) | Always |
 | `GET /api/plugins` | Kernel (`ctx.plugins`) | `read`; anonymous 401 |
 | `/api/plugins/*` management, resolve and upload endpoints | Kernel (`ctx.plugins`) | `admin`; always |
-| `/api/ext/ui`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`, `/api/ext/api/*`, `/api/ext/cli/*` | Kernel (`ctx.extensions`) | Always present; contributions follow plugin lifecycle |
+| `/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`, `/api/ext/api/*`, `/api/ext/cli/*` | Kernel (`ctx.extensions`) | Always present; contributions follow plugin lifecycle, component state and role allowlists |
 | `/api/system/info`, `/api/system/stats`, `GET /api/events` | Kernel (`ctx.api`) | Always |
 | `/api/assets/code` (`GET`/`PUT`/`DELETE`, `read`), `/api/assets/code/files` (`GET`, `read`) | Built-in `@epscheduler/plugin-assets` (id `assets`) | Disableable and `api:assets`-gated; 404 for every caller while disabled; each user accesses only their own personal scope |
 | `/api/jobs*`, `/api/transfer/import/*`, `/webhook/:token`, `/api/webhooks/:token`, `/api/hooks/:token` | Built-in `@epscheduler/plugin-jobs` (id `jobs`, requires `nodes`, `assets`) | Disableable; 404 while disabled; public webhooks return 409 `plugin.dependency_unavailable` while `runs` is disabled |
@@ -343,8 +343,16 @@ defaults. Validation rules:
 - `type` must be `string`, `number`, `boolean` or `json`; `required` and
   `secret` are optional booleans; `description` is an optional string.
 - `secretRef` is an optional server secret name resolved through
-  `ctx.secrets.require(ref)` (normalizing `secret://`/`secret:` prefixes; the
-  environment form is `EPS_SECRET_<NORMALIZED_NAME>`). It must be a non-empty
+  `ctx.secrets.require(ref)` (normalizing `secret://`/`secret:`/plain names;
+  the environment form is `EPS_SECRET_<NORMALIZED_NAME>`). Resolution
+  precedence is in-memory overrides (`ctx.secrets.set`) > registered
+  providers in registration order > `EPS_SECRET_*` environment variables;
+  providers return `string | undefined` and a throwing provider is skipped
+  (later providers/environment still resolve). Nodes and hooks receive only a
+  frozen read-only `SecretReader` (`get`/`has`/`require`); `set`/`delete`/
+  `registerProvider`/`listProviders` exist only on the host/plugin-facing
+  `ctx.secrets` (`SecretProvider` SPI, duplicate id 409
+  `secret_provider_conflict`). It must be a non-empty
   string with no whitespace or control characters, implies `secret: true`,
   is only supported for `type: "string"`, and is required whenever
   `secret: true` is declared. A `secretRef` variable must not have a plaintext
@@ -423,17 +431,32 @@ type RunStatus =
 type NodeStatus =
   | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled"
 type RunTriggerType =
-  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill"
+  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill" | "plugin"
 type RerunScope = "node" | "downstream"
 ```
 
 - `POST /api/jobs/:code/runs` body `{mode: "test" | "real", params?: object}`
   → 201 `RunDetail`. Runs asynchronously; poll or follow `/api/events`.
-- `GET /api/runs?jobCode=&page=&size=` →
+- `GET /api/runs?jobCode=&status=&triggerType=&page=&size=` →
   `{items: RunSummary[], total, page, size}`. Runs created synchronously by
   `general.job_call`/`general.foreach` carry `parentJobCode`, `parentRunSeq`
   and `parentNodeKey`; top-level and legacy runs have `null` in all three.
-  Optional tree filters:
+  Optional filters:
+  - `status` filters by one run status (`pending`, `running`, `success`,
+    `failed`, `cancelled`); `triggerType` filters by one trigger value
+    (`manual_test`, `manual_real`, `cron`, `webhook`, `retry`, `rerun`,
+    `backfill`, `plugin`); `trigger_type` is the accepted snake_case alias.
+    Values are single values: comma lists, repeated query keys, unknown values
+    or non-strings return 400 `invalid_request` (empty is ignored). Filters
+    combine with `jobCode`, `rootOnly` and the parent pair and affect
+    `items`/`total`. `triggerType: "plugin"` runs are created internally via
+    `ctx.runner.startRun({triggerType: "plugin", ...})` by registered
+    trigger providers (there is no `/api/triggers` HTTP endpoint and manual
+    start endpoints still create `manual_test`/`manual_real`).
+  - SDK `ctx.runner.listRuns` additionally accepts `status` as a single value
+    or an array (empty array = no status filter); an invalid array/value
+    rejects with 400 `invalid_request`. The HTTP list accepts a single value
+    only.
   - `parentJobCode` + `parentRunSeq` must be supplied together and return only
     child runs of that parent run; `jobCode`, when also present, matches the
     listed run's own job code.
@@ -1443,18 +1466,46 @@ routes check their declared capability, and cookie-authenticated writes on
 every extension endpoint require `x-csrf-token`; Bearer-authenticated writes
 are exempt.
 
-- `GET /api/ext/ui` → 200 `{items: PluginWebPageInfo[]}` in registration order.
-  Each page has `pluginId`, `pluginName`, `pluginVersion`, `pluginDisplayName`,
-  `id`, `label`, `title` (defaults to `label`), `path`
-  (`/ext/<pluginId>/<pageId>`) and `url`
+- `GET /api/ext/ui` and `GET /api/ext/pages` → 200 `{items: PluginWebPageInfo[]}`
+  (identical responses) in registration order, filtered server-side to the
+  authenticated caller's role. Each page has `pluginId`, `pluginName`,
+  `pluginVersion`, `pluginDisplayName`, `id`, `label`, `title` (defaults to
+  `label`), `roles` (normalized allowlist array; `[]` means all authenticated
+  roles), `path` (`/ext/<pluginId>/<pageId>`) and `url`
   (`/api/ext/assets/<pluginId>/<entry>?v=<pluginVersion>`). These are pages
   registered through `ctx.extensions.registerWebPage`; built-in console pages
-  (jobs, runs, catalog, assets, plugins and admin) are compiled into the Web app and
-  are not listed here. The web console renders a navigation entry per page and
-  loads `url` in an iframe; it refreshes the list after plugin lifecycle
-  changes and redirects unavailable or disabled pages to the current user's
-  first available page, or the kernel empty state when none exists. Pages
-  whose `web:<pageId>` component is disabled are filtered out.
+  (jobs, runs, backfill, alerts, catalog, assets, plugins, settings and admin)
+  are compiled into the Web app and are not listed here. `roles` is an optional
+  `Role[]` allowlist (`admin`, `editor`, `operator`, `viewer`); omitted or
+  empty means all authenticated roles, a non-empty list is strict (admin has
+  no bypass), invalid/non-array values fail page registration with 422
+  `plugin.extension_invalid`, and duplicate roles are removed preserving order.
+  Only active plugins' pages whose `web:<pageId>` component is enabled and
+  whose `roles` allow the caller are listed; the Web console hides navigation
+  for disallowed roles, rejects direct `/ext/<pluginId>/<pageId>` access with
+  a no-permission view (no iframe), excludes them from landing fallback, and
+  refreshes after plugin lifecycle/role changes. `GET /api/ext/assets/*` is
+  not a role-gated page listing; pages still load inside the authenticated
+  iframe only after the host role check.
+- `GET /api/ext/slots` → 200 `{items: PluginSlotInfo[]}` (authenticated
+  `read`; anonymous 401; all four roles 200; no query parameters). Each item
+  has `pluginId`, `pluginName`, `pluginVersion`, `pluginDisplayName`, `id`,
+  `slot` (`run.detail.actions` | `run.artifact.renderer` |
+  `job.settings.sections`), `title`, `description`, `pageId` (`string | null`),
+  `pagePath` (`/ext/<pluginId>/<pageId>` or `null`) and `roles`. Items are
+  sorted by slot order (`run.detail.actions` → `run.artifact.renderer` →
+  `job.settings.sections`), then `pluginDisplayName`, `pluginName`, `pluginId`
+  and `id`. Only active owners' slots are listed; a slot with `pageId` is
+  omitted when its referenced page is missing, its page Web component is
+  disabled, or the caller's role is disallowed by the page's `roles`; the
+  slot's own non-empty `roles` allowlist must also include the caller (empty
+  means all authenticated roles; admin has no bypass). Invalid contributions
+  fail registration with 422 `plugin.extension_invalid`; duplicate id within
+  a plugin returns 409 `plugin.extension_conflict`. Slots are removed when
+  their owner is cleared/disabled/uninstalled, when a referenced page is
+  unregistered, or when their disposer runs. See
+  [docs/plugin-spec.md](plugin-spec.md#extension-runtime) for registration
+  fields and the iframe `postMessage` protocol.
 - `GET /api/ext/commands` → 200 `{items: PluginCliCommandInfo[]}` in
   registration order, with `pluginId`, `pluginName`, `pluginVersion`,
   `pluginDisplayName`, `name`, `summary` and `usage`. Commands whose
@@ -1817,7 +1868,7 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   proxy, so login throttling and audit records use the real client IP.
   Successful login clears that user's and source IP's failure buckets.
 - **Job variable secrets.** `secretRef` variables resolve real credentials
-  from `ctx.secrets` (`EPS_SECRET_*` / in-memory secrets); only the
+  from `ctx.secrets` (in-memory override > registered `SecretProvider`s > `EPS_SECRET_*`); only the
   `secret://<ref>` marker is stored in `runs.params_json`, and drafts,
   revisions and YAML contain no secret value. Plaintext defaults/overrides are
   rejected, read surfaces/logs/`run.start` audit/backfill responses mask values

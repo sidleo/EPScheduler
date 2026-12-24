@@ -28,9 +28,18 @@ runtime environments), plugins (control-plane metadata), settings (the
 settings shell) and admin (users and audit queries only). Built-in enable/disable state for disableable plugins is persisted in
 the dedicated `builtin_plugin_state` table (migration v2), and dependencies are
 declared with `requires`. The composition root in `apps/server` only wires the
-kernel and these built-in plugins. Node types are plugins too: generic ones
-ship in this repository, while organization-specific node packs can live in
-private GitHub repositories and be installed by URL.
+kernel and these built-in plugins. The six feature plugins (assets, jobs, runs,
+backfill, alerts, catalog) are implemented in private workspace packages
+`packages/plugin-{assets,jobs,runs,backfill,alerts,catalog}`
+(`@epscheduler/plugin-*`) that export only the in-memory FeaturePlugin
+implementations imported by the server; `@epscheduler/core` keeps base
+services plus `feature-shared`, and `admin`/`scheduler` remain in core. These
+workspace packages are not installable plugin bundles and do not allow external
+takeover of built-in host routes or compiled pages. `apps/server`'s
+`build:deps` builds the six package `dist` outputs, so deployments must ship
+those `dist` directories alongside the server output. Node types are plugins
+too: generic ones ship in this repository, while organization-specific node
+packs can live in private GitHub repositories and be installed by URL.
 
 Installing a plugin gives it the server account's full privileges; a Cordis
 fiber is a lifecycle boundary, not a sandbox. Read [SECURITY.md](SECURITY.md)
@@ -127,7 +136,14 @@ default, while undeclared references fail with `unknown_variable`.
 `validation_failed`).
 
 Real credentials use **`secretRef`**: a server secret name resolved through
-`ctx.secrets` (`EPS_SECRET_<NORMALIZED_NAME>` or in-memory secrets). It implies
+`ctx.secrets`. Secret resolution precedence is in-memory overrides
+(`ctx.secrets.set`) > registered `SecretProvider`s in registration order
+(`registerProvider({id, label?, get})`; duplicate ids 409
+`secret_provider_conflict`) > `EPS_SECRET_<NORMALIZED_NAME>` environment
+variables; a provider returning a string wins, `undefined` falls through, and
+a throwing provider is skipped. Nodes and hooks receive only a frozen read-only
+`SecretReader` (`get`/`has`/`require`), never `set`/`delete`/provider
+registration. It implies
 `secret: true`, is required whenever `secret: true` is set, is limited to
 `type: "string"`, cannot be given a plaintext default, and cannot be
 overridden at runtime. `runs.params_json` stores only the `secret://<ref>`
@@ -151,6 +167,22 @@ by the server, never displayed and rejected as same-named override keys, while
 legacy secret values remain masked as `***` (unchanged `***` omitted on
 submit). See [docs/api-contract.md](docs/api-contract.md#job-variables).
 
+**Trigger providers and run filters.** The root `ctx.triggers` service
+(`triggersPlugin`, not a disableable built-in) exposes `registerProvider({id,
+label?, description?, start?, stop?})` and `list()`. Invalid definitions return
+400 `invalid_request`; duplicate ids return 409 `trigger_provider_conflict`; the
+disposer is idempotent and stops the provider. Providers start on mount (or
+immediately when registered while started), stop in reverse registration order
+on shutdown with failures logged/tolerated, and launch runs through
+`ctx.runner.startRun({triggerType: "plugin", ...})`. There is no
+`/api/triggers` HTTP endpoint. `GET /api/runs` accepts single-value `status`
+and `triggerType` filters (snake_case alias `trigger_type`; invalid/comma/
+repeated values return 400 `invalid_request`); `triggerType: "plugin"` is a
+valid value, and the SDK `listRuns` also accepts a `status` array. The Web
+**运行历史** list exposes status and trigger-type filters synchronized with URL
+query params (filter change resets to page 1), alongside the existing
+rootOnly toggle and auto-refresh.
+
 The **运行历史** run detail page supports rerunning from a node
 (`POST /api/runs/:jobCode/:runSeq/rerun`, `triggerType: "rerun"` with
 `rerunOf: {jobCode, runSeq, nodeKey, scope}`): by default the node and all its
@@ -166,6 +198,40 @@ name/url/kind?/description?/rerun?:{nodeKey,params?}); only http/https URLs are
 shown, invalid entries and duplicate URLs are skipped, and there is no
 fallback guessing of `report_url`/`portal_report_url`/`url` or hardcoded
 `force_resend`. There is no core artifact file store.
+
+**Extension slots, page roles and Web protocol.** Plugins may register slots
+with `ctx.extensions.registerSlot(owner, {id, slot, title?, pageId?, roles?,
+description?})` for `run.detail.actions`, `run.artifact.renderer` or
+`job.settings.sections`; `GET /api/ext/slots` returns role-gated
+`PluginSlotInfo` items (authenticated `read`; anonymous 401; four roles 200),
+sorted by kind then display/plugin/id. Slots are hidden when the owner is
+inactive, the referenced page/component is missing or disabled, or page/slot
+role allowlists exclude the caller (empty = all authenticated roles; non-empty
+is strict and admin has no bypass). Invalid contributions return 422
+`plugin.extension_invalid`; duplicate slot ids 409 `plugin.extension_conflict`;
+slots are removed with the owner, referenced page removal or disposer.
+External Web pages also accept `roles: Role[]`; `GET /api/ext/ui` and
+`GET /api/ext/pages` filter server-side by role, and the Web shell hides
+navigation, rejects direct `/ext/<pluginId>/<pageId>` with a no-permission view
+without an iframe, excludes the page from landing fallback, and re-checks after
+role/plugin changes.
+
+External slots mount same-origin in an iframe at
+`<pagePath>?slot=<kind>&jobCode=<jobCode>&runSeq=<runSeq>`; on load the host
+posts `eps:slot:context` (`slot`, `pluginId`, `jobCode`, `runSeq`, optional
+`context`) with target origin `window.location.origin`. The iframe may post
+`eps:slot:action` with optional matching `slot`/`pluginId`/`pageId` and action
+`rerun-node` (`{nodeKey, params?}`), `open-url` (`{url}` http/https only) or
+`navigate` (`{path}` safe internal path only). The host accepts messages only
+from the same origin and the exact iframe `contentWindow`; unknown/mismatched/
+invalid messages are ignored. Built-in React contributions (`artifact-card`,
+`node-rerun-actions`) share the same slot kinds; the run detail page mounts
+`run.detail.actions` and `run.artifact.renderer`, while
+`job.settings.sections` is validated/listed/role-gated with protocol
+definitions but has no host mount yet. Web DTOs in `apps/web/src/api/types.ts`
+are type-only imports from the SDK contract (no runtime SDK import), and the
+Vite mock reuses shared pure helpers for job variables, backfill, extension
+pages/slots and format guards.
 
 The **批量运行** (Batch runs) page (`/batch-runs`, navigation order 22, owned
 by the disableable `backfill` built-in plugin, components `web:batch-runs` and
@@ -206,7 +272,7 @@ kinds to labels and shows unknown kinds as-is. The stale threshold defaults to
 180 s (`EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` /
 `EPS_ALERTS_STALE_MS` override). Plugins may register additional providers
 through `ctx.alerts.registerProvider()`; `GET /api/alerts?provider=<id>` queries
-one source. See [docs/api-contract.md](docs/api-contract.md#alerts).
+one source. While visible, the page silently auto-refreshes every 15 seconds (pauses when hidden, resumes when visible, cleans up on unmount), skips auto refresh while an ack is in flight, keeps manual refresh and shows the last refresh time. See [docs/api-contract.md](docs/api-contract.md#alerts).
 
 ## CLI
 
@@ -594,7 +660,8 @@ webhooks are public; all other API endpoints require an authenticated session.
 | Path | Purpose |
 |---|---|
 | `packages/sdk` | Public types: domain contract, node definitions, plugin manifest |
-| `packages/core` | Minimal kernel, twelve built-in plugins (single manifest in `apps/server/src/builtin-manifest.ts`, core `feature-*.ts` split), plugin manager, HTTP API and feature service implementations |
+| `packages/core` | Minimal kernel, base services, plugin manager, HTTP API and `feature-shared`; keep `admin`/`scheduler` built-ins (single built-in manifest remains in `apps/server/src/builtin-manifest.ts`) |
+| `packages/plugin-assets` / `plugin-jobs` / `plugin-runs` / `plugin-backfill` / `plugin-alerts` / `plugin-catalog` | Private workspace packages (`@epscheduler/plugin-*`) exporting only the in-memory built-in FeaturePlugin implementations; not installable plugin bundles; built `dist` is required by the server |
 | `packages/plugin-kit` | Plugin manifest/index validation, safe tarball packing/extraction, author test helpers |
 | `plugins/general` | Default generic workflow node pack (built-in general plugin, 13 nodes) |
 | `plugins/feishu` | Generic Feishu integration node pack (messages, sheets, Bitable read/write, 4 nodes) |

@@ -25,6 +25,7 @@ import type {
   RunTriggerType,
   RunnerService,
   RerunFromNodeOptions,
+  SecretReader,
   SecretsService,
   SubjobCallInput,
   SubjobCallResult,
@@ -61,6 +62,20 @@ import {
   resolveExecutionParams,
   secretLogValues,
 } from './variable-defs.js'
+
+export const RUN_STATUS_VALUES: readonly RunStatus[] = ['pending', 'running', 'success', 'failed', 'cancelled', 'interrupted']
+export const RUN_TRIGGER_TYPE_VALUES: readonly RunTriggerType[] = [
+  'manual_test',
+  'manual_real',
+  'cron',
+  'webhook',
+  'retry',
+  'rerun',
+  'backfill',
+  'plugin',
+]
+const RUN_STATUS_SET = new Set<string>(RUN_STATUS_VALUES)
+const RUN_TRIGGER_TYPE_SET = new Set<string>(RUN_TRIGGER_TYPE_VALUES)
 
 interface RunRow {
   job_code: string
@@ -403,10 +418,18 @@ export class Runner implements RunnerService {
   private readonly logLineLimit: number
   /** Set by shutdown(): rejects new runs while the runner fiber is unloading. */
   private closed = false
+  /** Read-only secret facade handed to nodes/hooks; never exposes set/delete/provider registration. */
+  private readonly secretReader: SecretReader
 
   constructor(private readonly deps: RunnerDeps) {
     this.cancelledGraceMs = deps.cancelledGraceMs ?? 3000
     this.logLineLimit = deps.logLineLimit ?? 2000
+    const secrets = deps.secrets
+    this.secretReader = Object.freeze({
+      get: (name: string): string | undefined => secrets.get(name),
+      has: (name: string): boolean => secrets.has(name),
+      require: (name: string): string => secrets.require(name),
+    })
   }
 
   private get db(): DbService {
@@ -584,6 +607,27 @@ export class Runner implements RunnerService {
     if (query.rootOnly === true) {
       if (hasParentJob) throw ERR.invalidRequest('rootOnly cannot be combined with parentJobCode/parentRunSeq')
       where.push('parent_job_code IS NULL')
+    }
+    if (query.status !== undefined) {
+      const raw = Array.isArray(query.status) ? query.status : [query.status]
+      const statuses: RunStatus[] = []
+      for (const status of raw) {
+        if (typeof status !== 'string' || !RUN_STATUS_SET.has(status)) {
+          throw ERR.invalidRequest(`status must be one of ${RUN_STATUS_VALUES.join(', ')}`)
+        }
+        if (!statuses.includes(status as RunStatus)) statuses.push(status as RunStatus)
+      }
+      if (statuses.length > 0) {
+        where.push(`status IN (${statuses.map(() => '?').join(', ')})`)
+        params.push(...statuses)
+      }
+    }
+    if (query.triggerType !== undefined) {
+      if (typeof query.triggerType !== 'string' || !RUN_TRIGGER_TYPE_SET.has(query.triggerType)) {
+        throw ERR.invalidRequest(`triggerType must be one of ${RUN_TRIGGER_TYPE_VALUES.join(', ')}`)
+      }
+      where.push('trigger_type = ?')
+      params.push(query.triggerType)
     }
     const order = query.jobCode ? ' ORDER BY run_seq DESC' : ' ORDER BY created_at DESC, run_seq DESC'
     const sql = `SELECT * FROM runs${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}${order}`
@@ -1373,7 +1417,7 @@ export class Runner implements RunnerService {
         attempt,
         signal,
         logger,
-        secrets: this.deps.secrets,
+        secrets: this.secretReader,
         process: this.deps.process,
         assets: this.deps.assets,
         userAssets: this.userAssetsFor(effectiveUserId),
@@ -1777,7 +1821,7 @@ export class Runner implements RunnerService {
                 attempt: 1,
                 signal: hookAbort.signal,
                 logger: hookLogger,
-                secrets: this.deps.secrets,
+                secrets: this.secretReader,
                 process: this.deps.process,
                 assets: this.deps.assets,
                 userAssets: this.userAssetsFor(effectiveUserId),

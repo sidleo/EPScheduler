@@ -17,9 +17,14 @@ import type {
   PluginRuntimeInfo,
   PluginSettingsContribution,
   PluginSettingsInfo,
+  PluginSlotContribution,
+  PluginSlotInfo,
+  PluginSlotKind,
   PluginWebPageContribution,
   PluginWebPageInfo,
+  Role,
 } from '@epscheduler/sdk'
+import { PLUGIN_SLOT_KINDS } from '@epscheduler/sdk'
 import { AppError, ERR } from './errors.js'
 import { isPlainObject } from './util.js'
 
@@ -27,6 +32,12 @@ const EXT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]*$/
 const ROUTE_METHODS = new Set<PluginApiRouteMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 const CAPABILITIES = new Set<Capability>(['read', 'run', 'edit', 'admin'])
+const ROLES = new Set<Role>(['admin', 'editor', 'operator', 'viewer'])
+const SLOT_ORDER: Record<PluginSlotKind, number> = {
+  'run.detail.actions': 0,
+  'run.artifact.renderer': 1,
+  'job.settings.sections': 2,
+}
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 const MIME_TYPES: Record<string, string> = {
@@ -129,6 +140,17 @@ export interface RegisteredSettings {
   token: symbol
 }
 
+export interface RegisteredSlot {
+  ownerName: string
+  id: string
+  slot: PluginSlotKind
+  title: string
+  description: string
+  pageId: string | null
+  roles: Role[]
+  token: symbol
+}
+
 export interface RegisteredCliCommand {
   ownerName: string
   name: string
@@ -153,6 +175,7 @@ export class Extensions implements PluginExtensionsService {
   private readonly hostRoutes: RegisteredHostRoute[] = []
   private readonly cliCommands = new Map<string, RegisteredCliCommand>()
   private readonly settings = new Map<string, RegisteredSettings>()
+  private readonly slots = new Map<string, RegisteredSlot>()
   /** Component ids disabled for each active/known owner; gates listing/dispatch immediately. */
   private readonly disabledComponents = new Map<string, Set<string>>()
 
@@ -229,6 +252,19 @@ export class Extensions implements PluginExtensionsService {
     const created = this.owners.get(info.name)
     if (!created) throw extensionInvalid('Plugin owner could not be registered')
     return created
+  }
+
+  private parseRoles(value: unknown, label: string): Role[] {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) throw extensionInvalid(`${label} roles must be an array of Role strings when provided`)
+    const out: Role[] = []
+    for (const raw of value) {
+      if (typeof raw !== 'string' || !ROLES.has(raw as Role)) {
+        throw extensionInvalid(`${label} roles must contain only "admin", "editor", "operator" or "viewer"`)
+      }
+      if (!out.includes(raw as Role)) out.push(raw as Role)
+    }
+    return out
   }
 
   private parseComponentOption(value: unknown): string | undefined {
@@ -308,6 +344,9 @@ export class Extensions implements PluginExtensionsService {
     for (const [key, setting] of [...this.settings.entries()]) {
       if (setting.ownerName === ownerName) this.settings.delete(key)
     }
+    for (const [key, slot] of [...this.slots.entries()]) {
+      if (slot.ownerName === ownerName) this.slots.delete(key)
+    }
     for (let i = this.hostRoutes.length - 1; i >= 0; i--) {
       if (this.hostRoutes[i]!.ownerName === ownerName) this.hostRoutes.splice(i, 1)
     }
@@ -382,6 +421,7 @@ export class Extensions implements PluginExtensionsService {
     const segments = this.parseWebEntry(p.entry)
     const componentId = this.parseComponentOption(p.component) ?? `web:${id}`
     const componentRequires = this.parseComponentRequires(p.componentRequires)
+    const roles = this.parseRoles(p.roles, 'Page')
     this.locateWebFile(rec.info.dir, segments, (message) => extensionInvalid(message))
     const key = `${rec.info.name}\u0000${id}`
     for (const existing of this.pages.values()) {
@@ -399,6 +439,7 @@ export class Extensions implements PluginExtensionsService {
       title,
       path: `/ext/${rec.info.id}/${id}`,
       url: `/api/ext/assets/${rec.info.id}/${segments.map((s) => encodeURIComponent(s)).join('/')}?v=${encodeURIComponent(rec.info.version)}`,
+      roles,
     }
     const token = Symbol(id)
     this.pages.set(key, { ownerName: rec.info.name, info, componentId, componentRequires, token })
@@ -407,14 +448,124 @@ export class Extensions implements PluginExtensionsService {
       if (disposed) return
       disposed = true
       const current = this.pages.get(key)
-      if (current && current.token === token) this.pages.delete(key)
+      if (current && current.token === token) {
+        this.pages.delete(key)
+        // Slots may only reference a registered page of the same plugin; removing the page
+        // removes its dependent slots so they cannot become stale/ghost contributions.
+        for (const [slotKey, slot] of [...this.slots.entries()]) {
+          if (slot.ownerName === rec.info.name && slot.pageId === id) this.slots.delete(slotKey)
+        }
+      }
     }
   }
 
-  listWebPages(): PluginWebPageInfo[] {
+  listWebPages(role?: Role): PluginWebPageInfo[] {
     return [...this.pages.values()]
       .filter((page) => !this.isComponentDisabled(page.ownerName, page.componentId))
-      .map((page) => ({ ...page.info }))
+      .filter((page) => role === undefined || page.info.roles.length === 0 || page.info.roles.includes(role))
+      .map((page) => ({ ...page.info, roles: [...page.info.roles] }))
+  }
+
+  registerSlot(owner: PluginRuntimeInfo, contribution: PluginSlotContribution): () => void {
+    const rec = this.ensureOwner(owner)
+    if (!isPlainObject(contribution)) throw extensionInvalid('Slot contribution must be an object')
+    const raw = contribution as unknown as Record<string, unknown>
+    const id = typeof raw.id === 'string' ? raw.id : ''
+    if (!EXT_ID_RE.test(id)) throw extensionInvalid('Slot id must match ^[a-z0-9][a-z0-9_-]{0,31}$')
+    if (typeof raw.slot !== 'string' || !(PLUGIN_SLOT_KINDS as readonly string[]).includes(raw.slot)) {
+      throw extensionInvalid(`Slot kind must be one of ${PLUGIN_SLOT_KINDS.join(', ')}`)
+    }
+    if (raw.title !== undefined && typeof raw.title !== 'string') throw extensionInvalid('Slot title must be a string when provided')
+    if (raw.description !== undefined && typeof raw.description !== 'string') {
+      throw extensionInvalid('Slot description must be a string when provided')
+    }
+    const roles = this.parseRoles(raw.roles, 'Slot')
+    let pageId: string | null = null
+    if (raw.pageId !== undefined) {
+      if (typeof raw.pageId !== 'string' || !EXT_ID_RE.test(raw.pageId)) {
+        throw extensionInvalid('Slot pageId must match ^[a-z0-9][a-z0-9_-]{0,31}$')
+      }
+      pageId = raw.pageId
+      let pageExists = false
+      for (const page of this.pages.values()) {
+        if (page.ownerName === rec.info.name && page.info.id === pageId) {
+          pageExists = true
+          break
+        }
+      }
+      if (!pageExists) throw extensionInvalid(`Slot "${id}" references unknown page "${pageId}"`)
+    }
+    const key = `${rec.info.name}\u0000${id}`
+    if (this.slots.has(key)) {
+      throw extensionConflict(`Slot id "${id}" is already registered by plugin "${rec.info.name}"`)
+    }
+    const token = Symbol('slot')
+    this.slots.set(key, {
+      ownerName: rec.info.name,
+      id,
+      slot: raw.slot as PluginSlotKind,
+      title: typeof raw.title === 'string' ? raw.title.trim() : '',
+      description: typeof raw.description === 'string' ? raw.description.trim() : '',
+      pageId,
+      roles,
+      token,
+    })
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      const current = this.slots.get(key)
+      if (current && current.token === token) this.slots.delete(key)
+    }
+  }
+
+  /** Slot contributions of active owners, gated by their referenced page component and role allowlists. */
+  listSlots(role?: Role): PluginSlotInfo[] {
+    const out: PluginSlotInfo[] = []
+    const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+    for (const slot of this.slots.values()) {
+      const owner = this.owners.get(slot.ownerName)
+      if (!owner) continue
+      let pagePath: string | null = null
+      if (slot.pageId !== null) {
+        let page: RegisteredPage | undefined
+        for (const candidate of this.pages.values()) {
+          if (candidate.ownerName === slot.ownerName && candidate.info.id === slot.pageId) {
+            page = candidate
+            break
+          }
+        }
+        if (!page) continue
+        if (this.isComponentDisabled(page.ownerName, page.componentId)) continue
+        if (role !== undefined) {
+          const pageAllowed = page.info.roles.length === 0 || page.info.roles.includes(role)
+          if (!pageAllowed) continue
+        }
+        pagePath = page.info.path
+      }
+      if (role !== undefined && slot.roles.length > 0 && !slot.roles.includes(role)) continue
+      out.push({
+        pluginId: owner.info.id,
+        pluginName: owner.info.name,
+        pluginVersion: owner.info.version,
+        pluginDisplayName: owner.displayName,
+        id: slot.id,
+        slot: slot.slot,
+        title: slot.title,
+        description: slot.description,
+        pageId: slot.pageId,
+        pagePath,
+        roles: [...slot.roles],
+      })
+    }
+    out.sort(
+      (a, b) =>
+        SLOT_ORDER[a.slot] - SLOT_ORDER[b.slot] ||
+        cmp(a.pluginDisplayName, b.pluginDisplayName) ||
+        cmp(a.pluginName, b.pluginName) ||
+        cmp(a.id, b.id),
+    )
+    return out
   }
 
   resolveAsset(pluginId: string, rawRelative: string): { content: Buffer; contentType: string } {

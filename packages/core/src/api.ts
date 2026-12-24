@@ -732,7 +732,15 @@ export class Api implements ApiService {
   }
 
   private registerExtensionRoutes(): void {
-    this.route('GET', '/api/ext/ui', 'read', 200, () => ({ items: this.deps.extensions.listWebPages() }))
+    this.route('GET', '/api/ext/ui', 'read', 200, (_req, _reply, auth) => ({
+      items: this.deps.extensions.listWebPages(auth?.user.role),
+    }))
+    this.route('GET', '/api/ext/pages', 'read', 200, (_req, _reply, auth) => ({
+      items: this.deps.extensions.listWebPages(auth?.user.role),
+    }))
+    this.route('GET', '/api/ext/slots', 'read', 200, (_req, _reply, auth) => ({
+      items: this.deps.extensions.listSlots(auth?.user.role),
+    }))
     this.route('GET', '/api/ext/settings', 'read', 200, () => ({ items: this.deps.extensions.listSettings() }))
 
     this.route('GET', '/api/ext/commands', 'read', 200, () => ({ items: this.deps.extensions.listCliCommands() }))

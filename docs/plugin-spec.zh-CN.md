@@ -36,6 +36,13 @@ web/                 # 可选的扩展 Web 界面静态页面
 
 对于多包仓库，每个包有自己的 `package.json`；一次发布产出一个 `eps-plugins.json`，并为每个包产出一个 tarball。
 
+本仓库中，`packages/plugin-assets`、`packages/plugin-jobs`、`packages/plugin-runs`、
+`packages/plugin-backfill`、`packages/plugin-alerts` 与 `packages/plugin-catalog`
+是私有 workspace 包（`@epscheduler/plugin-<name>`），只导出供服务端组合根使用的内存内置
+FeaturePlugin 实现。它们不是可安装的插件包，没有发布索引/tarball，也不能替代外部插件
+bundle；内置插件元数据仍在 `apps/server/src/builtin-manifest.ts`；`admin` 与 `scheduler`
+仍位于 `@epscheduler/core`，core 只保留基础服务与 `feature-shared`。
+
 ## 3. 包清单（manifest）
 
 插件包是标准的 npm 风格 ESM 包：
@@ -89,6 +96,11 @@ web/                 # 可选的扩展 Web 界面静态页面
 
 激活受宿主超时约束。缺少被注入的服务会让 fiber 停留在 pending；超时后该插件被标记为 failed，而宿主继续运行。插件代码仍然可能阻塞进程；只应安装受信任的代码。
 
+插件代码可用的根提供服务（已安装插件受信任，可注入任何暴露的 Cordis 服务）：
+
+- `ctx.secrets`（`SecretsService extends SecretReader`）：`get`/`has`/`require` 解析规范化名称（`secret://name`、`secret:name`、裸 `name`）。解析优先级为内存覆盖（`set`）> 按注册顺序的 `SecretProvider` > `EPS_SECRET_<NORMALIZED_NAME>` 环境变量；provider 返回 `string | undefined`，抛错的 provider 被跳过，不阻塞后续 provider/环境。`registerProvider({id, label?, get})` 返回幂等 disposer；非法定义返回 400 `invalid_request`，重复 id 返回 409 `secret_provider_conflict`；`listProviders()` 按注册顺序返回 `{id, label?}`。`set`/`delete` 管理临时的内存覆盖。节点与钩子只收到冻结的只读 `SecretReader` 门面（`get`/`has`/`require`），没有变更或 provider 注册方法。值绝不持久化、记录日志或审计。
+- `ctx.triggers`（`TriggersService`）：通过 `registerProvider({id, label?, description?, start?, stop?})` 注册运行生产者；`id` 为非空且不含控制字符的字符串，可选字符串会去除首尾空白；非法定义返回 400 `invalid_request`；重复 id 返回 409 `trigger_provider_conflict`。`list()` 按注册顺序返回 `{id, label?, description?}`；disposer 幂等并停止该 provider。根 triggers 服务在挂载时启动；服务已启动时注册的 provider 立即启动；关闭时按注册逆序停止活动 provider，并容忍/记录单个失败。provider 通过 `ctx.runner.startRun` 并传入 `triggerType: "plugin"` 启动运行（runner 接受 `plugin` 作为 `RunTriggerType`；没有 HTTP trigger-provider 端点）。`triggerType: "plugin"` 是 `GET /api/runs` 的合法过滤值。
+
 ### 扩展运行时
 
 `apply(ctx, config)` 接收 `config.epsPlugin = {name, version, id, dir, dataDir, builtin?}`：
@@ -99,10 +111,16 @@ web/                 # 可选的扩展 Web 界面静态页面
 `extensions`（`ctx.extensions`，SDK `PluginExtensionsService`），并以
 `config.epsPlugin` 作为 owner：
 
-- `registerWebPage(owner, {id, label, title?, entry, component?, componentRequires?})` 注册显示在控制台导航中的
+- `registerWebPage(owner, {id, label, title?, entry, component?, componentRequires?, roles?})` 注册显示在控制台导航中的
   页面。`id` 匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`，在插件内唯一；`entry` 是包内
   `web/` 目录下的相对路径，且文件必须已存在。`title` 默认取 `label`；可选
-  `component` 字符串覆盖默认组件 id `web:<pageId>`。
+  `component` 字符串覆盖默认组件 id `web:<pageId>`。`roles` 为可选 `Role[]` 白名单
+  （`admin|editor|operator|viewer`）：省略/空数组允许所有已认证角色；非空为严格白名单
+  （admin 不豁免）；非法/非数组以 422 `plugin.extension_invalid` 失败；重复角色去重并保留
+  顺序。`GET /api/ext/ui` 与 `GET /api/ext/pages` 返回规范化后的 `roles` 数组（全角色页面
+  为 `[]`），并在服务端按调用者角色过滤页面。Web 控制台对无权限角色隐藏导航、直达
+  `/ext/<pluginId>/<pageId>` 时显示无权限视图且不渲染 iframe、从落地页兜底中排除，并在
+  角色/插件变化后重新评估。
 - `registerApiRoute(owner, {method?, path, capability?, component?, componentRequires?, handler})` 在
   `/api/ext/api/<pluginId>` 下注册 HTTP 处理函数。`method` 默认为 `GET`，可选
   `GET`、`POST`、`PUT`、`PATCH`、`DELETE`；`path` 以 `/` 开头，支持 `:param` 段，
@@ -141,6 +159,17 @@ web/                 # 可选的扩展 Web 界面静态页面
   `pluginDisplayName`、`id`、`title`、`description`、`order`、`pageId`、`url`、`path` 与
   `label`（后三者取自被引用页面）。设置 UI 与数据持久化由插件负责；宿主只列出分区并在
   iframe 中嵌入页面 URL，遵循与插件 Web 页面相同的沙箱/信任规则。
+
+- `registerSlot(owner, {id, slot, title?, pageId?, roles?, description?})` 注册插件 slot 贡献。
+  `id` 匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`，在插件内唯一；`slot` 为
+  `run.detail.actions`、`run.artifact.renderer` 或 `job.settings.sections` 之一；可选
+  `title`/`description` 为字符串（去除首尾空白，默认 `""`）；可选 `pageId` 必须引用同一
+  owner 已注册的 Web 页面；可选 `roles` 与页面相同的严格 `Role[]` 白名单（空数组=所有已
+  认证角色，非法/非数组 → 422 `plugin.extension_invalid`）。未知 slot kind、非法 pageId 或
+  未知页面、非法 id/roles、缺失/非法 owner 返回 422 `plugin.extension_invalid`；同一 owner
+  内重复 id 返回 409 `plugin.extension_conflict`。注册返回幂等 disposer；清理/停用/卸载
+  owner 会移除其 slot，注销被引用页面会移除依赖它的 slot，停用被引用页面的组件或角色不匹配
+  时该 slot 不再出现在列表中。
 
 贡献项按组件归组：扩展 Web 页面默认使用 `web:<pageId>`，CLI 命令默认使用
 `cli:<name>`，API/宿主路由默认使用去掉可选 `/api/` 前缀后的第一段路径
@@ -208,6 +237,40 @@ hash）由始终启用的 `@epscheduler/plugin-settings`（`web:settings`，不�
 导航中；插件操作或用户切换后刷新设置与扩展页面缓存。插件提供的账号设置通过
 「设置 → 账号设置」进入；不新增主导航账号入口，也不新增数据库、密钥或账号迁移。完整 HTTP 规则见
 [api-contract.md](api-contract.zh-CN.md#插件扩展)。
+
+### 扩展 slot 与角色
+
+`GET /api/ext/slots`（已认证 `read`；匿名 401；四种角色 200；无查询参数）返回
+`{items: PluginSlotInfo[]}`。每项字段为 `{pluginId, pluginName, pluginVersion,
+pluginDisplayName, id, slot, title, description, pageId, pagePath, roles}`：`slot` 为三种
+kind 之一，`pageId` 未声明时为 `null`，`pagePath` 为 `/ext/<pluginId>/<pageId>` 或 `null`，
+`roles` 为规范化白名单数组（`[]`=所有已认证角色）。仅列出活动 owner 的 slot；带 `pageId`
+的 slot 在引用页面缺失、页面组件（`web:<pageId>` 或显式 `component`）停用、或页面 `roles`
+不允许当前角色时省略；slot 自身非空 `roles` 也必须包含当前角色。admin 没有角色豁免。排序为
+slot 顺序 `run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`，再按
+`pluginDisplayName`、`pluginName`、`pluginId`、`id`（码点比较）。
+
+**iframe 协议。** 外部 slot 以同源 iframe 承载（sandbox `allow-scripts allow-same-origin
+allow-forms allow-popups allow-downloads`，`referrerPolicy="no-referrer"`）。frame URL 为
+`<pagePath>?slot=<kind>&jobCode=<jobCode>&runSeq=<runSeq>`；没有 `pageId`/`pagePath` 的
+slot 不挂载。iframe 加载完成后，宿主以其为 target origin `window.location.origin` 发送
+`{type: "eps:slot:context", slot, pluginId, jobCode, runSeq, context?}`。iframe 可回发
+`{type: "eps:slot:action", slot?, pluginId?, pageId?, action, payload}`；可选
+`slot`/`pluginId`/`pageId` 若存在必须与当前 slot 匹配（slot 有页面时校验 page）。支持的
+action：
+
+- `rerun-node` —— payload `{nodeKey: string（非空）, params?: object}`；
+- `open-url` —— payload `{url: string}`，仅允许绝对 `http:`/`https:` URL；
+- `navigate` —— payload `{path: string}`，仅允许安全站内路径（单个 `/` 开头、非 `//`、无
+  反斜杠或控制字符、最长 2000 字符）。
+
+宿主仅接受 `event.origin === window.location.origin` 且 `event.source` 为当前 iframe
+`contentWindow` 的 slot 消息；未知 action、slot/plugin/page 不匹配、非法 payload 与格式错误
+的消息均忽略。内置 React 贡献（`artifact-card` 用于 `run.artifact.renderer`、
+`node-rerun-actions` 用于 `run.detail.actions`）共享同一 slot kind 语义并直接渲染。Web
+控制台当前在运行详情页挂载 `run.detail.actions` 与 `run.artifact.renderer` 的内置/外部
+slot；`job.settings.sections` 已定义、校验、角色门控并由 `GET /api/ext/slots` 列出（协议
+也已定义），但宿主尚无挂载点。
 
 ### 内置插件
 

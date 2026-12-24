@@ -62,6 +62,17 @@ web/                 # optional static pages for extension Web UI
 For a multi-package repository, each package has its own `package.json`; one
 release produces one `eps-plugins.json` and one tarball per package.
 
+In this repository, `packages/plugin-assets`, `packages/plugin-jobs`,
+`packages/plugin-runs`, `packages/plugin-backfill`, `packages/plugin-alerts`
+and `packages/plugin-catalog` are private workspace packages
+(`@epscheduler/plugin-<name>`) that only export the in-memory built-in
+FeaturePlugin implementations used by the server composition root. They are
+not installable plugin packages, have no release index/tarball, and are not
+accepted as a substitute for external plugin bundles. The built-in plugin
+metadata remains in `apps/server/src/builtin-manifest.ts`; `admin` and
+`scheduler` still live in `@epscheduler/core`, and `@epscheduler/core` keeps
+base services plus `feature-shared`.
+
 ## 3. Package manifest
 
 A plugin package is a standard npm-style ESM package:
@@ -143,6 +154,36 @@ fiber pending; after the timeout the plugin is marked failed while the host
 continues running. Plugin code can still block the process; only install
 trusted code.
 
+Root-provided services available to plugin code (installed plugins are trusted
+and may inject any exposed Cordis service):
+
+- `ctx.secrets` (`SecretsService extends SecretReader`): `get`/`has`/`require`
+  resolve normalized names (`secret://name`, `secret:name`, plain `name`).
+  Resolution precedence is in-memory overrides (`set`) > registered
+  `SecretProvider`s in registration order > `EPS_SECRET_<NORMALIZED_NAME>`
+  environment variables; a provider returns `string | undefined` and a
+  throwing provider is skipped without blocking later providers/environment.
+  `registerProvider({id, label?, get})` returns an idempotent disposer;
+  invalid definitions return 400 `invalid_request`, duplicate ids 409
+  `secret_provider_conflict`; `listProviders()` returns registration-ordered
+  `{id, label?}`. `set`/`delete` manage transient in-memory overrides.
+  Nodes and hooks receive only a frozen read-only `SecretReader` facade
+  (`get`/`has`/`require`), never mutation or provider-registration methods.
+  Values are never persisted, logged or audited.
+- `ctx.triggers` (`TriggersService`): register run-producing providers with
+  `registerProvider({id, label?, description?, start?, stop?})`; `id` must be
+  a non-empty string without control characters, optional strings are trimmed,
+  and invalid definitions return 400 `invalid_request`; duplicate ids return
+  409 `trigger_provider_conflict`. `list()` returns registration-ordered
+  `{id, label?, description?}`; the disposer is idempotent and stops that
+  provider. The root triggers service starts on mount; a provider registered
+  while started is started immediately; shutdown stops active providers in
+  reverse registration order and tolerates/logs individual failures. A
+  provider launches work through `ctx.runner.startRun` with
+  `triggerType: "plugin"` (the runner accepts `plugin` as a `RunTriggerType`;
+  there is no HTTP trigger-provider endpoint). `triggerType: "plugin"` is a
+  valid `GET /api/runs` filter value.
+
 ### Extension runtime
 
 `apply(ctx, config)` receives
@@ -155,12 +196,21 @@ host data directory; `builtin` is true for host-registered built-ins. A plugin
 that contributes runtime extensions injects `extensions` (`ctx.extensions`,
 SDK `PluginExtensionsService`) and passes `config.epsPlugin` as the owner:
 
-- `registerWebPage(owner, {id, label, title?, entry, component?, componentRequires?})` registers a page shown
+- `registerWebPage(owner, {id, label, title?, entry, component?, componentRequires?, roles?})` registers a page shown
   in the console navigation. `id` matches `^[a-z0-9][a-z0-9_-]{0,31}$` and is
   unique within the plugin; `entry` is a relative path under the package's
   `web/` directory and must already exist. `title` defaults to `label`. An
   optional `component` string overrides the default component id
-  `web:<pageId>`.
+  `web:<pageId>`. `roles` is an optional `Role[]` allowlist
+  (`admin|editor|operator|viewer`): omitted/empty allows every authenticated
+  role; a non-empty list is strict (admin is not exempt); invalid/non-array
+  values fail with 422 `plugin.extension_invalid`; duplicates are removed
+  preserving order. `GET /api/ext/ui` and `GET /api/ext/pages` return the
+  normalized `roles` array (empty for all-roles pages) and filter pages by
+  the caller's role server-side. The Web console hides navigation for
+  disallowed roles, rejects direct `/ext/<pluginId>/<pageId>` access with a
+  no-permission view without rendering the iframe, excludes the page from
+  landing fallback, and re-evaluates after role/plugin changes.
 - `registerApiRoute(owner, {method?, path, capability?, component?, componentRequires?, handler})`
   registers an HTTP handler below `/api/ext/api/<pluginId>`. `method` defaults to `GET` and
   is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`; `path` starts with `/`,
@@ -215,6 +265,22 @@ SDK `PluginExtensionsService`) and passes `config.epsPlugin` as the owner:
   (the last three come from the referenced page). The plugin owns the settings
   UI and persistence; the host only lists sections and embeds the page URL in
   an iframe under the same sandbox/trust rules as plugin Web pages.
+
+- `registerSlot(owner, {id, slot, title?, pageId?, roles?, description?})`
+  registers a plugin slot contribution. `id` matches
+  `^[a-z0-9][a-z0-9_-]{0,31}$` and is unique within the plugin; `slot` is one
+  of `run.detail.actions`, `run.artifact.renderer` or
+  `job.settings.sections`; optional `title`/`description` are strings (trimmed,
+  default `""`); optional `pageId` must reference a Web page already registered
+  by the same owner; optional `roles` is the same strict `Role[]` allowlist as
+  pages (empty = all authenticated roles, invalid/non-array → 422
+  `plugin.extension_invalid`). Unknown slot kind, bad pageId or unknown page,
+  bad id/roles, or a missing/invalid owner return 422
+  `plugin.extension_invalid`; a duplicate id within the owner returns 409
+  `plugin.extension_conflict`. Registration returns an idempotent disposer;
+  clearing/disabling/uninstalling the owner removes its slots, unregistering a
+  referenced page removes dependent slots, and disabling the referenced page's
+  component or a role mismatch hides the slot from lists.
 
 Contributions are grouped into components: extension Web pages default to
 `web:<pageId>`, CLI commands to `cli:<name>`, and API/host routes to
@@ -310,6 +376,52 @@ settings/extension-page caches refresh after plugin actions or user switches.
 Plugin-provided account settings are reached via 设置 → 账号设置; this adds
 no main-nav account entry and no database, key or account migration. See
 [api-contract.md](api-contract.md#plugin-extensions) for the full HTTP rules.
+
+### Extension slots and roles
+
+`GET /api/ext/slots` (authenticated `read`; anonymous 401; all four roles
+200; no query parameters) returns `{items: PluginSlotInfo[]}`. Each item is
+`{pluginId, pluginName, pluginVersion, pluginDisplayName, id, slot, title,
+description, pageId, pagePath, roles}`: `slot` is one of the three kinds,
+`pageId` is `null` unless declared, `pagePath` is `/ext/<pluginId>/<pageId>`
+or `null`, and `roles` is the normalized allowlist array (`[]` = all
+authenticated roles). Only active owners' slots are listed; a slot with
+`pageId` is omitted when the referenced page is missing, its page component
+(`web:<pageId>` or explicit `component`) is disabled, or its page `roles`
+disallow the caller; the slot's own non-empty `roles` must also include the
+caller. Admin has no role bypass. Sorting is slot order
+`run.detail.actions` → `run.artifact.renderer` → `job.settings.sections`,
+then `pluginDisplayName`, `pluginName`, `pluginId`, `id` (code-point
+comparison).
+
+**Iframe protocol.** External slots are hosted same-origin in an iframe
+(sandbox `allow-scripts allow-same-origin allow-forms allow-popups
+allow-downloads`, `referrerPolicy="no-referrer"`). The frame URL is
+`<pagePath>?slot=<kind>&jobCode=<jobCode>&runSeq=<runSeq>`; slots without a
+`pageId`/`pagePath` are not mounted. After the iframe loads, the host posts
+`{type: "eps:slot:context", slot, pluginId, jobCode, runSeq, context?}` to the
+iframe with target origin `window.location.origin`. The iframe may post
+`{type: "eps:slot:action", slot?, pluginId?, pageId?, action, payload}` back;
+when present, optional `slot`/`pluginId`/`pageId` must match the slot (page
+match is enforced when the slot has a page). Supported actions:
+
+- `rerun-node` — payload `{nodeKey: string (non-empty), params?: object}`;
+- `open-url` — payload `{url: string}` restricted to absolute `http:`/`https:`
+  URLs;
+- `navigate` — payload `{path: string}` restricted to a safe internal path
+  (starts with a single `/`, not `//`, no backslash or control characters,
+  at most 2000 characters).
+
+The host accepts slot messages only when `event.origin` equals
+`window.location.origin` and `event.source` is the current iframe's
+`contentWindow`; unknown actions, wrong slot/plugin/page, invalid payloads and
+malformed messages are ignored. Built-in React contributions (`artifact-card`
+for `run.artifact.renderer`, `node-rerun-actions` for `run.detail.actions`)
+share the same slot kind semantics and are rendered directly. The Web console
+currently mounts external/built-in slots for `run.detail.actions` and
+`run.artifact.renderer` on the run detail page; `job.settings.sections` is
+recognized, validated, role-gated and listed by `GET /api/ext/slots` (with
+protocol definitions), but has no host mount point yet.
 
 ### Built-in plugins
 

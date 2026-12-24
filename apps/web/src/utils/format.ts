@@ -135,6 +135,19 @@ export function hasRole(userRole: Role | null | undefined, min: Role): boolean {
   return ROLE_ORDER[userRole] >= ROLE_ORDER[min]
 }
 
+export const RUN_STATUS_VALUES: readonly RunStatus[] = [
+  'pending',
+  'running',
+  'success',
+  'failed',
+  'cancelled',
+  'interrupted',
+]
+
+export function isRunStatus(value: unknown): value is RunStatus {
+  return typeof value === 'string' && (RUN_STATUS_VALUES as readonly string[]).includes(value)
+}
+
 export const TRIGGER_TYPE_LABEL: Record<TriggerType, string> = {
   manual_test: '手动 · 试运行',
   manual_real: '手动 · 正式运行',
@@ -142,7 +155,23 @@ export const TRIGGER_TYPE_LABEL: Record<TriggerType, string> = {
   webhook: '外部触发',
   retry: '失败后重试',
   rerun: '重跑',
+  plugin: '插件触发',
   backfill: '批量运行',
+}
+
+export const TRIGGER_TYPE_VALUES: readonly TriggerType[] = [
+  'manual_test',
+  'manual_real',
+  'cron',
+  'webhook',
+  'retry',
+  'rerun',
+  'backfill',
+  'plugin',
+]
+
+export function isTriggerType(value: unknown): value is TriggerType {
+  return typeof value === 'string' && (TRIGGER_TYPE_VALUES as readonly string[]).includes(value)
 }
 
 export const MODE_LABEL: Record<RunMode, string> = {

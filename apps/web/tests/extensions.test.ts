@@ -29,6 +29,7 @@ const PAGE_A: UiExtensionPage = {
   title: '仓储账号',
   path: '/ext/warehouse/accounts',
   url: '/api/ext/assets/warehouse/accounts.html?v=2.0.0',
+  roles: [],
 }
 const PAGE_B: UiExtensionPage = {
   pluginId: 'warehouse',
@@ -40,6 +41,7 @@ const PAGE_B: UiExtensionPage = {
   title: '数据设置',
   path: '/ext/warehouse/settings',
   url: '/api/ext/assets/warehouse/settings.html?v=2.0.0',
+  roles: [],
 }
 const PAGE_C: UiExtensionPage = {
   pluginId: 'acme',
@@ -51,6 +53,7 @@ const PAGE_C: UiExtensionPage = {
   title: 'Acme 看板',
   path: '/ext/acme/dashboard',
   url: '/api/ext/assets/acme/dashboard.html?v=1.0.0',
+  roles: [],
 }
 
 function jsonResponse(items: UiExtensionPage[]): Response {
@@ -87,6 +90,7 @@ describe('插件 Web 页面：规范化/排序/查找/路由辅助', () => {
         title: 'dashboard',
         path: '/ext/acme/dashboard',
         url: '/api/ext/assets/acme/d.html',
+        roles: [],
       },
     ])
     expect(normalizeUiExtensionPages(null)).toEqual([])
