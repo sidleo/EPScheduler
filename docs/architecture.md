@@ -670,23 +670,54 @@ etc.) instead of duplicating validation logic.
 
 The 文件管理 page (`/files`, navigation order 35) is owned by the `assets`
 built-in through component `web:files` (requiring `api:assets`), visible to
-every authenticated role. It lists only the current user's personal files
-with search, loading, error/retry and empty states and columns for
-filename/path, language, size, modified time and actions. All roles including
-viewer and operator can upload local files to `files/<basename>` (all
-supported code extensions, basename rules, ≤512 KiB valid UTF-8 without NUL),
-with the same-name destructive overwrite confirmation reading the existing
-SHA-256 and defaulting focus to Cancel (Esc/Cancel no change); this does not
-grant job editing rights. **在线编辑** opens the fixed-path editor (full path
+every authenticated role. It lists only the current user's personal files and
+browses them as a directory tree automatically derived from their logical
+paths (for example `jobs/a.py`, `jobs/sub/b.js`, `scripts/c.ts`,
+`files/x.py`): the root shows only top-level directories plus any root-level
+files without `/`; entering a directory shows only its direct subdirectories
+and direct files, with nested levels up to 12 path segments and no recursive
+flattening. Directories come before files; directories sort by name ascending
+and files by file name ascending. Each directory row shows a folder icon, name
+button, full path, type 文件夹, recursive `N 个文件` count and subtree latest
+modified time, and opens via the folder name or 进入 action; directory-row
+testids are `files-folder-row-{slug}` (+ `data-dir`), `files-folder-{slug}`
+and `files-open-{slug}`. The `files-breadcrumb` nav contains root
+`files-breadcrumb-root` and cumulative levels `files-breadcrumb-{slug}` to
+return to ancestors or root. Summary `files-summary` reads
+`当前目录：X 个文件夹，Y 个文件 · 仅你自己可见`; `files-upload-hint` states
+`上传的文件保存在 files/ 目录。`. Search placeholder is `搜索当前目录`; it
+filters only the current directory's direct subdirectories and direct files
+(name/path contains query, case-insensitive), switching directories clears
+the query, root search never matches deeper files, and no matches show
+`没有找到匹配的文件或目录`. Loading, error/retry, file-row/edit/delete testids
+and file-row columns (filename/path, language, size, modified time, actions)
+are unchanged; empty root uses `files-empty`/`files-empty-upload`, while an
+empty non-root directory uses `files-dir-empty`/`files-dir-empty-upload` with
+the breadcrumb still visible and usable. All roles including viewer and
+operator can upload local files to `files/<basename>` (all supported code
+extensions, basename rules, ≤512 KiB valid UTF-8 without NUL), with the
+same-name destructive overwrite confirmation reading the existing SHA-256
+and defaulting focus to Cancel (Esc/Cancel no change); this does not grant
+job editing rights. **在线编辑** opens the fixed-path editor (full path
 read-only, no filename/path editing, language inferred from extension,
 SHA-256 conflict protection and unsaved-edit confirmation retained); **删除**
 requires a destructive confirmation warning that jobs using the file
 (including published ones) may fail next run while historical runs are
 unaffected, defaults to Cancel (Esc/Cancel no change), calls
-`DELETE /api/assets/code?path=<path>` and refreshes. Disabling `web:files`,
-`api:assets` or the assets plugin hides `nav-files` and `/files` falls back
-like other built-in pages. Personal scope applies to these files and runtime
-execution; it is not a sandbox against trusted plugin/server code.
+`DELETE /api/assets/code?path=<path>` and refreshes. Successful upload or
+overwrite confirmation enters the `files` directory and clears search from
+any current directory (uploads always save to `files/<basename>`); upload
+failure, overwrite cancel, edit save and delete keep the current directory.
+Toolbar refresh keeps the current directory while a full page reload resets
+to root (directory state is local, not URL-synchronized); deleting the last
+item in a directory stays in that virtual directory showing
+`files-dir-empty` with breadcrumbs to ancestors/root.
+`GET /api/assets/code/files` is unchanged and still returns flat metadata for
+all personal files; directory grouping is Web-page behavior. Disabling
+`web:files`, `api:assets` or the assets plugin hides `nav-files` and `/files`
+falls back like other built-in pages. Personal scope applies to these files
+and runtime execution; it is not a sandbox against trusted plugin/server
+code.
 
 The Plugins page (`/plugins`, owned by the read-only `plugins` built-in and
 admin-only) has exactly one collapsible 内置插件 group containing all twelve
@@ -841,8 +872,11 @@ up to 512 KiB, and target `jobs/<basename>` (code) or `scripts/<basename>`
 destructive confirmation using the existing SHA-256, and the draft is marked
 dirty only when the path changed. The picker lists only the user's own files
 and filters to language-compatible extensions. In the 文件管理 page
-(`/files`, owned by assets builtin via `web:files` requiring `api:assets`),
-all authenticated roles including viewer/operator can upload to
+(`/files`, owned by assets builtin via `web:files` requiring `api:assets`), the
+user browses a directory tree derived from logical paths (root top-level only,
+direct children per directory up to 12 segments, directories before files,
+breadcrumb navigation, search scoped to the current directory); all
+authenticated roles including viewer/operator can upload to
 `files/<basename>` (all supported code extensions, basename, ≤512 KiB valid
 UTF-8 without NUL, overwrite confirmation defaulting to Cancel and using the
 current SHA-256), edit a fixed path (full path read-only, no filename/path
@@ -850,7 +884,11 @@ editing, language inferred from extension, conflict protection and unsaved
 confirmation retained), and delete after a destructive confirmation warning
 that jobs using the file (including published ones) may fail next run while
 historical runs are unaffected (Cancel/Esc makes no change; DELETE then
-refresh). The assets plugin's `/api/assets/code` and `/api/assets/code/files`
+refresh). Successful upload or overwrite confirmation enters `files/` and
+clears search; upload failure, overwrite cancel, edit save and delete keep the
+current directory. Toolbar refresh keeps the current directory while a full
+page reload resets to root; deleting a directory's last item keeps that
+virtual directory visible with `files-dir-empty` and usable breadcrumbs. The assets plugin's `/api/assets/code` and `/api/assets/code/files`
 host routes are owned by the built-in assets plugin;
 `/api/runtime-environments` is owned by the built-in catalog plugin. The
 per-user scope is API/runtime isolation, not a sandbox against trusted

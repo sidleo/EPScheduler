@@ -108,14 +108,41 @@ job editor see only the current file/empty state and no actions.
 
 The **文件管理** page (`/files`, navigation order 35, all authenticated roles)
 belongs to the built-in `assets` plugin through `web:files` (requiring
-`api:assets`). It lists only the user's own files with search,
-loading/error/retry and empty states; every role including viewer and
-operator can upload to `files/<basename>` with the same size/UTF-8/no-NUL and
-overwrite-confirmation rules, edit a file at its fixed path, and delete after
-a confirmation warning that jobs using it may fail on their next run while
-historical runs are unaffected. `/api/assets/code` supports `GET`/`PUT`/
+`api:assets`). It lists only the user's own files and browses them as a
+directory tree automatically derived from their logical paths (for example
+`jobs/a.py`, `jobs/sub/b.js`, `scripts/c.ts`, `files/x.py`): the root shows
+only top-level directories plus any root-level files without `/`; entering a
+directory shows only its direct subdirectories and direct files, with nested
+levels up to 12 path segments and no recursive flattening. Directories come
+before files (directories sorted by name ascending; files by file name
+ascending). Each directory row shows a folder icon, name button, full path,
+type 文件夹, recursive `N 个文件` count and subtree latest modified time, and
+opens via the folder name or 进入 action. Breadcrumbs (`files-breadcrumb`) from
+根目录 (`files-breadcrumb-root`) through each cumulative level
+(`files-breadcrumb-{slug}`) navigate to ancestors or root. The summary reads
+`当前目录：X 个文件夹，Y 个文件 · 仅你自己可见`, and the hint reads `上传的文件保存在 files/ 目录。`.
+Search is scoped to the current directory's direct subdirectories and direct
+files (placeholder `搜索当前目录`; switching directories clears it; root search
+does not match deeper files), and no matches show `没有找到匹配的文件或目录`.
+Empty root keeps `files-empty`/`files-empty-upload`; an empty non-root
+directory shows `files-dir-empty`/`files-dir-empty-upload` with breadcrumbs
+still usable. Loading/error/retry and file-row/edit/delete testids, column
+layout and all permission/isolation/API rules are unchanged. Every role
+including viewer and operator can upload to `files/<basename>` with the same
+size/UTF-8/no-NUL and overwrite-confirmation rules, edit a file at its fixed
+path, and delete after a confirmation warning that jobs using it may fail on
+their next run while historical runs are unaffected. Successful upload or
+overwrite confirmation enters the `files` directory and clears the search
+query regardless of the current directory (uploads always save to
+`files/<basename>`); upload failure, overwrite cancel, edit save and delete
+keep the current directory. Toolbar refresh keeps the current directory while
+a full page reload returns to root (directory state is local, not
+URL-synchronized); deleting the last item in a directory stays in that
+virtual directory showing `files-dir-empty` with breadcrumbs to ancestors/root. `/api/assets/code` supports `GET`/`PUT`/
 `DELETE` and `GET /api/assets/code/files` for the caller's own files with the
-`read` capability (anonymous 401, cookie writes need CSRF, cross-user access
+`read` capability (`GET /api/assets/code/files` remains a flat recursive list
+of all the user's personal file metadata; directory grouping is Web-page
+behavior only) (anonymous 401, cookie writes need CSRF, cross-user access
 returns 404 without leaking or modifying data, even for admins); there is no
 separate upload endpoint, successful DELETE audits `asset.delete`, and
 `web:files`/`api:assets`/the assets plugin gate both the page and APIs. Test

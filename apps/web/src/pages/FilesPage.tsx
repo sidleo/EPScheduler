@@ -30,6 +30,14 @@ import {
   validateCodeAssetFileUpload,
 } from '../utils/codeAsset'
 import { formatDateTime } from '../utils/format'
+import {
+  buildFileBreadcrumbs,
+  buildFileTree,
+  formatDirectoryPath,
+  listDirectoryFromTree,
+  normalizeDirectoryPath,
+  searchDirectoryListing,
+} from '../utils/fileTree'
 
 interface PendingOverwrite {
   path: string
@@ -53,6 +61,7 @@ export function FilesPage() {
   const [files, setFiles] = useState<CodeAssetFile[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<unknown>(null)
+  const [currentDir, setCurrentDir] = useState('')
   const [query, setQuery] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -108,13 +117,29 @@ export function FilesPage() {
     return () => window.clearTimeout(timer)
   }, [pendingDelete])
 
-  const filteredFiles = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return files ?? []
-    return (files ?? []).filter(
-      (file) => file.path.toLowerCase().includes(q) || codeAssetFileName(file.path).toLowerCase().includes(q),
-    )
-  }, [files, query])
+  const fileTree = useMemo(() => buildFileTree(files ?? []), [files])
+  const directoryListing = useMemo(
+    () => listDirectoryFromTree(fileTree, currentDir),
+    [fileTree, currentDir],
+  )
+  const filteredListing = useMemo(
+    () => searchDirectoryListing(directoryListing, query),
+    [directoryListing, query],
+  )
+  const breadcrumbs = useMemo(() => buildFileBreadcrumbs(currentDir), [currentDir])
+
+  const enterDirectory = (dirPath: string): void => {
+    const next = normalizeDirectoryPath(dirPath)
+    if (next === currentDir) return
+    setCurrentDir(next)
+    setQuery('')
+  }
+
+  const showUploadedFilesDirectory = (): void => {
+    // 上传（含覆盖确认成功）始终保存到 files/<basename>；成功后进入 files 目录并清空搜索，便于直接看到新文件
+    setCurrentDir('files')
+    setQuery('')
+  }
 
   const handleUploadChange = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0]
@@ -168,6 +193,7 @@ export function FilesPage() {
       await api.saveCodeAsset({ path: fullCheck.path, content: decoded.content, expectedSha256: null })
       message.success(`已上传「${fullCheck.fileName}」`)
       setUploadError(null)
+      showUploadedFilesDirectory()
       await loadFiles()
     } catch (err) {
       setUploadError(describeCodeAssetUploadError(err))
@@ -194,6 +220,7 @@ export function FilesPage() {
       })
       setPendingOverwrite(null)
       message.success(`已上传「${pending.fileName}」`)
+      showUploadedFilesDirectory()
       await loadFiles()
       restoreFocusTo('files-upload')
     } catch (err) {
@@ -293,14 +320,41 @@ export function FilesPage() {
           prefix={<SearchOutlined />}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索文件名或路径"
-          aria-label="搜索文件名或路径"
+          placeholder="搜索当前目录"
+          aria-label="搜索当前目录"
           data-testid="files-search"
         />
         <span className="files-toolbar__summary" data-testid="files-summary">
-          共 {files?.length ?? 0} 个文件 · 仅你自己可见
+          {`当前目录：${directoryListing.directories.length} 个文件夹，${directoryListing.files.length} 个文件 · 仅你自己可见`}
         </span>
       </div>
+      <div className="files-upload-hint" data-testid="files-upload-hint">
+        上传的文件保存在 files/ 目录。
+      </div>
+      <nav className="files-breadcrumb" data-testid="files-breadcrumb" aria-label="文件目录">
+        <ol className="files-breadcrumb__list">
+          {breadcrumbs.map((item) => (
+            <li key={item.testId} className="files-breadcrumb__item">
+              <button
+                type="button"
+                className="files-breadcrumb__link"
+                data-testid={item.testId}
+                aria-current={item.isCurrent ? 'page' : undefined}
+                onClick={() => enterDirectory(item.path)}
+              >
+                {item.isRoot ? (
+                  <>
+                    <FolderOutlined aria-hidden />
+                    根目录
+                  </>
+                ) : (
+                  item.name
+                )}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
 
       {uploadError && (
         <div role="alert" data-testid="files-upload-error" className="files-alert">
@@ -358,7 +412,7 @@ export function FilesPage() {
         <div className="card" data-testid="files-loading" role="status">
           <LoadingBlock label="正在加载文件…" rows={4} />
         </div>
-      ) : files !== null && files.length === 0 ? (
+      ) : currentDir === '' && files !== null && files.length === 0 ? (
         <div className="card" data-testid="files-empty">
           <EmptyState
             icon={<FolderOutlined />}
@@ -377,9 +431,32 @@ export function FilesPage() {
             }
           />
         </div>
-      ) : files !== null && filteredFiles.length === 0 ? (
+      ) : query.trim() !== '' &&
+        filteredListing.directories.length === 0 &&
+        filteredListing.files.length === 0 ? (
         <div className="card" data-testid="files-no-results">
-          <EmptyState title="没有找到匹配的文件" description="换个关键词试试。" />
+          <EmptyState title="没有找到匹配的文件或目录" description="换个关键词试试。" />
+        </div>
+      ) : currentDir !== '' &&
+        directoryListing.directories.length === 0 &&
+        directoryListing.files.length === 0 ? (
+        <div className="card" data-testid="files-dir-empty">
+          <EmptyState
+            icon={<FolderOutlined />}
+            title="这个目录还是空的"
+            description="当前目录没有文件或子目录；上传的文件保存在 files/ 目录。"
+            action={
+              <Button
+                type="primary"
+                icon={<UploadOutlined />}
+                loading={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="files-dir-empty-upload"
+              >
+                上传文件
+              </Button>
+            }
+          />
         </div>
       ) : (
         <div className="card files-list-card">
@@ -391,7 +468,50 @@ export function FilesPage() {
             <span>操作</span>
           </div>
           <ul className="files-list" aria-label="我的文件" data-testid="files-table">
-            {filteredFiles.map((file) => {
+            {filteredListing.directories.map((dir) => {
+              const slug = codeAssetSlug(dir.path)
+              return (
+                <li
+                  key={`dir:${dir.path}`}
+                  className="files-row files-row--folder"
+                  data-testid={`files-folder-row-${slug}`}
+                  data-dir={dir.path}
+                >
+                  <div className="files-row__main">
+                    <div className="files-row__title">
+                      <FolderOutlined className="files-folder__icon" aria-hidden />
+                      <button
+                        type="button"
+                        className="files-folder__name"
+                        data-testid={`files-folder-${slug}`}
+                        aria-label={`进入目录 ${dir.path}`}
+                        onClick={() => enterDirectory(dir.path)}
+                      >
+                        {dir.name}
+                      </button>
+                    </div>
+                    <span className="files-row__path mono muted">{formatDirectoryPath(dir.path)}</span>
+                  </div>
+                  <div className="files-row__meta">
+                    <span className="files-row__language">文件夹</span>
+                    <span className="files-row__size">{`${dir.fileCount} 个文件`}</span>
+                    <span className="files-row__time">
+                      {dir.latestModifiedAt ? formatDateTime(dir.latestModifiedAt) : '—'}
+                    </span>
+                  </div>
+                  <div className="files-row__actions">
+                    <Button
+                      type="text"
+                      onClick={() => enterDirectory(dir.path)}
+                      data-testid={`files-open-${slug}`}
+                    >
+                      进入
+                    </Button>
+                  </div>
+                </li>
+              )
+            })}
+            {filteredListing.files.map((file) => {
               const slug = codeAssetSlug(file.path)
               const filename = codeAssetFileName(file.path)
               return (

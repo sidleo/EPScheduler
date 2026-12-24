@@ -1025,7 +1025,8 @@ API、CLI 与智能体 Schema 不变。`general.code` 需要入口函数且只�
   `.py`、`.js`、`.mjs`、`.cjs`、`.ts`、`.mts`、`.cts`），路径为相对 POSIX 路径，按路径
   Unicode 码点升序；`bytes` 为磁盘大小，`modifiedAt` 为 ISO 时间戳，不返回 `content` 或
   `sha256`。跳过符号链接（文件或目录）、非普通文件、不安全路径与不可读条目；限制为
-  `maxFiles = 2000`、`maxDepth = 12` 段路径；个人根目录为空时返回 `{items: []}`。
+  `maxFiles = 2000`、`maxDepth = 12` 段路径；个人根目录为空时返回 `{items: []}`。响应
+  仍是全部个人文件元数据的扁平递归列表（不含目录条目）；目录分组与目录浏览仅是 Web 页面行为。
 - `PUT /api/assets/code`，请求体 `{path, content, expectedSha256}` → 200
   `{path, sha256, bytes, created}`，写入调用者个人作用域。`path`/`content` 缺失或非字符串、
   缺少 `expectedSha256` 或该值非法返回 400 `invalid_request`。`path` 遵循安全逻辑路径规则
@@ -1066,15 +1067,37 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 **文件管理** 页面（`/files`，导航顺序 35，所有已认证角色）属于内置 `assets` 插件，通过
 `web:files` 组件提供（该组件 requires `api:assets`，并受 `web:files` 组件门控）；停用 assets
 插件、`web:files` 或 `api:assets` 会隐藏 `nav-files`，且 `/files` 按其他内置页规则回退。
-页面只列出当前用户自己的文件，支持搜索、加载、错误/重试与空态，列为文件名/路径、语言、
-大小、修改时间与操作。`viewer` 与 `operator` 在内的所有角色都可在此管理自己的文件：
-**上传文件** 接受所有受支持代码扩展名（不按节点语言限制）并保存到 `files/<basename>`，适用
-相同的 basename、≤512 KiB、有效 UTF-8/无 NUL 与同名覆盖确认规则（读取现有 SHA-256；默认
-取消，Esc/取消不修改）；**在线编辑** 打开固定路径编辑器（完整路径只读，不能修改文件名/路径，
-语言按扩展名推断，保留冲突保护与未保存修改确认）；**删除** 必须经过破坏性确认，提示使用该
-文件的作业（包括已发布作业）下次运行可能失败而历史运行不受影响，默认焦点在取消，Esc/取消
-不产生修改，确认后调用 `DELETE /api/assets/code?path=<relative-path>` 并刷新列表。所有权
-隔离作用于 API 与运行时；它不是针对受信任插件/服务端代码的沙箱。
+页面只列出当前用户自己的文件，并按用户逻辑路径自动推导的目录树浏览（例如 `jobs/a.py`、
+`jobs/sub/b.js`、`scripts/c.ts`、`files/x.py`）：根目录只显示顶层目录以及无 `/` 的根级
+文件；进入目录后只显示该目录的直接子目录与直接文件，支持最多 12 段路径的嵌套，不递归平铺
+深层文件。目录优先于文件；目录按名称升序，文件按文件名升序。目录行显示文件夹图标、名称
+按钮、带尾部 `/` 的完整目录路径、类型「文件夹」、递归 `N 个文件` 与子树最近修改时间，
+可通过目录名按钮或「进入」动作打开。目录行 testid 为 `files-folder-row-{slug}`（带
+`data-dir={dirPath}`）、主按钮 `files-folder-{slug}`（`aria-label="进入目录 <dirPath>"`）
+与动作 `files-open-{slug}`，其中 slug 为 `codeAssetSlug(dirPath)`。面包屑
+`files-breadcrumb`（aria-label「文件目录」）包含根 `files-breadcrumb-root` 与各级累积路径
+`files-breadcrumb-{slug}`，当前段带 `aria-current="page"`，祖先与根可点击返回；非根空目录
+下也保持可用。工具栏搜索（占位符「搜索当前目录」）只过滤当前目录的直接子目录（名称/路径
+包含查询）与直接文件（文件名/路径包含查询），大小写不敏感；根目录搜索绝不显示深层文件，
+切换目录会清空查询，无匹配时显示 `files-no-results` 与「没有找到匹配的文件或目录」。
+`files-summary` 显示 `当前目录：X 个文件夹，Y 个文件 · 仅你自己可见`（直接子目录/直接文件
+计数）；`files-upload-hint` 显示「上传的文件保存在 files/ 目录。」。加载、错误/重试、根目录
+空态（`files-empty`/`files-empty-upload`）与文件行/编辑/删除 testid 及列（文件名/路径、
+语言、大小、修改时间、操作）不变；非根空目录显示
+`files-dir-empty`/`files-dir-empty-upload`，面包屑仍可见。`viewer` 与 `operator` 在内的所有
+角色都可在此管理自己的文件：**上传文件** 接受所有受支持代码扩展名（不按节点语言限制）并
+保存到 `files/<basename>`，适用相同的 basename、≤512 KiB、有效 UTF-8/无 NUL 与同名覆盖确认
+规则（读取现有 SHA-256；默认取消，Esc/取消不修改）；上传或覆盖确认成功后，无论当前在哪个
+目录，都会进入 `files` 目录并清空搜索（上传始终保存到 `files/<basename>`），而上传失败、
+覆盖取消、编辑保存与删除保持当前目录。工具栏刷新保持当前目录；整页重载回到根目录（状态为
+组件本地状态，不与 URL 同步）。删除目录最后一项后留在该虚拟当前目录并显示
+`files-dir-empty`，面包屑仍可返回祖先/根。**在线编辑** 打开固定路径编辑器（完整路径只读，
+不能修改文件名/路径，语言按扩展名推断，保留冲突保护与未保存修改确认）；**删除** 必须经过
+破坏性确认，提示使用该文件的作业（包括已发布作业）下次运行可能失败而历史运行不受影响，
+默认焦点在取消，Esc/取消不产生修改，确认后调用
+`DELETE /api/assets/code?path=<relative-path>` 并刷新列表。所有权隔离作用于 API 与运行时；
+它不是针对受信任插件/服务端代码的沙箱。`GET /api/assets/code/files` 仍返回全部个人文件
+元数据的扁平递归列表；目录分组与目录浏览仅是 Web 页面行为。
 
 ### 运行环境
 

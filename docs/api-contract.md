@@ -1720,7 +1720,9 @@ or `path` (`general.script`); API, CLI and agent schemas are unchanged.
   `modifiedAt` is an ISO timestamp; no `content` or `sha256` is returned. It
   skips symlinks (file or directory), non-regular files, unsafe paths and
   unreadable entries; limits are `maxFiles = 2000` and `maxDepth = 12` path
-  segments; an empty personal root returns `{items: []}`.
+  segments; an empty personal root returns `{items: []}`. The response remains
+  a flat recursive list of all personal file metadata (no directory entries);
+  directory grouping and browsing are Web-page behavior only.
 - `PUT /api/assets/code` with body
   `{path, content, expectedSha256}` → 200
   `{path, sha256, bytes, created}` in the caller's personal scope. Missing or
@@ -1788,13 +1790,48 @@ is owned by the built-in `assets` plugin through the `web:files` component
 (which requires `api:assets` and `web:files` component gating); disabling the
 assets plugin, `web:files` or `api:assets` hides `nav-files` and makes
 `/files` fall back like other built-in pages. It lists only the current user's
-own files with search, loading, error/retry and empty states and columns for
-filename/path, language, size, modified time and actions. All roles including
-`viewer` and `operator` can manage their own files here: **上传文件** accepts
-all supported code extensions (not limited to a node language) into
-`files/<basename>` with the same basename, ≤512 KiB, valid UTF-8/no-NUL and
-same-name overwrite confirmation rules (existing SHA-256; default Cancel,
-Esc/Cancel no change); **在线编辑** opens the fixed-path editor (full path
+own files and browses them as a directory tree automatically derived from
+their logical paths (for example `jobs/a.py`, `jobs/sub/b.js`,
+`scripts/c.ts`, `files/x.py`): the root shows only top-level directories plus
+root-level files without `/`; entering a directory shows only that
+directory's direct subdirectories and direct files, supporting nested levels
+up to 12 path segments and never recursively flattening deeper files.
+Directories precede files; directories sort by name ascending and files by
+file name ascending. Each directory row shows a folder icon, name button,
+full directory path with trailing `/`, type 文件夹, recursive `N 个文件`
+count and the subtree's latest modified time; it opens via the folder name
+button or the 进入 action. Directory row testids are
+`files-folder-row-{slug}` (with `data-dir={dirPath}`), main button
+`files-folder-{slug}` (`aria-label="进入目录 <dirPath>"`) and action
+`files-open-{slug}`, where slug is `codeAssetSlug(dirPath)`. Breadcrumb nav
+`files-breadcrumb` (aria-label `文件目录`) contains root
+`files-breadcrumb-root` and cumulative levels `files-breadcrumb-{slug}`, with
+`aria-current="page"` on the current segment and clickable ancestors/root;
+it remains usable in an empty non-root directory. The toolbar search
+(placeholder `搜索当前目录`) filters only the current directory's direct
+subdirectories (name/path contains query) and direct files (file name/path
+contains query), case-insensitively; it never reveals deeper files from root,
+switching directories clears the query, and no matches show `files-no-results`
+with `没有找到匹配的文件或目录`. `files-summary` reads
+`当前目录：X 个文件夹，Y 个文件 · 仅你自己可见` (counts of direct
+subdirectories/direct files), and `files-upload-hint` states
+`上传的文件保存在 files/ 目录。`. Loading, error/retry, empty root
+(`files-empty`/`files-empty-upload`) and file-row/edit/delete testids and
+columns (filename/path, language, size, modified time, actions) are unchanged;
+an empty non-root directory shows `files-dir-empty`/`files-dir-empty-upload`
+with the breadcrumb still visible. All roles including `viewer` and `operator`
+can manage their own files here: **上传文件** accepts all supported code
+extensions (not limited to a node language) into `files/<basename>` with the
+same basename, ≤512 KiB, valid UTF-8/no-NUL and same-name overwrite
+confirmation rules (existing SHA-256; default Cancel, Esc/Cancel no change);
+successful upload or overwrite confirmation enters the `files` directory and
+clears the search query from any current directory (uploads always save to
+`files/<basename>`), while upload failure, overwrite cancel, edit save and
+delete keep the current directory. Toolbar refresh keeps the current
+directory; a full page reload resets to root (state is local, not
+URL-synchronized). Deleting the last item in a directory leaves that virtual
+current directory showing `files-dir-empty`, with breadcrumbs still returning
+to ancestors/root. **在线编辑** opens the fixed-path editor (full path
 read-only, no filename/path editing, language inferred from the extension;
 conflict protection and unsaved-edit confirmation retained); **删除** requires
 a destructive confirmation warning that jobs (including published ones) using
@@ -1802,7 +1839,9 @@ the file may fail on their next run while historical runs are unaffected,
 defaults focus to Cancel, makes no change on Esc/Cancel, calls
 `DELETE /api/assets/code?path=<relative-path>` and refreshes the list.
 Ownership isolation applies to the APIs and runtime; it is not a sandbox
-against trusted plugin/server code.
+against trusted plugin/server code. `GET /api/assets/code/files` remains a
+flat recursive metadata list of all personal files; directory grouping and
+browsing are Web-page behavior only.
 
 ### Runtime environments
 

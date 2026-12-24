@@ -31,6 +31,14 @@ function rowFor(page: Page, path: string) {
   return page.locator(`[data-testid="files-table"] [data-path="${path}"]`)
 }
 
+function folderRowFor(page: Page, dirPath: string) {
+  return page.getByTestId(`files-folder-row-${slugOf(dirPath)}`)
+}
+
+function breadcrumbFor(page: Page, dirPath: string) {
+  return page.getByTestId(`files-breadcrumb-${slugOf(dirPath)}`)
+}
+
 async function getAssetViaApi(request: APIRequestContext, token: string, path: string): Promise<any> {
   const res = await request.get(`/api/assets/code?path=${encodeURIComponent(path)}`, { headers: bearer(token) })
   expect(res.status(), await res.text()).toBe(200)
@@ -65,7 +73,7 @@ async function loginApi(username: string, password: string): Promise<ApiClient> 
 }
 
 test.describe('个人文件管理（/files）与跨用户隔离', () => {
-  test('admin：nav-files/标题/说明/运行时身份 InfoTip；加载/错误重试/空态/搜索无结果；上传合法与非法校验；同名覆盖默认焦点取消+Esc+取消不改+确认带旧 sha；在线编辑固定路径/未保存确认/保存刷新/冲突保护；819 删除确认默认焦点取消+Esc+取消不改+确认删除刷新', async ({ page, request }) => {
+  test('admin：nav-files/标题/说明/运行时身份 InfoTip；加载/错误重试/空态/搜索无结果；上传合法与非法校验（上传后自动进入 files 目录）；同名覆盖默认焦点取消+Esc+取消不改+确认带旧 sha；在线编辑固定路径/未保存确认/保存刷新/冲突保护；819 删除确认默认焦点取消+Esc+取消不改+确认删除刷新', async ({ page, request }) => {
     const token = await apiLogin(request)
     const tag = unique('files_ui').replace(/[^A-Za-z0-9]/g, '')
     const file = `files_ui_${tag}.py`
@@ -172,14 +180,20 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
     await expect(row).toContainText(path)
     await expect(row).toContainText('Python')
     expect((await getAssetViaApi(request, token, path)).content).toBe(v1)
+    // 上传成功后自动进入 files 目录并清空搜索；提示保存在 files/ 目录
+    await expect(page.getByTestId('files-breadcrumb')).toBeVisible()
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('files-upload-hint')).toContainText('上传的文件保存在 files/ 目录。')
+    await expect(page.getByTestId('files-search')).toHaveAttribute('placeholder', '搜索当前目录')
+    await expect(page.getByTestId('files-summary')).toContainText('当前目录：')
 
-    // 搜索命中 / 无结果 / 清空恢复
+    // 搜索命中 / 无结果 / 清空恢复（仅当前目录）
     const search = page.getByTestId('files-search')
     await search.fill(`files_ui_${tag}`)
     await expect(row).toBeVisible()
     await search.fill('zzz_no_such_file_zzz')
     await expect(page.getByTestId('files-no-results')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('files-no-results')).toContainText('没有找到匹配的文件')
+    await expect(page.getByTestId('files-no-results')).toContainText('没有找到匹配的文件或目录')
     await search.fill('')
     await expect(row).toBeVisible()
 
@@ -205,6 +219,8 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
     await expect(overwrite).toBeHidden({ timeout: 10_000 })
     expect((await getAssetViaApi(request, token, path)).content, '点击取消不改内容').toBe(v1)
     expect(puts.length, '取消覆盖无 PUT').toBe(putsAfterFirst)
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
+    await expect(row).toBeVisible()
 
     const shaV1 = (await getAssetViaApi(request, token, path)).sha256
     await uploadInput.setInputFiles({ name: file, mimeType: 'text/x-python', buffer: Buffer.from(v2, 'utf8') })
@@ -216,6 +232,7 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
     expect(puts.at(-1)).toMatchObject({ path, content: v2, expectedSha256: shaV1 })
     await expect(overwrite).toBeHidden({ timeout: 10_000 })
     await expect(row).toBeVisible()
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
     expect((await getAssetViaApi(request, token, path)).content).toBe(v2)
 
     // 7) 在线编辑固定路径：无 path 输入/无 load 按钮；只读路径块显示 filename+完整路径；未保存确认默认继续编辑；保存后刷新
@@ -307,10 +324,12 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
     await expect(delConfirm).toBeHidden({ timeout: 10_000 })
     await expect(row).toHaveCount(0, { timeout: 10_000 })
     expect((await request.get(`/api/assets/code?path=${encodeURIComponent(path)}`, { headers: bearer(token) })).status(), '删除后 API GET 404').toBe(404)
+    await expect(page.getByTestId('files-breadcrumb')).toBeVisible()
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
     await page.setViewportSize({ width: 1440, height: 900 })
   }, 100_000)
 
-  test('viewer/operator 可管理自己的文件；A/B 同逻辑路径隔离不可见；NodeAssetSection picker 仅列自己的文件 + 管理我的文件→/files', async ({ page, browser, request }) => {
+  test('viewer/operator 可管理自己的文件；A/B 同逻辑路径隔离不可见；NodeAssetSection picker 仅列自己的文件 + 管理我的文件→/files（进入 files 目录后断言）', async ({ page, browser, request }) => {
     const token = await apiLogin(request)
     const tag = unique('iso').replace(/[^A-Za-z0-9]/g, '')
     const viewer = await createUserViaApi(request, token, 'viewer', `e2e-files-v-${tag}`)
@@ -421,19 +440,99 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
       await opPage.getByTestId('files-delete-ok').click()
       expect((await delOp).status()).toBe(204)
       await expect(rowFor(opPage, opPath)).toHaveCount(0, { timeout: 10_000 })
+      // 删除目录最后一项：保持当前目录，显示目录空态与可返回的面包屑
+      await expect(opPage.getByTestId('files-dir-empty')).toBeVisible({ timeout: 10_000 })
+      await expect(opPage.getByTestId('files-dir-empty')).toContainText('这个目录还是空的')
+      await expect(opPage.getByTestId('files-dir-empty-upload')).toBeVisible()
+      await expect(opPage.getByTestId('files-breadcrumb')).toBeVisible()
+      await expect(breadcrumbFor(opPage, 'files')).toHaveAttribute('aria-current', 'page')
+      await opPage.getByTestId('files-breadcrumb-root').click()
+      await expect(opPage.getByTestId('files-empty')).toBeVisible({ timeout: 10_000 })
     } finally {
       await opCtx.close()
     }
 
-    // admin：列表只看到自己的（同路径 samePath 是自己的内容；无 viewer/operator 独有文件）
+    // admin：根目录先显示目录（files/jobs），不直接平铺子目录文件；只看到自己的（同路径 samePath 是自己的内容）
     await uiLogin(page)
     await page.goto('/files')
     await expect(page.getByTestId('files-page')).toBeVisible({ timeout: 10_000 })
-    await expect(rowFor(page, adminKeep)).toBeVisible({ timeout: 10_000 })
-    await expect(rowFor(page, adminJob)).toBeVisible()
-    await expect(rowFor(page, samePath)).toBeVisible()
+    await expect(page.getByTestId('files-table')).toBeVisible({ timeout: 10_000 })
+    await expect(folderRowFor(page, 'files')).toBeVisible()
+    await expect(folderRowFor(page, 'jobs')).toBeVisible()
+    await expect(page.getByTestId('files-breadcrumb')).toBeVisible()
+    await expect(page.getByTestId('files-breadcrumb-root')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('files-upload-hint')).toContainText('上传的文件保存在 files/ 目录。')
+    await expect(page.getByTestId('files-summary')).toContainText('当前目录：')
+    await expect(rowFor(page, adminKeep)).toHaveCount(0)
+    await expect(rowFor(page, adminJob)).toHaveCount(0)
+    await expect(rowFor(page, samePath)).toHaveCount(0)
     await expect(rowFor(page, `files/viewer_only_${tag}.py`)).toHaveCount(0)
     await expect(rowFor(page, opPath)).toHaveCount(0)
+
+    // 根目录搜索深层文件名：仅过滤当前目录，不显示 jobs/files 子目录中的文件
+    const rootSearch = page.getByTestId('files-search')
+    await rootSearch.fill(`admin_jobs_${tag}.py`)
+    await expect(page.getByTestId('files-no-results')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('files-no-results')).toContainText('没有找到匹配的文件或目录')
+    await expect(rowFor(page, adminJob)).toHaveCount(0)
+    await rootSearch.fill('')
+    await expect(folderRowFor(page, 'jobs')).toBeVisible()
+
+    // 进入 files 目录：只显示 files 的直接文件
+    await page.getByTestId('files-folder-files').click()
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('files-breadcrumb-root')).toBeVisible()
+    await expect(rowFor(page, adminKeep)).toBeVisible({ timeout: 10_000 })
+    await expect(rowFor(page, samePath)).toBeVisible()
+    await expect(rowFor(page, adminJob)).toHaveCount(0)
+    await expect(rowFor(page, `files/viewer_only_${tag}.py`)).toHaveCount(0)
+    await expect(rowFor(page, opPath)).toHaveCount(0)
+
+    // 返回根目录，进入 jobs 目录：直接显示 jobs 的直接文件/直接子目录
+    await page.getByTestId('files-breadcrumb-root').click()
+    await expect(folderRowFor(page, 'files')).toBeVisible()
+    await page.getByTestId('files-folder-jobs').click()
+    await expect(breadcrumbFor(page, 'jobs')).toHaveAttribute('aria-current', 'page')
+    await expect(rowFor(page, adminJob)).toBeVisible({ timeout: 10_000 })
+    await expect(rowFor(page, adminKeep)).toHaveCount(0)
+    await expect(rowFor(page, samePath)).toHaveCount(0)
+
+    // 用 API 创建嵌套目录文件：jobs 目录直接显示子目录而非深层文件，进入子目录后才可见
+    const nestedDir = `e2e_sub_${tag}`
+    const nestedDirPath = `jobs/${nestedDir}`
+    const nestedLeaf = `nested_${tag}.py`
+    const nestedPath = `${nestedDirPath}/${nestedLeaf}`
+    const nestedContent = 'def run(params):\n    return {"from": "nested-dir"}\n'
+    await putAssetViaApi(request, token, nestedPath, nestedContent)
+    await page.getByTestId('files-refresh').click()
+    await expect(folderRowFor(page, nestedDirPath)).toBeVisible({ timeout: 10_000 })
+    await expect(folderRowFor(page, nestedDirPath)).toContainText('文件夹')
+    await expect(folderRowFor(page, nestedDirPath)).toContainText('1 个文件')
+    await expect(folderRowFor(page, nestedDirPath)).toContainText(`${nestedDirPath}/`)
+    await expect(rowFor(page, nestedPath)).toHaveCount(0)
+    await page.getByTestId(`files-open-${slugOf(nestedDirPath)}`).click()
+    await expect(breadcrumbFor(page, nestedDirPath)).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('files-breadcrumb-root')).toBeVisible()
+    await expect(breadcrumbFor(page, 'jobs')).toBeVisible()
+    await expect(rowFor(page, nestedPath)).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('files-breadcrumb')).toBeVisible()
+
+    // 删除嵌套目录最后一项：当前目录显示 files-dir-empty，面包屑仍可返回祖先/根
+    await page.getByTestId(`files-delete-${slugOf(nestedPath)}`).click()
+    const nestedDel = page.waitForResponse((r) => r.url().includes('/api/assets/code?path=') && r.request().method() === 'DELETE')
+    await page.getByTestId('files-delete-ok').click()
+    expect((await nestedDel).status()).toBe(204)
+    await expect(rowFor(page, nestedPath)).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('files-dir-empty')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('files-dir-empty')).toContainText('这个目录还是空的')
+    await expect(page.getByTestId('files-dir-empty-upload')).toBeVisible()
+    await expect(breadcrumbFor(page, nestedDirPath)).toHaveAttribute('aria-current', 'page')
+    await page.getByTestId('files-breadcrumb-jobs').click()
+    await expect(breadcrumbFor(page, 'jobs')).toHaveAttribute('aria-current', 'page')
+    await expect(rowFor(page, adminJob)).toBeVisible({ timeout: 10_000 })
+    await expect(folderRowFor(page, nestedDirPath)).toHaveCount(0)
+    await page.getByTestId('files-breadcrumb-root').click()
+    await expect(folderRowFor(page, 'files')).toBeVisible()
     expect((await getAssetViaApi(request, token, samePath)).content).toBe(sameAdmin)
 
     // NodeAssetSection：创建 general.code 草稿作业；文件区 link；picker 只列自己的文件 + 管理我的文件→/files
@@ -471,7 +570,13 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
     await pickerManage.click()
     await expect(page).toHaveURL(/\/files$/, { timeout: 10_000 })
     await expect(page.getByTestId('files-page')).toBeVisible({ timeout: 10_000 })
+    // 重新加载回到根目录：先进入 files 目录再断言同路径行
+    await expect(folderRowFor(page, 'files')).toBeVisible({ timeout: 10_000 })
+    await expect(rowFor(page, samePath)).toHaveCount(0)
+    await page.getByTestId('files-folder-files').click()
+    await expect(breadcrumbFor(page, 'files')).toHaveAttribute('aria-current', 'page')
     await expect(rowFor(page, samePath)).toBeVisible()
+    await expect(rowFor(page, adminKeep)).toBeVisible()
   }, 90_000)
 
   test('web:files 组件禁用 / assets 插件停用：nav-files 消失、/files 走 BuiltinPageHost fallback；恢复后导航与文件页回来', async ({ page, request }) => {

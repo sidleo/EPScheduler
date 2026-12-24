@@ -6579,7 +6579,77 @@ textarea.ant-input:focus-visible,
   font-size: 12px;
   line-height: 18px;
   color: var(--color-text-secondary);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.files-upload-hint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
+.files-breadcrumb {
+  min-width: 0;
+}
+
+.files-breadcrumb__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.files-breadcrumb__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.files-breadcrumb__item + .files-breadcrumb__item::before {
+  content: '/';
+  color: var(--color-text-tertiary);
+}
+
+.files-breadcrumb__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+
+.files-breadcrumb__link:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.files-breadcrumb__link:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.files-breadcrumb__link[aria-current='page'] {
+  color: var(--color-text);
+  font-weight: 600;
+  cursor: default;
+}
+
+.files-breadcrumb__link[aria-current='page']:hover {
+  background: transparent;
 }
 
 .files-alert {
@@ -6629,6 +6699,47 @@ textarea.ant-input:focus-visible,
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.files-row__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.files-folder__icon {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.files-folder__name {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+
+.files-folder__name:hover {
+  background: var(--color-surface-hover);
+}
+
+.files-folder__name:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.files-row--folder {
+  background: var(--color-surface);
 }
 
 .files-row__name {
