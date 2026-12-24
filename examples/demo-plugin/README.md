@@ -10,15 +10,15 @@ This is a minimal, directly installable EPScheduler plugin package template: one
 |---|---|
 | `package.json` | Plugin manifest: `engines.epscheduler`, `epscheduler.apiVersion`, `permissions` disclosure labels, and the static `epscheduler.nodes` catalog |
 | `index.js` | Default-exports the Cordis plugin `{ name, inject: ['nodes'], apply(ctx) }`; calls `ctx.nodes.register(definition)` inside `ctx.effect`, so the registration is removed automatically on unload |
-| `scripts/build-release.mjs` | Invokes the `@epscheduler/plugin-kit` CLI to package `dist-release/` (tarball + `eps-plugins.json`) |
-| `scripts/verify.mjs` | Runs the node with plugin-kit's contract test helper and verifies the release directory (digests, manifest consistency, etc.) |
+| `scripts/build-release.mjs` | Invokes the `@epscheduler/plugin-tooling` CLI to package `dist-release/` (tarball + `eps-plugins.json`) |
+| `scripts/verify.mjs` | Runs the node with plugin-tooling's contract test helper and verifies the release directory (digests, manifest consistency, etc.) |
 
 ## Build and verify
 
-Build the workspace `plugin-kit` first (in a real plugin repository just run `pnpm add -D @epscheduler/plugin-kit` and use the `eps-plugin-pack` command):
+Build the workspace `plugin-tooling` first (in a real plugin repository just run `pnpm add -D @epscheduler/plugin-tooling` and use the `eps-plugin-pack` command):
 
 ```bash
-pnpm --filter @epscheduler/plugin-kit build
+pnpm --filter @epscheduler/plugin-tooling build
 pnpm --filter @example/eps-plugin-demo build:release
 pnpm --filter @example/eps-plugin-demo verify
 ```
@@ -40,7 +40,7 @@ eps-plugin-check index dist-release --engine 1.0.0
 
 When publishing to a GitHub Release, upload `eps-plugins.json` together with the tarballs listed in the index as release assets (an offline bundle is a directory containing `eps-plugins.json` and the tarballs it references). The `release` name can be overridden with `EPS_RELEASE`; `commit` is read by the CLI via `git rev-parse HEAD`, or passed explicitly with `--commit`.
 
-## Key constraints (enforced by plugin-kit during pack/check)
+## Key constraints (enforced by plugin-tooling during pack/check)
 
 - ESM entry: `type: "module"` and `exports["."]` points to `./*.js` inside the package; `@epscheduler/sdk` may only be imported with `import type`, and the runtime must not import or bundle `cordis` or host-internal modules.
 - Runtime dependencies must be bundled into `dist` (or the entry file); the release manifest must not declare `dependencies`/`optionalDependencies`.
@@ -58,12 +58,12 @@ When publishing to a GitHub Release, upload `eps-plugins.json` together with the
 
 ## Minimal contract test
 
-Using `createPluginTestHost` from `@epscheduler/plugin-kit` (already demonstrated in `scripts/verify.mjs`):
+Using `createPluginTestHost` from `@epscheduler/plugin-tooling` (already demonstrated in `scripts/verify.mjs`):
 
 ```js
 import plugin from '../index.js'
 import manifest from '../package.json' with { type: 'json' }
-import { createPluginTestHost } from '@epscheduler/plugin-kit'
+import { createPluginTestHost } from '@epscheduler/plugin-tooling'
 
 const host = await createPluginTestHost(plugin, { manifest, engineVersion: '1.0.0' })
 if (!host.ok) throw new Error(host.formatIssues())

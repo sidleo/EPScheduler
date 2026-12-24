@@ -39,7 +39,7 @@ import {
   normalizeBackfillSlots,
   parseBackfillDateList,
   parseBackfillParams,
-} from '../utils/backfill'
+} from '../utils/batchRuns'
 import { formatDateTime } from '../utils/format'
 
 type DateMode = 'range' | 'list'
@@ -106,7 +106,7 @@ interface StartTarget {
  * - 生成计划（date-major：先日期外层、再档位内层）→ 确认后开始批量运行；轮询进度（2s）直到终态或离开页面；可取消；
  * - 最近批量运行列表来自 GET /api/backfills；无操作员及以上角色只读（不显示开始/取消）。
  */
-export function BackfillPage() {
+export function BatchRunsPage() {
   const auth = useAuth()
   const canRun = auth.can('operator')
   const { message, modal } = App.useApp()

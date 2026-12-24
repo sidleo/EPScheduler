@@ -28,18 +28,28 @@ runtime environments), plugins (control-plane metadata), settings (the
 settings shell) and admin (users and audit queries only). Built-in enable/disable state for disableable plugins is persisted in
 the dedicated `builtin_plugin_state` table (migration v2), and dependencies are
 declared with `requires`. The composition root in `apps/server` only wires the
-kernel and these built-in plugins. The six feature plugins (assets, jobs, runs,
-backfill, alerts, catalog) are implemented in private workspace packages
-`packages/plugin-{assets,jobs,runs,backfill,alerts,catalog}`
-(`@epscheduler/plugin-*`) that export only the in-memory FeaturePlugin
-implementations imported by the server; `@epscheduler/core` keeps base
-services plus `feature-shared`, and `admin`/`scheduler` remain in core. These
+kernel and these built-in plugins. All plugin packages live under `plugins/`:
+`plugins/general`, `plugins/feishu`, `plugins/nodes`, `plugins/assets`,
+`plugins/jobs`, `plugins/runs`, `plugins/backfill`, `plugins/alerts`,
+`plugins/scheduler`, `plugins/catalog` and `plugins/admin` (package names remain
+`@epscheduler/plugin-*`). The `nodes`, `assets`, `jobs`, `runs`, `backfill`,
+`alerts`, `scheduler`, `catalog` and `admin` packages are private built-in
+implementations imported by the server; `plugins` and `settings` are
+metadata-only built-in entries without package directories. `@epscheduler/core`
+now keeps only base service implementations and `feature-shared`. These
 workspace packages are not installable plugin bundles and do not allow external
-takeover of built-in host routes or compiled pages. `apps/server`'s
-`build:deps` builds the six package `dist` outputs, so deployments must ship
-those `dist` directories alongside the server output. Node types are plugins
-too: generic ones ship in this repository, while organization-specific node
-packs can live in private GitHub repositories and be installed by URL.
+takeover of built-in host routes or compiled pages. `packages/` contains only
+`core`, `sdk` and `plugin-tooling` (the authoring/CLI package formerly named
+`plugin-kit`; external plugin development should depend on
+`@epscheduler/plugin-tooling`; the `eps-plugin-check`/`eps-plugin-pack` CLI
+names are unchanged). `apps/server`'s `build:deps` builds `plugin-tooling`, the
+general pack and the built-in plugin packages (nodes, assets, jobs, runs,
+backfill, alerts, scheduler, catalog, admin); deployments must copy the built
+`@epscheduler/plugin-*` packages' `dist` outputs into `node_modules` alongside
+the server/core/sdk outputs (the source directories are `plugins/*`; old
+`packages/plugin-*` implementation paths no longer exist). Node types are
+plugins too: generic ones ship in this repository, while organization-specific
+node packs can live in private GitHub repositories and be installed by URL.
 
 Installing a plugin gives it the server account's full privileges; a Cordis
 fiber is a lifecycle boundary, not a sandbox. Read [SECURITY.md](SECURITY.md)
@@ -347,7 +357,7 @@ confirm the source, version, checksum and capabilities before installation.
 ### Build and deploy a plugin release
 
 `scripts/release-plugin.mjs` is a dependency-free Node.js script (run it
-directly with `node`; no package install or `packages/plugin-kit` build is
+directly with `node`; no package install or `packages/plugin-tooling` build is
 required) that validates and packs one plugin package and can deploy the
 offline bundle to an already-running server:
 
@@ -559,7 +569,7 @@ Private repositories use `EPS_GITHUB_TOKEN` (or the system git credential
 helper) on the fetching machine; tokens are never written to bundles, the
 database or logs. See [docs/migration.md](docs/migration.md) for moving a
 legacy deployment and the plugin authoring material under
-[packages/plugin-kit/README.md](packages/plugin-kit/README.md) and
+[packages/plugin-tooling/README.md](packages/plugin-tooling/README.md) and
 [plugins/general/README.md](plugins/general/README.md).
 
 ## Cron schedules and node hints
@@ -660,15 +670,15 @@ webhooks are public; all other API endpoints require an authenticated session.
 | Path | Purpose |
 |---|---|
 | `packages/sdk` | Public types: domain contract, node definitions, plugin manifest |
-| `packages/core` | Minimal kernel, base services, plugin manager, HTTP API and `feature-shared`; keep `admin`/`scheduler` built-ins (single built-in manifest remains in `apps/server/src/builtin-manifest.ts`) |
-| `packages/plugin-assets` / `plugin-jobs` / `plugin-runs` / `plugin-backfill` / `plugin-alerts` / `plugin-catalog` | Private workspace packages (`@epscheduler/plugin-*`) exporting only the in-memory built-in FeaturePlugin implementations; not installable plugin bundles; built `dist` is required by the server |
-| `packages/plugin-kit` | Plugin manifest/index validation, safe tarball packing/extraction, author test helpers |
+| `packages/core` | Minimal kernel, base service implementations, plugin manager, HTTP API and `feature-shared`; single built-in manifest remains in `apps/server/src/builtin-manifest.ts` (`plugins`/`settings` are metadata-only with no package directory) |
+| `plugins/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` | Private `@epscheduler/plugin-*` packages implementing the built-in plugins (routes/feature components/services); not installable plugin bundles; built `dist` is required by the server |
+| `packages/plugin-tooling` | `@epscheduler/plugin-tooling`: plugin manifest/index validation, safe tarball packing/extraction, author test helpers and `eps-plugin-check`/`eps-plugin-pack` CLI |
 | `plugins/general` | Default generic workflow node pack (built-in general plugin, 13 nodes) |
 | `plugins/feishu` | Generic Feishu integration node pack (messages, sheets, Bitable read/write, 4 nodes) |
 | `examples` | Single- and multi-package plugin repository templates |
 | `apps/server` | Server composition root |
-| `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules |
-| `apps/web` | React + Vite console shell, built-in plugin page registry and external iframe host |
+| `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules under `src/commands` |
+| `apps/web` | React + Vite console shell (`src/pages`), feature components (`src/features/{job-editor,runs,plugins}`), built-in registry/slots (`src/registry`) and external iframe/slot host |
 | `tests` | Independent black-box, plugin, migration and Playwright tests |
 | `docs` | Architecture, API contract, plugin spec, migration guide |
 

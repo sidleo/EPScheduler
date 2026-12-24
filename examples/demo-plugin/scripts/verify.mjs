@@ -1,9 +1,9 @@
 // Contract + release self-check for the example plugin.
-// Run after `build:release`; requires plugin-kit to be built first.
+// Run after `build:release`; requires plugin-tooling to be built first.
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createPluginTestHost, verifyReleaseDir } from '../../../packages/plugin-kit/dist/index.js'
+import { createPluginTestHost, verifyReleaseDir } from '../../../packages/plugin-tooling/dist/index.js'
 import plugin from '../index.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')

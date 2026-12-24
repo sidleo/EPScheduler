@@ -1,13 +1,13 @@
-# @epscheduler/plugin-kit
+# @epscheduler/plugin-tooling
 
 English | [简体中文](README.zh-CN.md)
 
 Authoring toolkit for EPScheduler plugins: manifest/release-index validation, deterministic tarball packing and safe extraction, SHA-256, release builds, and a plugin contract-test helper. Zero runtime dependencies (`@epscheduler/sdk` is imported for types only and erased at compile time).
 
 ```bash
-pnpm --filter @epscheduler/plugin-kit typecheck
-pnpm --filter @epscheduler/plugin-kit test
-pnpm --filter @epscheduler/plugin-kit build
+pnpm --filter @epscheduler/plugin-tooling typecheck
+pnpm --filter @epscheduler/plugin-tooling test
+pnpm --filter @epscheduler/plugin-tooling build
 ```
 
 ## CLI

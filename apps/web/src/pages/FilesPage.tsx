@@ -13,7 +13,7 @@ import type { CodeAsset, CodeAssetFile } from '../api/types'
 import { InfoTip } from '../components/InfoTip'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState, LoadingBlock } from '../components/StateBlocks'
-import { AssetEditorModal } from './editor/AssetEditorModal'
+import { AssetEditorModal } from '../features/job-editor/AssetEditorModal'
 import {
   CODE_ASSET_EXTENSIONS,
   CODE_ASSET_MAX_LABEL,

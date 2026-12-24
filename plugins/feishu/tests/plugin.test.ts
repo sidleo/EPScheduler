@@ -173,7 +173,7 @@ describe('feishu node pack', () => {
     }
   })
 
-  it('passes plugin-kit contract checks, registers 3 nodes and disposes cleanly', async () => {
+  it('passes plugin-tooling contract checks, registers 3 nodes and disposes cleanly', async () => {
     const host = await makeHost()
     expect(host.contractIssues).toEqual([])
     expect([...host.definitions.keys()]).toEqual(EXPECTED_CODES)

@@ -55,7 +55,7 @@ export const FORBIDDEN_RUNTIME_MODULES = [
   '@epscheduler/sdk',
   '@epscheduler/core',
   '@epscheduler/server',
-  '@epscheduler/plugin-kit',
+  '@epscheduler/plugin-tooling',
 ] as const
 
 const FORBIDDEN_RUNTIME_PREFIXES = ['@deepseek-ai/', '@cordisjs/']

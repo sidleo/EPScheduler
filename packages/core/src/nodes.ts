@@ -1,4 +1,3 @@
-import type { Component, Context } from 'cordis'
 import type {
   NodeDefinition,
   NodeRegistryListener,
@@ -177,12 +176,4 @@ export class NodeRegistry implements NodeRegistryService {
       }
     }
   }
-}
-
-export const nodesPlugin: Component = {
-  name: 'eps-nodes',
-  apply(ctx: Context) {
-    const nodes = new NodeRegistry()
-    ctx.provide('nodes', nodes)
-  },
 }

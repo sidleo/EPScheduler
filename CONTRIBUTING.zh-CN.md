@@ -32,7 +32,7 @@ cd tests && npm ci && npm run e2e
 
 ## 插件作者
 
-规范契约见 [docs/plugin-spec.zh-CN.md](docs/plugin-spec.zh-CN.md)。从 `examples/` 下的模板开始，并在发布 release 索引前运行 plugin-kit 检查。
+规范契约见 [docs/plugin-spec.zh-CN.md](docs/plugin-spec.zh-CN.md)。从 `examples/` 下的模板开始，并在发布 release 索引前运行 plugin-tooling 检查。
 
 ## 报告安全问题
 

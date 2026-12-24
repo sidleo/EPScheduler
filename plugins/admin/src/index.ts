@@ -1,7 +1,6 @@
 import type { Component, Context } from 'cordis'
 import type { AuditService, AuthService, PluginRuntimeInfo, Role } from '@epscheduler/sdk'
-import { ERR } from './errors.js'
-import { isPlainObject, parsePagination } from './util.js'
+import { ERR, isPlainObject, parsePagination } from '@epscheduler/core'
 
 function asObject(body: unknown): Record<string, unknown> {
   if (body === undefined || body === null) return {}
@@ -123,3 +122,5 @@ export const adminPlugin: Component<AdminPluginConfig> = {
     )
   },
 }
+
+export default adminPlugin

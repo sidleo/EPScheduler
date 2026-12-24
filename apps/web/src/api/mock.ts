@@ -59,7 +59,7 @@ import {
 } from './mockCodeAssets'
 import { extensionRolesAllowed, invalidateUiExtensionPagesCache } from '../utils/extensionPages'
 import { invalidateUiExtensionSlotsCache, sortUiExtensionSlots } from '../utils/extensionSlots'
-import { BACKFILL_MAX_DATES, BACKFILL_MAX_SLOTS, buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, todayInTimezone } from '../utils/backfill'
+import { BACKFILL_MAX_DATES, BACKFILL_MAX_SLOTS, buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, todayInTimezone } from '../utils/batchRuns'
 import {
   BUILTIN_VARIABLE_NAMES,
   isJobVariableType,

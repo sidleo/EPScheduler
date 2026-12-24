@@ -148,7 +148,7 @@ describe('general node pack', () => {
     expect(definitions.find((definition) => definition.code === 'general.command')!.displayName).toBe('命令')
   })
 
-  it('passes the plugin-kit contract checks, registers all nodes and disposes cleanly', async () => {
+  it('passes the plugin-tooling contract checks, registers all nodes and disposes cleanly', async () => {
     const host = await makeHost()
     expect(host.contractIssues).toEqual([])
     expect([...host.definitions.keys()]).toEqual(EXPECTED_CODES)

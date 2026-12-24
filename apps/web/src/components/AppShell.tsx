@@ -8,7 +8,7 @@ import { ChangePasswordModal } from './ChangePasswordModal'
 import { useExtensionPages } from '../hooks/useExtensionPages'
 import { usePluginCatalog } from '../hooks/usePluginCatalog'
 import { usePluginSettings } from '../hooks/usePluginSettings'
-import { registeredBuiltinPages } from '../plugins/builtinRegistry'
+import { registeredBuiltinPages } from '../registry/builtinRegistry'
 import {
   builtinPageAllowedForRole,
   isBuiltinPageAvailable,

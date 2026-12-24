@@ -26,7 +26,7 @@ import { useResource } from '../hooks/useResource'
 import { useExtensionSlots } from '../hooks/useExtensionSlots'
 import { useExtensionPages } from '../hooks/useExtensionPages'
 import { ExtensionSlotFrame } from '../components/ExtensionSlotFrame'
-import { listBuiltinSlots } from '../plugins/slots'
+import { listBuiltinSlots } from '../registry/slots'
 import {
   NODE_STATUS_LABEL,
   formatDateTime,
@@ -48,8 +48,8 @@ import {
   parseRerunParamsOverride,
   reusedNodeLabel,
 } from '../utils/rerun'
-import { RunDag } from './runs/RunDag'
-import { LogViewer } from './runs/LogViewer'
+import { RunDag } from '../features/runs/RunDag'
+import { LogViewer } from '../features/runs/LogViewer'
 
 function focusAfterClose(testId: string): void {
   window.setTimeout(() => {

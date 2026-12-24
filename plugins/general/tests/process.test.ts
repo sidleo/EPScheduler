@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { createMockProcessService, emptyProcessResult } from '@epscheduler/plugin-kit'
+import { createMockProcessService, emptyProcessResult } from '@epscheduler/plugin-tooling'
 import { makeAssets, makeHost, createRealProcessService } from './helpers.js'
 
 const hasPython = (() => {

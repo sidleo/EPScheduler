@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { createTar, type TarWriteEntry } from '../src/tar.js'
 
-export function makeTempDir(prefix = 'eps-plugin-kit-'): string {
+export function makeTempDir(prefix = 'eps-plugin-tooling-'): string {
   return mkdtempSync(join(tmpdir(), prefix))
 }
 

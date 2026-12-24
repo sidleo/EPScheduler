@@ -12,7 +12,7 @@
 ## 构建
 
 ```bash
-pnpm --filter @epscheduler/plugin-kit build
+pnpm --filter @epscheduler/plugin-tooling build
 pnpm --filter example-multi-plugin-repo build:release
 ```
 
@@ -34,4 +34,4 @@ dist-release/
 
 安装时按包名精确选择其中一个；安装仓库不会隐式安装所有包。
 
-> 注意：`examples/multi-plugin-repo/packages/*` 的包没有声明任何依赖，入口是纯 ESM JS；可以直接被 plugin-kit 打包，无需安装或构建。仓库根 `package.json` 的 `build:release` 脚本会调用工作区内的 plugin-kit CLI。
+> 注意：`examples/multi-plugin-repo/packages/*` 的包没有声明任何依赖，入口是纯 ESM JS；可以直接被 plugin-tooling 打包，无需安装或构建。仓库根 `package.json` 的 `build:release` 脚本会调用工作区内的 plugin-tooling CLI。

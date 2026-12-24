@@ -684,7 +684,7 @@ describe('Web UI 接线（JobSettingsForm / RunModal / JobEditorPage / RunDetail
   const read = (relative: string) => readFileSync(new URL(relative, import.meta.url), 'utf8')
 
   it('JobSettingsForm 使用 secretRef 输入与密钥引用说明，不再有明文敏感默认值/密码框/旧敏感开关', () => {
-    const settings = read('../src/pages/editor/JobSettingsForm.tsx')
+    const settings = read('../src/features/job-editor/JobSettingsForm.tsx')
     expect(settings).toContain('作业变量')
     expect(settings).toContain('settings-add-variable')
     expect(settings).toContain('settings-variable-row-${index}')
@@ -739,7 +739,7 @@ describe('Web UI 接线（JobSettingsForm / RunModal / JobEditorPage / RunDetail
     expect(detail).not.toContain('force_resend')
     expect(detail).not.toContain('rerunNodeKey')
     expect(detail).not.toContain('ARTIFACT_RERUN_PARAMS_TEXT')
-    const dag = read('../src/pages/runs/RunDag.tsx')
+    const dag = read('../src/features/runs/RunDag.tsx')
     expect(dag).toContain('reusedNodeLabel')
     expect(dag).toContain('run-node__reused')
     const artifactsSrc = read('../src/utils/artifacts.ts')
@@ -749,7 +749,7 @@ describe('Web UI 接线（JobSettingsForm / RunModal / JobEditorPage / RunDetail
     const rerunSrc = read('../src/utils/rerun.ts')
     expect(rerunSrc).not.toContain('force_resend')
     expect(rerunSrc).toContain('artifact.rerun.params')
-    const backfillSrc = read('../src/pages/BackfillPage.tsx')
+    const backfillSrc = read('../src/pages/BatchRunsPage.tsx')
     expect(backfillSrc).not.toContain('force_resend')
   })
 })

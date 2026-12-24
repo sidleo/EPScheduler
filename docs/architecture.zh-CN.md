@@ -30,7 +30,7 @@
 | `ctx.extensions` | 内核 | 扩展 Web 页面（角色白名单）、slot、设置分区、`/api/ext/api` 路由、CLI 命令与内置宿主路由的内存态注册表，受组件状态、页面组件状态与角色白名单门控 |
 | `ctx.plugins` | 内核 | 内置插件注册/组件生命周期、组件级启停状态，以及外部插件包发现、安装、激活、回滚与健康状态 |
 | `ctx.api` | 内核 | Fastify HTTP 服务器、内核/扩展路由、动态宿主路由分发、静态 Web 托管与 SPA 回退 |
-| `ctx.nodes` | 内置 nodes | 节点类型注册表；插件在此注册节点定义；停用的节点组件会被隐藏 |
+| `ctx.nodes` | `@epscheduler/plugin-nodes`（内置 nodes） | 节点类型注册表；插件在此注册节点定义；停用的节点组件会被隐藏 |
 | `ctx.assets` | `@epscheduler/plugin-assets`（内置 assets） | `EPS_ASSETS_DIR` 下的旧版共享资产作用域，以及用于代码/脚本编辑、文件管理与运行时执行的按用户个人作用域（`users/<userId>/`） |
 | `ctx.graph` | `@epscheduler/plugin-jobs`（内置 jobs） | 图归一化、作业变量/引用分析及校验（含 secretRef 规则） |
 | `ctx.jobs` | `@epscheduler/plugin-jobs`（内置 jobs） | 作业、草稿、不可变修订、发布与版本钉住 |
@@ -39,7 +39,7 @@
 | `ctx.process` | 内核（根引导） | 有界子进程执行与进程树终止；由组合根加载，独立于可停用的 runs 插件 |
 | `ctx.runner` | `@epscheduler/plugin-runs`（内置 runs） | DAG 执行、重试、按节点/下游重跑（triggerType `rerun`、来源记录、保守旧节点复用）、超时、取消、钩子、资源闸门与优雅关闭（503 `runner_shutdown`） |
 | `ctx.backfill` | `@epscheduler/plugin-backfill`（内置 backfill） | 批量运行管理器：计划、串行执行、cancel/cancelAll/dispose、AbortSignal、SQLite 持久化（`backfill_records`/`backfill_items`）、重启恢复与最近 50 条内存视图 |
-| `ctx.scheduler` | scheduler 内置（仍位于 `@epscheduler/core`） | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
+| `ctx.scheduler` | `@epscheduler/plugin-scheduler`（内置 scheduler） | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
 | `ctx.alerts` | `@epscheduler/plugin-alerts`（内置 alerts） | provider 注册表、聚合读取/新鲜度（`lastTickAt`/`stale`/`sources`）与确认路由；默认 `watchdogFile` provider；`ctx.alerts.registerProvider()` SPI |
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
@@ -48,15 +48,22 @@
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
 节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；`/api/jobs/:code/backfill*` 与
 `/api/backfills*` 属于 backfill；`/api/alerts*` 属于 alerts；scheduler 与 settings 无路由，
-plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`；六个功能插件实现位于私有
-workspace 包 `packages/plugin-assets`、`plugin-jobs`、`plugin-runs`、`plugin-backfill`、
-`plugin-alerts`、`plugin-catalog`（`@epscheduler/plugin-*`），仅导出供 `apps/server`
-导入的内存 `*FeaturePlugin` 实现；`@epscheduler/core` 只保留基础服务与 `feature-shared`，
-`admin` 与 `scheduler` 仍在 core。这些 workspace 包不是可安装的插件 bundle，也不允许
-外部接管内置宿主路由或编译页面。插件管理器把清单元数据/配置接到各组件。
-`apps/server` 构建（及其 `build:deps`）会构建六个包的 `dist`，部署时必须随
-server/core/sdk 产物一起携带。`ctx.secrets`、`ctx.process` 与 `ctx.triggers` 在组合根
-引导，不随 runs 插件停用。
+plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`；所有插件包
+集中在 `plugins/`：`general`、`feishu`、`nodes`、`assets`、`jobs`、`runs`、`backfill`、
+`alerts`、`scheduler`、`catalog` 与 `admin`（`@epscheduler/plugin-*` 包名保持不变）。
+其中 `nodes`、`assets`、`jobs`、`runs`、`backfill`、`alerts`、`scheduler`、`catalog`、
+`admin` 是供 `apps/server` 导入的私有内置实现包；`plugins` 与 `settings` 仍是无独立包
+目录的 metadata-only 内置项。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；
+`plugins/admin` 拥有 admin 插件代码，`plugins/scheduler` 拥有 scheduler 插件（含 Scheduler
+类）。`packages/` 只剩 `core`、`sdk` 与 `plugin-tooling`（`@epscheduler/plugin-tooling`，原
+`plugin-kit`；CLI 命令 `eps-plugin-check`/`eps-plugin-pack` 不变，外部插件开发应改用新
+名称）。这些内置 workspace 包不是可安装的插件 bundle，也不允许外部接管内置宿主路由或
+编译页面。插件管理器把清单元数据/配置接到各组件。`apps/server` 构建（`build:deps`）会构建
+`plugin-tooling`、`plugin-general` 与全部内置插件包（nodes、assets、jobs、runs、backfill、
+alerts、scheduler、catalog、admin）；部署时必须把构建后的 `@epscheduler/plugin-*` 各包
+`dist` 按包名复制到 `node_modules`，并与 server/core/sdk 产物一起携带；源码目录在
+`plugins/*`（旧 `packages/plugin-*` 路径已不存在）。`ctx.secrets`、`ctx.process` 与
+`ctx.triggers` 在组合根引导，不随 runs 插件停用。
 
 ### 作业变量、secretRef 与掩码
 
@@ -237,8 +244,11 @@ settings `web:settings` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API
 通用节点包由服务端组装根加载并注册为内置 `general` 插件；已安装的节点包由插件管理器
 在子 Cordis fiber 中加载。子 fiber 是生命周期与依赖注入边界，不是进程或安全沙箱。
 
-Web 控制台壳负责登录、布局导航、路由守卫与外部 iframe 宿主。内置页面是从
-`apps/web/src/plugins/builtinRegistry.tsx` 编译进 Web 产物的 React 组件；外部插件页面
+Web 控制台壳负责登录、布局导航、路由守卫与外部 iframe 宿主。页面组件位于
+`apps/web/src/pages`（例如 `BatchRunsPage.tsx`、`SettingsPage.tsx`），可复用的编辑器/
+运行/插件组件位于 `apps/web/src/features/{job-editor,runs,plugins}`，内置注册表/slot 位于
+`apps/web/src/registry`；内置页面是从 `apps/web/src/registry/builtinRegistry.tsx` 编译进
+Web 产物的 React 组件；外部插件页面
 只从同源资源加载到 iframe 中（见信任模型）。宿主根据 JSON Schema 渲染节点表单，并
 根据节点定义渲染文档。
 
@@ -369,7 +379,7 @@ runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（�
 
 **Web 控制台（`apps/web`）。** 承载壳保留登录、布局/导航、路由守卫、NotFound 与外部 iframe
 宿主（`/ext/:pluginId/:pageId`）。业务页面是注册在
-`apps/web/src/plugins/builtinRegistry.tsx` 中、编译进 Web 产物的 React 页面：
+`apps/web/src/registry/builtinRegistry.tsx` 中、编译进 Web 产物的 React 页面：
 
 - jobs：`/jobs`（导航，order 10），以及由 `/jobs/new` 与 `/jobs/:code` 共用的作业编辑器
   （不在导航中）；
@@ -498,7 +508,8 @@ Vite 演示 mock（`VITE_USE_MOCK=true`）在 13 个 mock 插件的 `requires`�
 
 **CLI（`apps/cli`）。** 承载壳保留 `serve`、`login`、`health`、全局 `--server`/`--token`
 选项、HTTP/输出辅助、`ext` 宿主（`eps ext list [--json]`、
-`eps ext <pluginId> <command> [args...]`）以及内置 CLI 模块注册表。命令组来自编译进
+`eps ext <pluginId> <command> [args...]`）以及内置 CLI 模块注册表。命令模块位于
+`apps/cli/src/commands`（例如 `commands/plugins.ts` 与 `registry.ts`）；命令组来自编译进
 CLI 的模块：`jobs` 提供 `job`，`runs` 提供 `run`，`catalog` 提供 `nodetypes`，`plugins`
 （控制面）提供 `plugin` 命令组；模块元数据英文显示名分别为 `Jobs`、`Runs`、`Catalog` 与
 `Plugins`。服务端声明的插件 CLI 命令由外部插件通过

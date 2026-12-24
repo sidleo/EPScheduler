@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ProcessRunOptions, ProcessRunResult, ProcessService } from '@epscheduler/sdk'
-import { createPluginTestHost, type PluginTestHost, type PluginTestHostOptions } from '@epscheduler/plugin-kit'
+import { createPluginTestHost, type PluginTestHost, type PluginTestHostOptions } from '@epscheduler/plugin-tooling'
 import type { NodeDefinition } from '@epscheduler/sdk'
 import generalPlugin, { definitions } from '../src/index.js'
 

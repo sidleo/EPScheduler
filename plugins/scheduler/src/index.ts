@@ -9,12 +9,15 @@ import type {
   SchedulerService,
   SchedulerStatus,
 } from '@epscheduler/sdk'
-import { isAppError } from './errors.js'
-import type { Jobs } from './jobs.js'
-import { normalizeForComparison } from './normalize.js'
-import type { Runner } from './runner.js'
-import { isValidTimezone, parseScheduleDate } from './time.js'
-import { safeJsonParse } from './util.js'
+import {
+  isAppError,
+  isValidTimezone,
+  normalizeForComparison,
+  parseScheduleDate,
+  safeJsonParse,
+  type Jobs,
+  type Runner,
+} from '@epscheduler/core'
 
 interface SchedulerJobRow {
   code: string
@@ -267,3 +270,5 @@ export const schedulerPlugin: Component<SchedulerPluginConfig> = {
     ctx.effect(() => () => scheduler.stop())
   },
 }
+
+export default schedulerPlugin

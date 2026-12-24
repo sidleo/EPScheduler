@@ -12,7 +12,7 @@ The repository root `package.json` has no `epscheduler` field; `eps-plugin-pack`
 ## Build
 
 ```bash
-pnpm --filter @epscheduler/plugin-kit build
+pnpm --filter @epscheduler/plugin-tooling build
 pnpm --filter example-multi-plugin-repo build:release
 ```
 
@@ -34,4 +34,4 @@ dist-release/
 
 During installation, select exactly one package by its package name; installing the repository never implicitly installs every package.
 
-> Note: The packages under `examples/multi-plugin-repo/packages/*` declare no dependencies and their entries are plain ESM JS; they can be packed directly by plugin-kit without installing or building. The repository root `package.json`'s `build:release` script calls the workspace plugin-kit CLI.
+> Note: The packages under `examples/multi-plugin-repo/packages/*` declare no dependencies and their entries are plain ESM JS; they can be packed directly by plugin-tooling without installing or building. The repository root `package.json`'s `build:release` script calls the workspace plugin-tooling CLI.

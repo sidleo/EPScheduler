@@ -25,11 +25,11 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # 打包离线 bundle（发布目录：eps-plugins.json + tarball）
-node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
-node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
+node packages/plugin-tooling/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
+node packages/plugin-tooling/dist/cli.js index /tmp/eps-feishu-release
 ```
 
-打包命令需要先构建 `packages/plugin-kit`（`pnpm --filter @epscheduler/plugin-kit build`）。生成的 `/tmp/eps-feishu-release/` 目录包含 `eps-plugins.json` 与 `epscheduler-plugin-feishu-1.2.2.tgz`，可通过离线 bundle 流程安装。
+打包命令需要先构建 `packages/plugin-tooling`（`pnpm --filter @epscheduler/plugin-tooling build`）。生成的 `/tmp/eps-feishu-release/` 目录包含 `eps-plugins.json` 与 `epscheduler-plugin-feishu-1.2.2.tgz`，可通过离线 bundle 流程安装。
 
 ## 真实飞书 API 契约测试（env-gated）
 

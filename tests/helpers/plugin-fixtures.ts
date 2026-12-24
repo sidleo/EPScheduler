@@ -1,5 +1,5 @@
 /**
- * 本地插件夹具构建器：完全独立于 packages/plugin-kit（不 import 产品实现），
+ * 本地插件夹具构建器：完全独立于 packages/plugin-tooling（不 import 产品实现），
  * 在临时目录生成符合 docs/plugin-spec.md 的 ESM 插件包、npm 风格 tarball（package/ 前缀）、
  * eps-plugins.json 发布索引与离线 bundle tgz。
  */

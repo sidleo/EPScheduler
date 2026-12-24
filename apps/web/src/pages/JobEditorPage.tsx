@@ -43,11 +43,11 @@ import {
 } from '../utils/graph'
 import { cloneJson } from '../utils/schema'
 import { withJobVariableDefaults } from '../utils/jobVariables'
-import { FlowCanvas } from './editor/FlowCanvas'
-import { NodePalette } from './editor/NodePalette'
-import { Inspector } from './editor/Inspector'
-import { JobSettingsForm } from './editor/JobSettingsForm'
-import { RevisionsDrawer } from './editor/RevisionsDrawer'
+import { FlowCanvas } from '../features/job-editor/FlowCanvas'
+import { NodePalette } from '../features/job-editor/NodePalette'
+import { Inspector } from '../features/job-editor/Inspector'
+import { JobSettingsForm } from '../features/job-editor/JobSettingsForm'
+import { RevisionsDrawer } from '../features/job-editor/RevisionsDrawer'
 
 function focusAfterClose(testId: string): void {
   window.setTimeout(() => {

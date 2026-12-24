@@ -20,8 +20,8 @@
   },
   "epscheduler": {
     "apiVersion": 1,
-    "displayName": "飞书节点",
-    "description": "发送飞书消息、读写飞书电子表格与读写飞书多维表格的通用节点",
+    "displayName": "\u98de\u4e66\u8282\u70b9",
+    "description": "\u53d1\u9001\u98de\u4e66\u6d88\u606f\u3001\u8bfb\u5199\u98de\u4e66\u7535\u5b50\u8868\u683c\u4e0e\u8bfb\u5199\u98de\u4e66\u591a\u7ef4\u8868\u683c\u7684\u901a\u7528\u8282\u70b9",
     "permissions": [
       "network",
       "host-environment"
@@ -29,19 +29,19 @@
     "nodes": [
       {
         "code": "feishu.message",
-        "displayName": "发送飞书消息"
+        "displayName": "\u53d1\u9001\u98de\u4e66\u6d88\u606f"
       },
       {
         "code": "feishu.sheets",
-        "displayName": "飞书电子表格"
+        "displayName": "\u98de\u4e66\u7535\u5b50\u8868\u683c"
       },
       {
         "code": "feishu.bitable_read",
-        "displayName": "读取飞书多维表格"
+        "displayName": "\u8bfb\u53d6\u98de\u4e66\u591a\u7ef4\u8868\u683c"
       },
       {
         "code": "feishu.bitable_write",
-        "displayName": "写入飞书多维表格"
+        "displayName": "\u5199\u5165\u98de\u4e66\u591a\u7ef4\u8868\u683c"
       }
     ]
   },
@@ -52,7 +52,7 @@
     "test:live": "EPS_FEISHU_LIVE_TEST=1 vitest run tests/live.test.ts"
   },
   "devDependencies": {
-    "@epscheduler/plugin-kit": "workspace:*",
+    "@epscheduler/plugin-tooling": "workspace:*",
     "@epscheduler/sdk": "workspace:*",
     "@types/node": "^24.19.5",
     "cordis": "4.0.0-rc.16",

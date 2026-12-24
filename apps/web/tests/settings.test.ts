@@ -239,8 +239,8 @@ describe('设置页独立于 admin：系统分区可用性与活动分区解析�
     expect(resolveSettingsTabForRole(null, [], false, ['info'])).toBeNull()
   })
 
-  it('SystemPage/AppShell 接线：设置页由 settings 插件承载；SystemPage 按 admin 角色 + 插件/组件过滤系统分区与请求；不依赖 admin 的 web:system', () => {
-    const systemPage = readFileSync(new URL('../src/pages/SystemPage.tsx', import.meta.url), 'utf8')
+  it('SettingsPage/AppShell 接线：设置页由 settings 插件承载；SettingsPage 按 admin 角色 + 插件/组件过滤系统分区与请求；不依赖 admin 的 web:system', () => {
+    const systemPage = readFileSync(new URL('../src/pages/SettingsPage.tsx', import.meta.url), 'utf8')
     expect(systemPage).toContain('availableSettingsBuiltinSections')
     expect(systemPage).toContain('usePluginCatalog')
     expect(systemPage).toContain('systemSections.map')
@@ -253,7 +253,7 @@ describe('设置页独立于 admin：系统分区可用性与活动分区解析�
     expect(shell).toContain("pluginId === 'settings' && page.id === 'settings'")
     expect(shell).not.toContain("pluginId === 'admin' && page.id === 'system'")
     expect(shell).not.toContain('web:system')
-    const registry = readFileSync(new URL('../src/plugins/builtinRegistry.tsx', import.meta.url), 'utf8')
+    const registry = readFileSync(new URL('../src/registry/builtinRegistry.tsx', import.meta.url), 'utf8')
     expect(registry).toContain("pluginId: 'settings'")
     expect(registry).toContain("id: 'settings'")
     expect(registry).toContain("pluginId: 'backfill'")

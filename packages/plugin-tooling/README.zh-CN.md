@@ -1,13 +1,13 @@
-# @epscheduler/plugin-kit
+# @epscheduler/plugin-tooling
 
 [English](README.md) | 简体中文
 
 EPScheduler 插件作者工具链：清单/发布索引校验、确定性 tarball 打包与安全解包、SHA-256、发布构建，以及插件契约测试助手。零运行时依赖（`@epscheduler/sdk` 只做类型引用，编译后被擦除）。
 
 ```bash
-pnpm --filter @epscheduler/plugin-kit typecheck
-pnpm --filter @epscheduler/plugin-kit test
-pnpm --filter @epscheduler/plugin-kit build
+pnpm --filter @epscheduler/plugin-tooling typecheck
+pnpm --filter @epscheduler/plugin-tooling test
+pnpm --filter @epscheduler/plugin-tooling build
 ```
 
 ## CLI

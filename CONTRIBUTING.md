@@ -42,7 +42,7 @@ cd tests && npm ci && npm run e2e
 ## Plugin authors
 
 The normative contract is [docs/plugin-spec.md](docs/plugin-spec.md). Start
-from the template under `examples/` and run the plugin-kit checks before
+from the template under `examples/` and run the plugin-tooling checks before
 publishing a release index.
 
 ## Reporting security issues

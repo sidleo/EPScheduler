@@ -112,7 +112,7 @@ function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex')
 }
 
-// --- semver subset (matches the plugin-kit range grammar) -------------------
+// --- semver subset (matches the plugin-tooling range grammar) -------------------
 
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/

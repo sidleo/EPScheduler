@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { Command } from 'commander'
 import { CliError, call, collectGlobalOptions, configPath, loadConfig, print, resolveServer, saveConfig } from './runtime.js'
-import { builtinCliPluginRegistry } from './plugins/index.js'
+import { builtinCliPluginRegistry } from './commands/index.js'
 
 function addGlobalOptions(cmd: Command): Command {
   return cmd

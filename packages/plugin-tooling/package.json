@@ -1,7 +1,7 @@
 {
-  "name": "@epscheduler/plugin-kit",
+  "name": "@epscheduler/plugin-tooling",
   "version": "1.0.0",
-  "description": "Authoring, validation and packaging toolkit for EPScheduler plugin packages",
+  "description": "Authoring, validation and packaging tooling for EPScheduler plugin packages",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

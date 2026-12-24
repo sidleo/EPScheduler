@@ -33,7 +33,7 @@ feature plugins.
 | `ctx.extensions` | kernel | In-memory registry for extension Web pages (role allowlists), slots, settings sections, `/api/ext/api` routes, CLI commands and built-in host routes, gated by component state, page component state and role allowlists |
 | `ctx.plugins` | kernel | Built-in registration/component lifecycle, component-level enable/disable state and external package discovery, install, activation, rollback and health |
 | `ctx.api` | kernel | Fastify HTTP server, kernel/extension routes, dynamic host-route dispatcher, static Web hosting and SPA fallback |
-| `ctx.nodes` | nodes built-in | Node type registry; plugins register node definitions here; disabled node components are hidden |
+| `ctx.nodes` | `@epscheduler/plugin-nodes` (nodes built-in) | Node type registry; plugins register node definitions here; disabled node components are hidden |
 | `ctx.assets` | `@epscheduler/plugin-assets` (assets built-in) | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
 | `ctx.graph` | `@epscheduler/plugin-jobs` (jobs built-in) | Graph normalization, job variable/reference analysis and validation (including secretRef rules) |
 | `ctx.jobs` | `@epscheduler/plugin-jobs` (jobs built-in) | Jobs, drafts, immutable revisions, publishing and version pins |
@@ -42,7 +42,7 @@ feature plugins.
 | `ctx.process` | kernel (root bootstrap) | Bounded subprocess execution with process-tree termination; loaded by the composition root, independent of disableable runs |
 | `ctx.runner` | `@epscheduler/plugin-runs` (runs built-in) | DAG execution, retries, per-node/downstream reruns (triggerType `rerun`, provenance, conservative prior-node reuse), timeouts, cancellation, hooks, resource gates and graceful shutdown (503 `runner_shutdown`) |
 | `ctx.backfill` | `@epscheduler/plugin-backfill` (backfill built-in) | Batch-run manager: plan, serial execution, cancel/cancelAll/dispose, abort signals, SQLite persistence (`backfill_records`/`backfill_items`), restart recovery and latest-50 in-memory view |
-| `ctx.scheduler` | scheduler built-in (still in `@epscheduler/core`) | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
+| `ctx.scheduler` | `@epscheduler/plugin-scheduler` (scheduler built-in) | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
 | `ctx.alerts` | `@epscheduler/plugin-alerts` (alerts built-in) | Alert provider registry, aggregate read/freshness (`lastTickAt`/`stale`/`sources`) and ack dispatch; default `watchdogFile` provider; `ctx.alerts.registerProvider()` SPI |
 
 The implementation may split these services across files or packages, but the
@@ -55,19 +55,29 @@ jobs; runs by runs; `/api/jobs/:code/backfill*` and `/api/backfills*` by
 backfill; `/api/alerts*` by alerts; node catalog and runtime environments by
 catalog; scheduler and settings have no routes; plugins is metadata-only).
 The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`;
-the six feature plugins are implemented in private workspace packages
-`packages/plugin-assets`, `plugin-jobs`, `plugin-runs`, `plugin-backfill`,
-`plugin-alerts` and `plugin-catalog` (`@epscheduler/plugin-*`), which export
-only the in-memory `*FeaturePlugin` implementations imported by `apps/server`;
-`@epscheduler/core` keeps base services plus `feature-shared`, while `admin`
-and `scheduler` remain in core. These workspace packages are not installable
-plugin bundles and do not allow external takeover of built-in host routes or
-compiled pages. The plugin manager wires manifest metadata/config to each
-component. `apps/server` build (and its `build:deps`) builds the six package
-`dist` outputs, and deployments must ship those `dist` directories alongside
-the server/core/sdk outputs. `ctx.secrets`, `ctx.process` and `ctx.triggers`
-are bootstrapped at the composition root and are not disableable with the runs
-plugin.
+all plugin packages live under `plugins/`: `general`, `feishu`, `nodes`,
+`assets`, `jobs`, `runs`, `backfill`, `alerts`, `scheduler`, `catalog` and
+`admin` (`@epscheduler/plugin-*` package names unchanged). The `nodes`,
+`assets`, `jobs`, `runs`, `backfill`, `alerts`, `scheduler`, `catalog` and
+`admin` packages are private built-in implementations imported by
+`apps/server`; `plugins` and `settings` remain metadata-only built-in entries
+without package directories. `@epscheduler/core` keeps only base service
+implementations and `feature-shared`; `plugins/admin` owns the admin plugin
+code and `plugins/scheduler` owns the scheduler plugin (including its class).
+`packages/` contains only `core`, `sdk` and `plugin-tooling`
+(`@epscheduler/plugin-tooling`, formerly `plugin-kit`; CLI command names
+`eps-plugin-check`/`eps-plugin-pack` are unchanged and external plugin
+development should depend on the new name). These built-in workspace packages
+are not installable plugin bundles and do not allow external takeover of
+built-in host routes or compiled pages. The plugin manager wires manifest
+metadata/config to each component. `apps/server` build (`build:deps`) builds
+`plugin-tooling`, `plugin-general` and the built-in plugin packages (nodes,
+assets, jobs, runs, backfill, alerts, scheduler, catalog, admin); deployments
+must copy the built `@epscheduler/plugin-*` `dist` outputs into `node_modules`
+by package name alongside the server/core/sdk outputs, with source directories
+under `plugins/*` (old `packages/plugin-*` paths no longer exist).
+`ctx.secrets`, `ctx.process` and `ctx.triggers` are bootstrapped at the
+composition root and are not disableable with the runs plugin.
 
 ### Job variables, secretRef and masking
 
@@ -314,8 +324,12 @@ fiber. A child fiber is a lifecycle and dependency-injection boundary, not a
 process or security sandbox.
 
 The Web console shell renders login, layout/navigation, guards and the external
-iframe host. Built-in pages are React components compiled into the Web bundle
-from `apps/web/src/plugins/builtinRegistry.tsx`; external plugin pages are
+iframe host. Page components live under `apps/web/src/pages` (for example
+`BatchRunsPage.tsx`, `SettingsPage.tsx`), reusable editor/run/plugin components
+under `apps/web/src/features/{job-editor,runs,plugins}`, and the built-in
+registry/slot components under `apps/web/src/registry`; built-in pages are
+React components compiled into the Web bundle from
+`apps/web/src/registry/builtinRegistry.tsx`; external plugin pages are
 loaded only inside an iframe from same-origin assets (see Trust model). The
 host renders node forms from JSON Schema and documentation from the node
 definition.
@@ -503,7 +517,7 @@ advances `nextRunAt`, and prevents duplicate firing of the same occurrence.
 **Web console (`apps/web`).** The shell keeps login, layout/navigation, route
 guards, NotFound and the external iframe host (`/ext/:pluginId/:pageId`).
 Business pages are compiled React pages registered in
-`apps/web/src/plugins/builtinRegistry.tsx`:
+`apps/web/src/registry/builtinRegistry.tsx`:
 
 - jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
   and `/jobs/:code` (not in navigation);
@@ -701,7 +715,9 @@ routes remain ungated for demo purposes.
 **CLI (`apps/cli`).** The shell keeps `serve`, `login`, `health`, the global
 `--server`/`--token` options, HTTP/output helpers, the `ext` host
 (`eps ext list [--json]`, `eps ext <pluginId> <command> [args...]`) and a
-built-in CLI module registry. Command groups come from compiled-in modules:
+built-in CLI module registry. Command modules live under
+`apps/cli/src/commands` (for example `commands/plugins.ts` and `registry.ts`);
+command groups come from compiled-in modules:
 `jobs` (display name `Jobs`) provides `job`, `runs` (`Runs`) provides `run`,
 `catalog` (`Catalog`) provides `nodetypes`, and `plugins` (`Plugins`, the
 control plane) provides the `plugin` group. Server-declared

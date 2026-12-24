@@ -2,7 +2,7 @@
 
 [English](plugin-spec.md) | 简体中文
 
-> 状态：对 1.0.0 正式版本具有规范性。参考实现与测试工具位于 `packages/plugin-kit`。
+> 状态：对 1.0.0 正式版本具有规范性。参考实现与测试工具位于 `packages/plugin-tooling`。
 
 ## 1. 术语与信任边界
 
@@ -36,12 +36,17 @@ web/                 # 可选的扩展 Web 界面静态页面
 
 对于多包仓库，每个包有自己的 `package.json`；一次发布产出一个 `eps-plugins.json`，并为每个包产出一个 tarball。
 
-本仓库中，`packages/plugin-assets`、`packages/plugin-jobs`、`packages/plugin-runs`、
-`packages/plugin-backfill`、`packages/plugin-alerts` 与 `packages/plugin-catalog`
-是私有 workspace 包（`@epscheduler/plugin-<name>`），只导出供服务端组合根使用的内存内置
-FeaturePlugin 实现。它们不是可安装的插件包，没有发布索引/tarball，也不能替代外部插件
-bundle；内置插件元数据仍在 `apps/server/src/builtin-manifest.ts`；`admin` 与 `scheduler`
-仍位于 `@epscheduler/core`，core 只保留基础服务与 `feature-shared`。
+本仓库中，所有插件包集中在 `plugins/`：`general` 与 `feishu` 是节点包，而
+`plugins/nodes`、`plugins/assets`、`plugins/jobs`、`plugins/runs`、`plugins/backfill`、
+`plugins/alerts`、`plugins/scheduler`、`plugins/catalog` 与 `plugins/admin` 是私有
+workspace 包（`@epscheduler/plugin-<name>`），导出供服务端组合根使用的内存内置插件实现。
+它们不是可安装的插件包，没有发布索引/tarball，也不能替代外部插件 bundle；内置插件元数据
+仍在 `apps/server/src/builtin-manifest.ts`（12 个内置；`plugins` 与 `settings` 为无独立包
+目录的 metadata-only 项）。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；
+admin 与 scheduler 插件代码位于 `plugins/admin` 与 `plugins/scheduler`。`packages/` 只剩
+`core`、`sdk` 与 `plugin-tooling`：`@epscheduler/plugin-tooling` 是插件编写/CLI 工具包
+（原 `plugin-kit`；`eps-plugin-check` 与 `eps-plugin-pack` 命令名不变），外部插件仓库应
+依赖 `@epscheduler/plugin-tooling`。
 
 ## 3. 包清单（manifest）
 
@@ -522,7 +527,7 @@ requires `api:assets`）允许所有已认证角色上传到 `files/<basename>`�
 
 ### 本地发布流水线
 
-`scripts/release-plugin.mjs` 是零依赖 Node.js 脚本，可将单个包构建为确定性的离线 bundle，并可通过管理员 API 部署。用 `node` 直接运行（无需安装依赖或先构建 `packages/plugin-kit`）：
+`scripts/release-plugin.mjs` 是零依赖 Node.js 脚本，可将单个包构建为确定性的离线 bundle，并可通过管理员 API 部署。用 `node` 直接运行（无需安装依赖或先构建 `packages/plugin-tooling`）：
 
 ```bash
 node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu

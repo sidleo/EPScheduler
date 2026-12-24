@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useAuth } from '../auth/AuthContext'
-import { registeredBuiltinPages } from '../plugins/builtinRegistry'
+import { registeredBuiltinPages } from '../registry/builtinRegistry'
 import { firstAvailableBuiltinPage } from '../utils/builtinPlugins'
 import { extensionPagePath, extensionRolesAllowed, sortUiExtensionPages } from '../utils/extensionPages'
 import { useExtensionPages } from './useExtensionPages'

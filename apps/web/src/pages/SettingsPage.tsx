@@ -1195,6 +1195,6 @@ function SettingsPageContent() {
   )
 }
 
-export function SystemPage() {
+export function SettingsPage() {
   return <SettingsPageContent />
 }

@@ -52,15 +52,26 @@ function normalizeSecretRef(name: string): string {
   return name.replace(/^secret:\/\//, '').replace(/^secret:/, '')
 }
 
-/** In-memory secrets service for tests. Values never leave the test process. */
+/** In-memory secrets service for tests (overrides > providers in order). Values never leave the test process. */
 export function createMemorySecrets(initial: Record<string, string> = {}): SecretsService {
   const store = new Map<string, string>()
+  const providers: Array<{ id: string; label?: string; get(name: string): string | undefined }> = []
   for (const [key, value] of Object.entries(initial)) store.set(normalizeSecretRef(key), value)
+  const resolve = (name: string): string | undefined => {
+    const key = normalizeSecretRef(name)
+    if (key === '') return undefined
+    if (store.has(key)) return store.get(key)
+    for (const provider of providers) {
+      const value = provider.get(key)
+      if (typeof value === 'string') return value
+    }
+    return undefined
+  }
   return {
-    get: (name) => store.get(normalizeSecretRef(name)),
-    has: (name) => store.has(normalizeSecretRef(name)),
+    get: (name) => resolve(name),
+    has: (name) => resolve(name) !== undefined,
     require: (name) => {
-      const value = store.get(normalizeSecretRef(name))
+      const value = resolve(name)
       if (value === undefined) throw new Error(`Secret not found: ${name}`)
       return value
     },
@@ -68,6 +79,18 @@ export function createMemorySecrets(initial: Record<string, string> = {}): Secre
       store.set(normalizeSecretRef(name), value)
     },
     delete: (name) => store.delete(normalizeSecretRef(name)),
+    registerProvider: (provider) => {
+      const rec = { id: provider.id, ...(provider.label !== undefined ? { label: provider.label } : {}), get: provider.get }
+      providers.push(rec)
+      let disposed = false
+      return () => {
+        if (disposed) return
+        disposed = true
+        const index = providers.indexOf(rec)
+        if (index >= 0) providers.splice(index, 1)
+      }
+    },
+    listProviders: () => providers.map((p) => ({ id: p.id, ...(p.label !== undefined ? { label: p.label } : {}) })),
   }
 }
 

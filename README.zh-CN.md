@@ -14,7 +14,7 @@ EPScheduler 是面向人与智能体（Agent）的调度器。团队可以在画
 
 ## 为什么「一切皆插件」
 
-EPScheduler 只保留最小内核：SQLite 存储、事件、审计、认证与会话、扩展运行时、插件管理器，以及 HTTP、Web 与 CLI 承载壳。业务能力以内置 Cordis 插件提供，共十二个：general（`general.*` 节点）、nodes（节点注册表）、assets（代码资源）、jobs（作业、修订、导入导出与 webhook）、runs（运行、日志、重跑）、backfill（批量运行）、alerts（基于 provider 的告警聚合）、scheduler（定时调度，启用时自启动）、catalog（节点与运行时环境目录）、plugins（控制面元数据）、settings（设置壳）与 admin（仅用户与审计查询）。可停用内置插件的启停状态保存在独立的 `builtin_plugin_state` 表（migration v2），依赖通过 `requires` 声明。`apps/server` 中的组合根只负责装配内核与这些内置插件。六个功能插件（assets、jobs、runs、backfill、alerts、catalog）位于私有 workspace 包 `packages/plugin-{assets,jobs,runs,backfill,alerts,catalog}`（`@epscheduler/plugin-*`），仅导出服务端导入的内存 FeaturePlugin 实现；`@epscheduler/core` 只保留基础服务与 `feature-shared`，`admin`/`scheduler` 仍在 core。这些 workspace 包不是可安装的插件 bundle，也不允许外部接管内置宿主路由或编译页面。`apps/server` 的 `build:deps` 会构建六个包的 `dist`，部署时必须随服务端产物一起携带。节点类型同样是插件：通用节点随本仓库提供，而面向特定组织的节点包可以放在私有 GitHub 仓库中，按 URL 安装。
+EPScheduler 只保留最小内核：SQLite 存储、事件、审计、认证与会话、扩展运行时、插件管理器，以及 HTTP、Web 与 CLI 承载壳。业务能力以内置 Cordis 插件提供，共十二个：general（`general.*` 节点）、nodes（节点注册表）、assets（代码资源）、jobs（作业、修订、导入导出与 webhook）、runs（运行、日志、重跑）、backfill（批量运行）、alerts（基于 provider 的告警聚合）、scheduler（定时调度，启用时自启动）、catalog（节点与运行时环境目录）、plugins（控制面元数据）、settings（设置壳）与 admin（仅用户与审计查询）。可停用内置插件的启停状态保存在独立的 `builtin_plugin_state` 表（migration v2），依赖通过 `requires` 声明。`apps/server` 中的组合根只负责装配内核与这些内置插件。所有插件包集中在 `plugins/`：`plugins/general`、`plugins/feishu`、`plugins/nodes`、`plugins/assets`、`plugins/jobs`、`plugins/runs`、`plugins/backfill`、`plugins/alerts`、`plugins/scheduler`、`plugins/catalog` 与 `plugins/admin`（包名保持 `@epscheduler/plugin-*`）。其中 `nodes`、`assets`、`jobs`、`runs`、`backfill`、`alerts`、`scheduler`、`catalog`、`admin` 是服务端导入的私有内置实现包；`plugins` 与 `settings` 为无独立包目录的 metadata-only 内置项。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`。这些 workspace 包不是可安装的插件 bundle，也不允许外部接管内置宿主路由或编译页面。`packages/` 只保留 `core`、`sdk` 与 `plugin-tooling`（原 `plugin-kit`，外部插件开发依赖应改为 `@epscheduler/plugin-tooling`；CLI 命令 `eps-plugin-check`/`eps-plugin-pack` 不变）。`apps/server` 的 `build:deps` 会构建 `plugin-tooling`、general 包以及全部内置插件包（nodes、assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）；部署时必须把构建后的 `@epscheduler/plugin-*` 各包 `dist` 按包名复制到 `node_modules`，并与 server/core/sdk 产物一起携带（源码目录在 `plugins/*`，旧 `packages/plugin-*` 实现路径已不存在）。节点类型同样是插件：通用节点随本仓库提供，而面向特定组织的节点包可以放在私有 GitHub 仓库中，按 URL 安装。
 
 安装插件即赋予它服务器账号的全部权限；Cordis fiber 只是生命周期边界，不是沙箱。安装第三方代码前请阅读 [SECURITY.md](SECURITY.zh-CN.md)。
 
@@ -108,7 +108,7 @@ eps plugin install-bundle ./bundle --package @acme/eps-plugin-warehouse \
 
 ### 构建与部署插件发布包
 
-`scripts/release-plugin.mjs` 是零依赖 Node.js 脚本（直接用 `node` 运行，无需安装依赖或先构建 `packages/plugin-kit`），用于校验并打包单个插件包，也可把离线 bundle 部署到已运行的服务：
+`scripts/release-plugin.mjs` 是零依赖 Node.js 脚本（直接用 `node` 运行，无需安装依赖或先构建 `packages/plugin-tooling`），用于校验并打包单个插件包，也可把离线 bundle 部署到已运行的服务：
 
 ```bash
 # 只做校验、git clean 检查并打印摘要，不写任何文件
@@ -137,7 +137,7 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 
 插件还可以通过宿主 `ctx.extensions` 服务提供运行时扩展：`/api/ext/api/<pluginId>/*` 下的 HTTP API 路由、由插件包 `web/` 目录提供并在控制台 iframe 中显示的 Web 页面、通过 `eps ext list` 列出并用 `eps ext <pluginId> <command> [args...]` 运行的 CLI 命令，以及通过 `ctx.extensions.registerSettings` 贡献、由插件自身 Web 页面承载的设置分区。内置插件可通过 `ctx.extensions.registerHostRoute` 注册原始 `/api/*` 路径（以及公共 webhook 路径）的完整宿主路由；外部插件不能。Web 控制台在外部插件 iframe 页面旁保留 jobs、runs、backfill、alerts、catalog、assets（文件管理）、plugins、settings 与 admin 内置插件的编译期 React 页面（`/jobs`、`/jobs/new`、`/runs`、`/batch-runs`、`/alerts`、`/catalog`、`/files`、`/plugins`、`/settings`）；运行历史列表提供「仅顶层运行」（`rootOnly`）筛选，运行详情页可跳转到父运行/子运行、展示显式产物、标记复用节点并对 `scope:"node"` 的下游复用给出陈旧提示；`/batch-runs`（批量运行，顺序 22，归可停用的 `backfill` 插件）与 `/alerts`（告警中心，顺序 24，归可停用的 `alerts` 插件）拥有各自插件与组件；设置页（`/settings`，导航「设置」；旧 `/system` 链接重定向到 `/settings` 并保留查询参数与 hash）由始终启用的 `@epscheduler/plugin-settings`（`web:settings`，不可停用）提供，对所有已登录角色可用且独立于 `admin`；停用 admin 只移除 `/api/users*` 与 `/api/system/audits`；内部页面 id 为 `settings`。admin 看到内置分区系统概览、用户管理、操作记录及插件设置分区；非 admin 只看到插件设置分区，默认选中第一个插件分区，`?tab=info|users|audit`（以及未知或隐藏的 tab）回退到第一个插件分区；没有插件分区时显示 `settings-empty` 状态（「暂无可配置的设置」/「目前没有可配置的插件设置。」）且不发起管理 API 调用。所有已登录用户都可以在右上角用户菜单通过 **修改密码** 修改自己的登录密码：校验原密码，新密码只要求至少 6 个字符；当前会话保持有效、该用户其他会话全部失效，并记录 `auth.password.change` 审计。插件分区由 `GET /api/ext/settings` 列出（仅活动插件且被引用 Web 页面组件启用），在 iframe 中嵌入插件自有页面，设置 UI 与持久化归插件所有。被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，在设置页可用且设置列表成功加载后隐藏于主导航；设置加载失败或设置页不可用时外部导航 fail-open（入口保持显示）。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面不受导航隐藏影响，未被引用的外部页面仍在导航中。插件生命周期/组件操作与用户切换后刷新设置与扩展页面缓存。插件提供的账号设置（如「账号设置」）通过「设置 → 账号设置」进入，不再新增主导航账号入口；该整合不新增数据库、密钥或账号迁移。账号设置页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）。根路径 `/` 与不可用页面会依次兜底到当前角色与插件状态下第一个可用内置页、第一个外部 iframe 页，全部没有时显示内核空态。内置页面只有父插件 active 且 `web:<pageId>` 组件启用时才可用（例如 `web:jobs`、`web:job-editor`、`web:files`、`web:settings`；`web:plugins` 与 `web:settings` 只读）。组件门控还会过滤扩展页面与 CLI 命令，并使停用的 API/节点组件返回 404 或报告 `node_type_unknown`。个人账号不再属于核心功能；提供账号类能力的插件自行负责其存储、API 与页面。扩展契约见 [docs/plugin-spec.md](docs/plugin-spec.zh-CN.md#扩展运行时)，内核与内置插件布局见 [docs/architecture.md](docs/architecture.zh-CN.md#内置插件)，端点、错误码与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件扩展)，组件控制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件组件)。
 
-私有仓库需要在获取端机器上配置 `EPS_GITHUB_TOKEN`（或使用系统 git 凭据助手）；令牌绝不会写入离线包、数据库或日志。迁移旧部署及插件编写资料见 [docs/migration.md](docs/migration.zh-CN.md)，相关资料位于 [packages/plugin-kit/README.zh-CN.md](packages/plugin-kit/README.zh-CN.md) 与 [plugins/general/README.zh-CN.md](plugins/general/README.zh-CN.md)。
+私有仓库需要在获取端机器上配置 `EPS_GITHUB_TOKEN`（或使用系统 git 凭据助手）；令牌绝不会写入离线包、数据库或日志。迁移旧部署及插件编写资料见 [docs/migration.md](docs/migration.zh-CN.md)，相关资料位于 [packages/plugin-tooling/README.zh-CN.md](packages/plugin-tooling/README.zh-CN.md) 与 [plugins/general/README.zh-CN.md](plugins/general/README.zh-CN.md)。
 
 ## Cron 调度与节点提示
 
@@ -187,15 +187,15 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 | 路径 | 用途 |
 |---|---|
 | `packages/sdk` | 公共类型：领域契约、节点定义、插件清单 |
-| `packages/core` | 最小内核、基础服务、插件管理器、HTTP API 与 `feature-shared`；保留 `admin`/`scheduler` 内置插件（单一清单仍在 `apps/server/src/builtin-manifest.ts`） |
-| `packages/plugin-assets` / `plugin-jobs` / `plugin-runs` / `plugin-backfill` / `plugin-alerts` / `plugin-catalog` | 私有 workspace 包（`@epscheduler/plugin-*`），仅导出内存内置 FeaturePlugin 实现；不是可安装插件 bundle；服务端运行需要其构建后的 `dist` |
-| `packages/plugin-kit` | 插件清单 / 索引校验、tarball 安全打包与解压、作者测试辅助工具 |
+| `packages/core` | 最小内核、基础服务实现、插件管理器、HTTP API 与 `feature-shared`；单一内置清单仍在 `apps/server/src/builtin-manifest.ts`（`plugins`/`settings` 为无独立目录的 metadata-only 项） |
+| `plugins/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` | 私有 `@epscheduler/plugin-*` 包，实现内置插件的路由/功能组件/服务；不是可安装插件 bundle；服务端运行需要其构建后的 `dist` |
+| `packages/plugin-tooling` | `@epscheduler/plugin-tooling`：插件清单/索引校验、tarball 安全打包与解压、作者测试辅助工具及 `eps-plugin-check`/`eps-plugin-pack` CLI |
 | `plugins/general` | 默认的通用工作流节点包（内置 general 插件，13 个节点） |
 | `plugins/feishu` | 通用飞书集成节点包（消息、电子表格、多维表格读写，4 个节点） |
 | `examples` | 单包与多包插件仓库模板 |
 | `apps/server` | 服务端组合根 |
-| `apps/cli` | `eps` CLI 内核与内置 `jobs`/`runs`/`catalog`/`plugins` 命令模块 |
-| `apps/web` | React + Vite 控制台壳、内置插件页注册表与外部 iframe 宿主 |
+| `apps/cli` | `eps` CLI 内核与 `src/commands` 下的内置 `jobs`/`runs`/`catalog`/`plugins` 命令模块 |
+| `apps/web` | React + Vite 控制台壳（`src/pages`）、功能组件（`src/features/{job-editor,runs,plugins}`）、内置注册表/slot（`src/registry`）与外部 iframe/slot 宿主 |
 | `tests` | 独立的黑盒、插件、迁移与 Playwright 测试 |
 | `docs` | 架构、API 契约、插件规范、迁移指南 |
 

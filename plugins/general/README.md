@@ -259,7 +259,7 @@ pnpm --filter @epscheduler/plugin-general test
 pnpm --filter @epscheduler/plugin-general build
 ```
 
-Tests use `@epscheduler/plugin-kit`'s `createPluginTestHost` plus a real Cordis `Context` (verifying `inject: ['nodes']`, `ctx.effect` registration, and fiber-unload disposal). `general.code` / `general.script` use a real `ProcessService` to invoke the local Python interpreter and Node.js (JS and TS via `--experimental-transform-types`) respectively, covering real execution in all three languages, syntax-check/check modes, runtime overrides, timeouts, cancellation, and failure paths.
+Tests use `@epscheduler/plugin-tooling`'s `createPluginTestHost` plus a real Cordis `Context` (verifying `inject: ['nodes']`, `ctx.effect` registration, and fiber-unload disposal). `general.code` / `general.script` use a real `ProcessService` to invoke the local Python interpreter and Node.js (JS and TS via `--experimental-transform-types`) respectively, covering real execution in all three languages, syntax-check/check modes, runtime overrides, timeouts, cancellation, and failure paths.
 
 > `general.code` does not statically read the Python module's top-level `OUTPUTS` constant (without `output_keys` the output declaration is `rows_affected`/`_result`); if a legacy module relies on that static declaration, list the keys explicitly in `output_keys` or add them during migration.
 

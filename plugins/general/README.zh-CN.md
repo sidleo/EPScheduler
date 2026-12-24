@@ -259,7 +259,7 @@ pnpm --filter @epscheduler/plugin-general test
 pnpm --filter @epscheduler/plugin-general build
 ```
 
-测试使用 `@epscheduler/plugin-kit` 的 `createPluginTestHost` 以及真实 Cordis `Context`（验证 `inject: ['nodes']`、`ctx.effect` 注册与 fiber 卸载注销）；`general.code` / `general.script` 用真实 `ProcessService` 分别调用本机 Python 解释器、Node.js（JS 与 TS `--experimental-transform-types`）执行，覆盖三语言真实运行、语法检查/检查模式、runtime 覆盖、超时、取消与失败路径。
+测试使用 `@epscheduler/plugin-tooling` 的 `createPluginTestHost` 以及真实 Cordis `Context`（验证 `inject: ['nodes']`、`ctx.effect` 注册与 fiber 卸载注销）；`general.code` / `general.script` 用真实 `ProcessService` 分别调用本机 Python 解释器、Node.js（JS 与 TS `--experimental-transform-types`）执行，覆盖三语言真实运行、语法检查/检查模式、runtime 覆盖、超时、取消与失败路径。
 
 > `general.code` 不静态读取 Python 模块顶层的 `OUTPUTS` 常量（`output_keys` 未提供时输出声明为 `rows_affected`/`_result`）；如旧模块依赖该静态声明，请在 `output_keys` 中显式列出或在迁移时补齐。
 

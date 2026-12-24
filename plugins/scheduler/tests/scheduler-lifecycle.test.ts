@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Audit, Db, normalizeForComparison, nowIso, schedulerPlugin } from '../src/index.js'
+import { Audit, Db, normalizeForComparison, nowIso } from '@epscheduler/core'
+import { schedulerPlugin } from '../src/index.js'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))

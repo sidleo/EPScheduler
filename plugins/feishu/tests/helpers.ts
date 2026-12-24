@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { vi } from 'vitest'
-import { createPluginTestHost, type PluginTestHost, type PluginTestHostOptions } from '@epscheduler/plugin-kit'
+import { createPluginTestHost, type PluginTestHost, type PluginTestHostOptions } from '@epscheduler/plugin-tooling'
 import plugin from '../src/index.js'
 import { clearTokenCache } from '../src/client.js'
 

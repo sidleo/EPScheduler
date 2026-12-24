@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
-import { BUILTIN_CLI_PLUGINS, BuiltinCliPluginRegistry, builtinCliPluginRegistry } from '../src/plugins/index.js'
+import { BUILTIN_CLI_PLUGINS, BuiltinCliPluginRegistry, builtinCliPluginRegistry } from '../src/commands/index.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const BIN = join(ROOT, 'apps/cli/bin/eps.js')

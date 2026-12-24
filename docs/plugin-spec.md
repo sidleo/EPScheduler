@@ -3,7 +3,7 @@
 English | [简体中文](plugin-spec.zh-CN.md)
 
 > Status: normative for version 1.0.0 releases. The reference implementation
-> and test kit live in `packages/plugin-kit`.
+> and test kit live in `packages/plugin-tooling`.
 
 ## 1. Terms and trust boundary
 
@@ -62,16 +62,22 @@ web/                 # optional static pages for extension Web UI
 For a multi-package repository, each package has its own `package.json`; one
 release produces one `eps-plugins.json` and one tarball per package.
 
-In this repository, `packages/plugin-assets`, `packages/plugin-jobs`,
-`packages/plugin-runs`, `packages/plugin-backfill`, `packages/plugin-alerts`
-and `packages/plugin-catalog` are private workspace packages
-(`@epscheduler/plugin-<name>`) that only export the in-memory built-in
-FeaturePlugin implementations used by the server composition root. They are
-not installable plugin packages, have no release index/tarball, and are not
-accepted as a substitute for external plugin bundles. The built-in plugin
-metadata remains in `apps/server/src/builtin-manifest.ts`; `admin` and
-`scheduler` still live in `@epscheduler/core`, and `@epscheduler/core` keeps
-base services plus `feature-shared`.
+In this repository, all plugin packages live under `plugins/`: `general` and
+`feishu` are node packs, while `plugins/nodes`, `plugins/assets`, `plugins/jobs`,
+`plugins/runs`, `plugins/backfill`, `plugins/alerts`, `plugins/scheduler`,
+`plugins/catalog` and `plugins/admin` are private workspace packages
+(`@epscheduler/plugin-<name>`) that export the in-memory built-in plugin
+implementations used by the server composition root. They are not installable
+plugin packages, have no release index/tarball, and are not accepted as a
+substitute for external plugin bundles. The built-in plugin metadata remains in
+`apps/server/src/builtin-manifest.ts` (12 built-ins; `plugins` and `settings`
+are metadata-only entries with no package directory). `@epscheduler/core` keeps
+only base service implementations plus `feature-shared`; admin and scheduler
+plugin code live in `plugins/admin` and `plugins/scheduler`. `packages/`
+contains only `core`, `sdk` and `plugin-tooling`: `@epscheduler/plugin-tooling`
+is the authoring/CLI package (formerly `plugin-kit`; `eps-plugin-check` and
+`eps-plugin-pack` command names are unchanged), and external plugin repositories
+should depend on `@epscheduler/plugin-tooling`.
 
 ## 3. Package manifest
 
@@ -785,7 +791,7 @@ between resolve and install; they are not signatures.
 `scripts/release-plugin.mjs` is a dependency-free Node.js script that builds
 one package into a deterministic offline bundle and can optionally deploy it
 through the admin API. Run it directly with `node` (no package install or
-`packages/plugin-kit` build is required):
+`packages/plugin-tooling` build is required):
 
 ```bash
 node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu

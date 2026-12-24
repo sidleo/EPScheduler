@@ -20,8 +20,8 @@
   },
   "epscheduler": {
     "apiVersion": 1,
-    "displayName": "通用节点",
-    "description": "通用工作流节点（HTTP、Python/JavaScript/TypeScript 代码/脚本/命令、文件读写、表格行变换、条件与空操作）",
+    "displayName": "\u901a\u7528\u8282\u70b9",
+    "description": "\u901a\u7528\u5de5\u4f5c\u6d41\u8282\u70b9\uff08HTTP\u3001Python/JavaScript/TypeScript \u4ee3\u7801/\u811a\u672c/\u547d\u4ee4\u3001\u6587\u4ef6\u8bfb\u5199\u3001\u8868\u683c\u884c\u53d8\u6362\u3001\u6761\u4ef6\u4e0e\u7a7a\u64cd\u4f5c\uff09",
     "permissions": [
       "subprocess",
       "network"
@@ -29,55 +29,55 @@
     "nodes": [
       {
         "code": "general.noop",
-        "displayName": "空操作"
+        "displayName": "\u7a7a\u64cd\u4f5c"
       },
       {
         "code": "general.condition",
-        "displayName": "条件判断"
+        "displayName": "\u6761\u4ef6\u5224\u65ad"
       },
       {
         "code": "general.glue",
-        "displayName": "字段映射"
+        "displayName": "\u5b57\u6bb5\u6620\u5c04"
       },
       {
         "code": "general.http_request",
-        "displayName": "HTTP 请求"
+        "displayName": "HTTP \u8bf7\u6c42"
       },
       {
         "code": "general.code",
-        "displayName": "代码"
+        "displayName": "\u4ee3\u7801"
       },
       {
         "code": "general.script",
-        "displayName": "脚本"
+        "displayName": "\u811a\u672c"
       },
       {
         "code": "general.command",
-        "displayName": "命令"
+        "displayName": "\u547d\u4ee4"
       },
       {
         "code": "general.file_list",
-        "displayName": "列出文件"
+        "displayName": "\u5217\u51fa\u6587\u4ef6"
       },
       {
         "code": "general.file_read",
-        "displayName": "读取文件"
+        "displayName": "\u8bfb\u53d6\u6587\u4ef6"
       },
       {
         "code": "general.file_write",
-        "displayName": "写入文件"
+        "displayName": "\u5199\u5165\u6587\u4ef6"
       },
       {
         "code": "general.rows_transform",
-        "displayName": "表格行变换"
+        "displayName": "\u8868\u683c\u884c\u53d8\u6362"
       },
       {
         "code": "general.job_call",
-        "displayName": "调用作业"
+        "displayName": "\u8c03\u7528\u4f5c\u4e1a"
       },
       {
         "code": "general.foreach",
-        "displayName": "遍历调用作业"
+        "displayName": "\u904d\u5386\u8c03\u7528\u4f5c\u4e1a"
       }
     ]
   },
@@ -87,7 +87,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@epscheduler/plugin-kit": "workspace:*",
+    "@epscheduler/plugin-tooling": "workspace:*",
     "@epscheduler/sdk": "workspace:*",
     "@types/node": "^24.19.5",
     "cordis": "4.0.0-rc.16",

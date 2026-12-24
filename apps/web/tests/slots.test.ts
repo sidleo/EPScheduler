@@ -7,7 +7,7 @@ import {
   listBuiltinSlots,
   registerBuiltinSlot,
   resetBuiltinSlotsForTest,
-} from '../src/plugins/slots'
+} from '../src/registry/slots'
 import {
   extensionRolesAllowed,
   normalizeExtensionRoles,
@@ -69,7 +69,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('内置 Web slot 注册表（plugins/slots）', () => {
+describe('内置 Web slot 注册表（registry/slots）', () => {
   it('默认注册运行详情动作与产物卡片内置贡献，slot kind 支持三种；注册/重复/清理语义正确', () => {
     expect(EXTENSION_SLOT_KINDS).toEqual([
       'run.detail.actions',
@@ -116,7 +116,7 @@ describe('内置 Web slot 注册表（plugins/slots）', () => {
   })
 
   it('内置产物卡片/节点动作组件从 RunDetailPage 抽离并通过注册表挂载；RunDetail 接入外部 slot iframe 与统一动作处理', () => {
-    const slotsSrc = read('../src/plugins/slots.tsx')
+    const slotsSrc = read('../src/registry/slots.tsx')
     expect(slotsSrc).toContain('formatArtifactRerunParams')
     expect(slotsSrc).toContain('artifact.rerun')
     expect(slotsSrc).toContain('run-artifact-rerun-${index}')

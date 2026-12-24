@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons'
 import type { Role } from '../api/types'
 import { AlertsPage } from '../pages/AlertsPage'
-import { BackfillPage } from '../pages/BackfillPage'
+import { BatchRunsPage } from '../pages/BatchRunsPage'
 import { CatalogPage } from '../pages/CatalogPage'
 import { FilesPage } from '../pages/FilesPage'
 import { JobEditorPage } from '../pages/JobEditorPage'
@@ -19,7 +19,7 @@ import { JobsPage } from '../pages/JobsPage'
 import { PluginsPage } from '../pages/PluginsPage'
 import { RunDetailPage } from '../pages/RunDetailPage'
 import { RunsPage } from '../pages/RunsPage'
-import { SystemPage } from '../pages/SystemPage'
+import { SettingsPage } from '../pages/SettingsPage'
 import { pageRoutePatterns, routePathFromPagePath } from '../utils/builtinPlugins'
 
 /**
@@ -32,7 +32,7 @@ import { pageRoutePatterns, routePathFromPagePath } from '../utils/builtinPlugin
  * - catalog（节点目录）：节点目录页面
  * - assets（代码资源，canDisable:true）：个人文件管理页面（/files，所有已登录角色可管理自己的文件）
  * - plugins（插件管理，只读控制面，canDisable:false，仅 admin）：插件列表/详情/启停/安装向导
- * - settings（设置，canDisable:false）：/settings（组件 web:settings；旧 /system 重定向）；系统分区由 SystemPage 根据 admin 插件组件单独门控
+ * - settings（设置，canDisable:false）：/settings（组件 web:settings；旧 /system 重定向）；系统分区由 SettingsPage 根据 admin 插件组件单独门控
  * 页面是否显示/可访问由统一插件状态（GET /api/plugins 中对应内置插件的 enabled/status 与组件）过滤；
  * 后续替换内置插件（外部插件同派生 id）时无需改注册表：只要对应 id 的插件处于启用状态，页面即可用。
  */
@@ -135,7 +135,7 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
         label: '批量运行',
         title: '批量运行',
         path: '/batch-runs',
-        component: BackfillPage,
+        component: BatchRunsPage,
         icon: <CalendarOutlined aria-hidden />,
         order: 22,
         testId: 'nav-backfill',
@@ -218,12 +218,12 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
     pages: [
       {
         // 设置页壳：独立 settings 插件提供（组件 web:settings，不可禁用）；旧 /system 由 App.tsx 重定向到 /settings。
-        // 设置页对所有已登录角色开放；系统概览/用户管理/操作记录由 SystemPage 按 admin 角色与 admin 插件组件单独门控。
+        // 设置页对所有已登录角色开放；系统概览/用户管理/操作记录由 SettingsPage 按 admin 角色与 admin 插件组件单独门控。
         id: 'settings',
         label: '设置',
         title: '设置',
         path: '/settings',
-        component: SystemPage,
+        component: SettingsPage,
         icon: <SettingOutlined aria-hidden />,
         order: 50,
         testId: 'nav-settings',

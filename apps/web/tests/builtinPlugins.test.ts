@@ -23,7 +23,7 @@ import {
   builtinRouteEntries,
   findRegisteredBuiltinPage,
   registeredBuiltinPages,
-} from '../src/plugins/builtinRegistry'
+} from '../src/registry/builtinRegistry'
 import {
   getCachedPluginCatalog,
   invalidatePluginCatalogCache,

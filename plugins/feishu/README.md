@@ -25,11 +25,11 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # Pack an offline bundle (release directory: eps-plugins.json + tarball)
-node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
-node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
+node packages/plugin-tooling/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
+node packages/plugin-tooling/dist/cli.js index /tmp/eps-feishu-release
 ```
 
-The packing commands require `packages/plugin-kit` to be built first (`pnpm --filter @epscheduler/plugin-kit build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.2.2.tgz`, which can be installed through the offline-bundle flow.
+The packing commands require `packages/plugin-tooling` to be built first (`pnpm --filter @epscheduler/plugin-tooling build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.2.2.tgz`, which can be installed through the offline-bundle flow.
 
 ## Live Feishu API contract tests (env-gated)
 

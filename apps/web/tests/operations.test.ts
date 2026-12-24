@@ -14,7 +14,7 @@ import {
   setMockAlertsStaleForTesting,
   startMockBackfillForTesting,
 } from '../src/api/mock'
-import { BUILTIN_WEB_PLUGINS } from '../src/plugins/builtinRegistry'
+import { BUILTIN_WEB_PLUGINS } from '../src/registry/builtinRegistry'
 import {
   alertAckOf,
   alertKindLabel,
@@ -37,7 +37,7 @@ import {
   parseBackfillParams,
   todayInTimezone,
   legacyBackfillRedirectTarget,
-} from '../src/utils/backfill'
+} from '../src/utils/batchRuns'
 import {
   RUN_STATUS_LABEL,
   TRIGGER_TYPE_LABEL,
@@ -761,7 +761,7 @@ describe('导航与 client 接口（批量运行/告警/重跑）', () => {
   })
 
   it('批量运行页用户可见文案使用「批量运行」，不再出现旧称，且包含计划/开始/取消等文案', () => {
-    const source = readFileSync(new URL('../src/pages/BackfillPage.tsx', import.meta.url), 'utf8')
+    const source = readFileSync(new URL('../src/pages/BatchRunsPage.tsx', import.meta.url), 'utf8')
     const oldName = '\u8865\u6570'
     expect(source).not.toContain(oldName)
     expect(source).toContain('title="批量运行"')
