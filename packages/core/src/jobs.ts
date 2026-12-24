@@ -14,6 +14,7 @@ import type {
   JobDetail,
   JobDraft,
   JobListQuery,
+  JobResourceWriteResult,
   JobRevision,
   JobSummary,
   JobsService,
@@ -22,8 +23,18 @@ import type {
   RunStatus,
 } from '@epscheduler/sdk'
 import { AppError, ERR } from './errors.js'
+import { parseJobAssetRef, type JobAssetsService } from '@epscheduler/sdk'
 import { normalizeForComparison, normalizeDraftStrict, sanitizeDraft } from './normalize.js'
 import type { NodeRegistry } from './nodes.js'
+import {
+  collectJobAssetRefs,
+  exportResourceEntries,
+  AsyncKeyedMutex,
+  JobResources,
+  parseBundleResources,
+  rewriteDraftRefs,
+  type SnapshotResult,
+} from './job-resources.js'
 import { isValidTimezone, parseScheduleDate } from './time.js'
 import {
   isPlainObject,
@@ -78,6 +89,7 @@ interface RevisionRow {
   plugin_pins_json: string
   created_at: string
   created_by: string
+  resources_digest?: string | null
 }
 
 interface LastRunRow {
@@ -93,8 +105,16 @@ export interface JobsConfig {
   defaultTimezone?: string
 }
 
+export interface ImportResourcesResult {
+  ok: boolean
+  issues: Issue[]
+  resources: Array<{ path: string; sha256: string; bytes: number; content: string }>
+}
+
 export class Jobs implements JobsService {
   private schedulerBinding: ((jobCode: string, from?: Date) => string | null) | null = null
+  /** Used only when Jobs is constructed without the JobResources service (core unit tests). */
+  private readonly fallbackMutex = new AsyncKeyedMutex()
 
   constructor(
     private readonly deps: {
@@ -104,6 +124,7 @@ export class Jobs implements JobsService {
       audit: AuditService
       hostVersion: string
       defaultTimezone?: string
+      jobResources?: JobResources
     },
   ) {}
 
@@ -114,6 +135,35 @@ export class Jobs implements JobsService {
 
   private get db(): DbService {
     return this.deps.db
+  }
+
+  private withJobLock<T>(code: string, fn: () => T | Promise<T>): Promise<T> {
+    const jr = this.deps.jobResources
+    return jr ? jr.withJobLock(code, fn) : this.fallbackMutex.withLock(code, fn)
+  }
+
+  private withJobLocks<T>(codes: readonly string[], fn: () => T | Promise<T>): Promise<T> {
+    const jr = this.deps.jobResources
+    return jr ? jr.withJobLocks(codes, fn) : this.fallbackMutex.withLocks(codes, fn)
+  }
+
+  /** Read/write/delete a draft resource under the per-job mutex; re-checks job existence inside the lock. */
+  async putResource(code: string, path: string, content: string, expectedSha256: string | null, actor: string | null): Promise<JobResourceWriteResult> {
+    return this.withJobLock(code, () => {
+      this.requireRow(code)
+      const jr = this.deps.jobResources
+      if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
+      return jr.writeFile(code, path, content, expectedSha256, actor)
+    })
+  }
+
+  async deleteResource(code: string, path: string, actor: string | null): Promise<void> {
+    return this.withJobLock(code, () => {
+      this.requireRow(code)
+      const jr = this.deps.jobResources
+      if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
+      jr.deleteFile(code, path, actor)
+    })
   }
 
   private get tz(): string {
@@ -130,6 +180,7 @@ export class Jobs implements JobsService {
       message: row.message,
       definition: normalizeForComparison(safeJsonParse(row.definition_json, {})),
       hostVersion: row.host_version,
+      resourcesDigest: row.resources_digest ?? '',
       pluginPins: safeJsonParse<Record<string, PluginPin>>(row.plugin_pins_json, {}),
       createdAt: row.created_at,
       createdBy: row.created_by,
@@ -214,7 +265,13 @@ export class Jobs implements JobsService {
     return row ? this.rowToDetail(row) : undefined
   }
 
-  create(input: CreateJobInput, actor: string): JobDetail {
+  async create(input: CreateJobInput, actor: string): Promise<JobDetail> {
+    const code = isPlainObject(input) && typeof input.code === 'string' ? input.code : ''
+    if (CODE_RE.test(code)) return this.withJobLock(code, () => this.createLocked(input, actor))
+    return this.createLocked(input, actor)
+  }
+
+  private createLocked(input: CreateJobInput, actor: string): JobDetail {
     if (!isPlainObject(input)) throw ERR.invalidRequest('Invalid job payload')
     const { code, name } = input
     if (typeof code !== 'string' || !CODE_RE.test(code)) {
@@ -245,11 +302,16 @@ export class Jobs implements JobsService {
       'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, NULL, NULL, ?, ?)',
       [code, JSON.stringify(draft), now, now],
     )
+    this.deps.jobResources?.prepareJob(code)
     this.deps.audit.record({ actor, action: 'job.create', target: code, details: { code, name } })
     return this.rowToDetail(this.requireRow(code))
   }
 
-  saveDraft(code: string, draftInput: JobDraft, actor?: string | null): JobDetail {
+  saveDraft(code: string, draftInput: JobDraft, actor?: string | null): Promise<JobDetail> {
+    return this.withJobLock(code, () => this.saveDraftLocked(code, draftInput, actor))
+  }
+
+  private saveDraftLocked(code: string, draftInput: JobDraft, actor?: string | null): JobDetail {
     const row = this.requireRow(code)
     const existing = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
     const draft = normalizeDraftStrict(draftInput, { ownerFallback: existing.owner })
@@ -259,7 +321,11 @@ export class Jobs implements JobsService {
     return this.rowToDetail(this.requireRow(code))
   }
 
-  remove(code: string, actor?: string | null): void {
+  remove(code: string, actor?: string | null): Promise<void> {
+    return this.withJobLock(code, () => this.removeLocked(code, actor))
+  }
+
+  private removeLocked(code: string, actor?: string | null): void {
     const row = this.requireRow(code)
     if (row.enabled) throw ERR.conflict('Disable the job before deleting it', 'job_enabled')
     const active = this.db.get<{ c: number }>(
@@ -267,7 +333,17 @@ export class Jobs implements JobsService {
       [code],
     )
     if (Number(active?.c ?? 0) > 0) throw ERR.conflict('The job has active runs; stop them before deleting it', 'job_has_active_run')
-    this.db.run('DELETE FROM jobs WHERE code = ?', [code])
+    const jr = this.deps.jobResources
+    const archive = jr?.archiveJob(code, actor ?? null)
+    try {
+      this.db.run('DELETE FROM jobs WHERE code = ?', [code])
+    } catch (err) {
+      if (jr && archive) jr.rollbackArchive(archive)
+      throw err
+    }
+    if (jr && archive) {
+      this.deps.audit.record({ actor: actor ?? null, action: 'job.resource.archive', target: code, details: { archiveId: archive.id, jobCode: code, relativeDir: archive.relativeDir } })
+    }
     this.deps.audit.record({ actor: actor ?? null, action: 'job.delete', target: code, details: { code } })
   }
 
@@ -312,6 +388,11 @@ export class Jobs implements JobsService {
     } else {
       result = await this.deps.graph.validate(draft, { userId: this.resolveUserId(actor) })
     }
+    const resourceIssues = this.jobResourceIssues(code, draft)
+    if (resourceIssues.length > 0) {
+      const issues = [...result.issues, ...resourceIssues]
+      result = { ok: false, issues }
+    }
     this.deps.audit.record({
       actor: actor ?? null,
       action: 'job.validate',
@@ -337,37 +418,76 @@ export class Jobs implements JobsService {
     return pins
   }
 
-  private insertRevision(code: string, draft: JobDraft, message: string, actor: string): JobRevision {
+  private insertRevision(code: string, draft: JobDraft, message: string, actor: string, resourcesDigest = '', fixedRevNo?: number): JobRevision {
     const pins = this.buildPins(draft)
     const maxRow = this.db.get<{ m: number | null }>('SELECT MAX(rev_no) AS m FROM job_revisions WHERE job_code = ?', [code])
-    const revNo = Number(maxRow?.m ?? 0) + 1
+    const revNo = fixedRevNo ?? Number(maxRow?.m ?? 0) + 1
     const now = nowIso()
     this.db.run(
-      'INSERT INTO job_revisions (job_code, rev_no, message, definition_json, host_version, plugin_pins_json, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [code, revNo, message ?? '', JSON.stringify(draft), this.deps.hostVersion, JSON.stringify(pins), now, actor],
+      'INSERT INTO job_revisions (job_code, rev_no, message, definition_json, host_version, plugin_pins_json, created_at, created_by, resources_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [code, revNo, message ?? '', JSON.stringify(draft), this.deps.hostVersion, JSON.stringify(pins), now, actor, resourcesDigest],
     )
     const row = this.db.get<RevisionRow>('SELECT * FROM job_revisions WHERE job_code = ? AND rev_no = ?', [code, revNo])!
     return this.mapRevision(row)
   }
 
-  async publish(code: string, message: string | undefined, actor: string): Promise<JobRevision> {
+  publish(code: string, message: string | undefined, actor: string): Promise<JobRevision> {
+    return this.withJobLock(code, () => this.publishLocked(code, message, actor))
+  }
+
+  private async publishLocked(code: string, message: string | undefined, actor: string): Promise<JobRevision> {
     const row = this.requireRow(code)
     const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
     const result = await this.deps.graph.validate(draft, { userId: this.resolveUserId(actor) })
     if (!result.ok) {
+      const resourceIssues = result.issues.filter((i) => i.code === 'job_resource_missing' || i.code === 'invalid_asset_path')
+      if (resourceIssues.length > 0) {
+        throw new AppError(422, 'job_resource_validation_failed', 'Job resource validation failed (job_resource_validation_failed)', { issues: result.issues, paths: resourceIssues.map((i) => i.field ?? i.message) })
+      }
       throw ERR.validation('Job draft failed validation', { issues: result.issues })
     }
     if (message !== undefined && message !== null && typeof message !== 'string') throw ERR.invalidRequest('message must be a string')
-    const revision = this.deps.db.transaction(() => {
-      const rev = this.insertRevision(code, draft, message ?? '', actor)
-      this.db.run('UPDATE jobs SET updated_at = ? WHERE code = ?', [nowIso(), code])
-      return rev
-    })
+    // The lock is held across graph.validate; re-read the draft to guarantee the snapshot
+    // matches the definition written to job_revisions even if an unlocked DB change occurred.
+    const latestRow = this.requireRow(code)
+    const latestDraft = normalizeForComparison(safeJsonParse(latestRow.draft_json, {}), '')
+    if (stableStringify(latestDraft) !== stableStringify(draft)) {
+      throw new AppError(409, 'job_resource_conflict', 'Job draft changed during publish; retry publish (job_resource_conflict)')
+    }
+    const jr = this.deps.jobResources
+    const maxRow = this.db.get<{ m: number | null }>('SELECT MAX(rev_no) AS m FROM job_revisions WHERE job_code = ?', [code])
+    const nextRevNo = Number(maxRow?.m ?? 0) + 1
+    let snapshot: SnapshotResult | null = null
+    if (jr) {
+      try {
+        snapshot = jr.snapshotPublish(code, nextRevNo, actor)
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'job_resource_missing') {
+          throw new AppError(422, 'job_resource_validation_failed', err.message, err.details)
+        }
+        if (err instanceof AppError && (err.code === 'job_resource_validation_failed' || err.code === 'invalid_asset_path' || err.code === 'job_resource_conflict')) {
+          throw new AppError(422, 'job_resource_validation_failed', err.message, { paths: err.details ?? null })
+        }
+        throw err
+      }
+    }
+    let revision: JobRevision
+    try {
+      revision = this.deps.db.transaction(() => {
+        const rev = this.insertRevision(code, draft, message ?? '', actor, snapshot?.digest ?? '', jr ? nextRevNo : undefined)
+        if (jr && snapshot) jr.writeRevisionRows(code, rev.revNo, snapshot.items)
+        this.db.run('UPDATE jobs SET updated_at = ? WHERE code = ?', [nowIso(), code])
+        return rev
+      })
+    } catch (err) {
+      if (jr) jr.discardSnapshot(code, nextRevNo)
+      throw err
+    }
     this.deps.audit.record({
       actor,
       action: 'job.publish',
       target: code,
-      details: { revNo: revision.revNo, providers: Object.keys(revision.pluginPins) },
+      details: { revNo: revision.revNo, providers: Object.keys(revision.pluginPins), resourcesDigest: revision.resourcesDigest, resourceCount: snapshot?.items.length ?? 0 },
     })
     this.refreshNextRun(code)
     return revision
@@ -389,15 +509,20 @@ export class Jobs implements JobsService {
     return row ? this.mapRevision(row) : undefined
   }
 
-  rollback(code: string, revNo: number, actor?: string | null): JobDetail {
+  rollback(code: string, revNo: number, actor?: string | null): Promise<JobDetail> {
+    return this.withJobLock(code, () => this.rollbackLocked(code, revNo, actor))
+  }
+
+  private rollbackLocked(code: string, revNo: number, actor?: string | null): JobDetail {
     const row = this.requireRow(code)
     if (!Number.isInteger(revNo)) throw ERR.invalidRequest('revNo must be an integer')
     const target = this.db.get<RevisionRow>('SELECT * FROM job_revisions WHERE job_code = ? AND rev_no = ?', [code, revNo])
     if (!target) throw ERR.notFound(`Revision ${revNo} of job "${code}" not found`, 'revision_not_found')
     const definition = normalizeForComparison(safeJsonParse(target.definition_json, {}), '')
+    const restored = this.deps.jobResources?.restoreDraft(code, revNo)
     this.db.run('UPDATE jobs SET draft_json = ?, updated_at = ? WHERE code = ?', [JSON.stringify(definition), nowIso(), code])
     this.refreshNextRun(code)
-    this.deps.audit.record({ actor: actor ?? null, action: 'job.rollback', target: code, details: { revNo, currentRevNo: row.code ? this.readRevisionRow(code)?.rev_no ?? null : null } })
+    this.deps.audit.record({ actor: actor ?? null, action: 'job.rollback', target: code, details: { revNo, currentRevNo: row.code ? this.readRevisionRow(code)?.rev_no ?? null : null, resourcesDigest: restored?.digest ?? '' } })
     return this.rowToDetail(this.requireRow(code))
   }
 
@@ -457,6 +582,145 @@ export class Jobs implements JobsService {
     // Constant-time confirmation of the stored hash.
     if (!safeEqualText(hash, row.webhook_token_hash)) return undefined
     return { code: row.code }
+  }
+
+  // --- job resources / copy / export bundle --------------------------------
+
+  private jobResourceIssues(code: string, draft: JobDraft): Issue[] {
+    const jr = this.deps.jobResources
+    const issues: Issue[] = []
+    const rows = jr ? jr.dbRows(code) : []
+    const available = new Set(rows.map((r) => r.path))
+    const visit = (config: Record<string, unknown> | undefined, nodeKey?: string): void => {
+      if (!config) return
+      const refs = collectJobAssetRefs({ graph: { nodes: [{ nodeKey: nodeKey ?? '', config }], hooks: [] } } as unknown as JobDraft)
+      for (const ref of refs) {
+        let path: string
+        try {
+          path = parseJobAssetRef(ref)
+        } catch (err) {
+          issues.push({ level: 'error', code: 'invalid_asset_path', message: err instanceof Error ? err.message : String(err), ...(nodeKey ? { nodeKey } : {}), scope: 'node' })
+          continue
+        }
+        if (jr && !available.has(path)) {
+          issues.push({ level: 'error', code: 'job_resource_missing', message: `job_resource_missing: job://${path} does not exist in job "${code}" draft resources`, ...(nodeKey ? { nodeKey } : {}), scope: 'node', field: path })
+        }
+      }
+    }
+    for (const node of draft.graph?.nodes ?? []) visit(node.config, node.nodeKey)
+    for (const hook of draft.graph?.hooks ?? []) visit(hook.config)
+    return issues
+  }
+
+  /** Validate and summarize optional import resources (array or full bundle document). */
+  parseImportResources(input: unknown): ImportResourcesResult {
+    try {
+      const parsed = parseBundleResources(input)
+      return { ok: true, issues: [], resources: parsed.resources }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const code = err instanceof AppError ? err.code : 'job_resource_validation_failed'
+      return { ok: false, resources: [], issues: [{ level: 'error', code, message, scope: 'graph' }] }
+    }
+  }
+
+  private resourceBundleIssues(draft: JobDraft, label: string, resources: ReadonlyArray<{ path: string }>): Issue[] {
+    const available = new Set(resources.map((r) => r.path))
+    const issues: Issue[] = []
+    for (const ref of collectJobAssetRefs(draft)) {
+      let path: string
+      try {
+        path = parseJobAssetRef(ref)
+      } catch (err) {
+        issues.push({ level: 'error', code: 'invalid_asset_path', message: `[${label}] ${err instanceof Error ? err.message : String(err)}`, scope: 'node' })
+        continue
+      }
+      if (!available.has(path)) {
+        issues.push({ level: 'error', code: 'job_resource_missing', message: `[${label}] job_resource_missing: job://${path} is not present in imported resources`, scope: 'node', field: path })
+      }
+    }
+    return issues
+  }
+
+  /** Copy draft definition + draft resources to a new disabled job (no revisions/history/webhook token). */
+  async copy(code: string, newCode: string, name: string | undefined, actor: string): Promise<JobDetail> {
+    const lockKey = typeof newCode === 'string' && newCode !== '' ? newCode : '__invalid_copy_target__'
+    return this.withJobLocks([code, lockKey], () => this.copyLocked(code, newCode, name, actor))
+  }
+
+  private copyLocked(code: string, newCode: string, name: string | undefined, actor: string): JobDetail {
+    const source = this.requireRow(code)
+    if (typeof newCode !== 'string' || !CODE_RE.test(newCode)) throw ERR.invalidRequest('code must be 1-64 characters: letters, digits, dot, underscore or dash, starting with a letter or digit')
+    if (this.db.get('SELECT code FROM jobs WHERE code = ?', [newCode])) throw ERR.conflict(`Job "${newCode}" already exists`, 'job_exists')
+    const sourceDraft = normalizeForComparison(safeJsonParse(source.draft_json, {}), '')
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) throw ERR.invalidRequest('name must be a non-empty string')
+    const draft: JobDraft = { ...JSON.parse(JSON.stringify(sourceDraft)), name: name ?? sourceDraft.name }
+    const jr = this.deps.jobResources
+    const now = nowIso()
+    try {
+      this.db.transaction(() => {
+        this.db.run('INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, NULL, NULL, ?, ?)', [newCode, JSON.stringify(draft), now, now])
+        if (jr) {
+          jr.prepareJob(newCode)
+          for (const row of jr.dbRows(code)) {
+            const file = jr.readFile(code, row.path)
+            jr.writeFile(newCode, file.path, file.content, null, actor)
+          }
+        }
+      })
+    } catch (err) {
+      if (jr) try { jr.prepareJob(newCode) } catch { /* ignore */ }
+      throw err
+    }
+    this.deps.audit.record({ actor, action: 'job.copy', target: newCode, details: { from: code, to: newCode, resources: jr ? jr.dbRows(newCode).length : 0 } })
+    return this.rowToDetail(this.requireRow(newCode))
+  }
+
+  /** Export a self-contained text resource bundle. */
+  exportBundle(code: string): { format: 'eps-job-bundle'; version: 1; definition: JobDraft; resources: Array<{ path: string; sha256: string; bytes: number; content: string }> } {
+    const detail = this.get(code)
+    if (!detail) throw ERR.notFound(`Job "${code}" not found`)
+    const jr = this.deps.jobResources
+    const resources = jr ? exportResourceEntries(code, jr, detail.draft) : []
+    return { format: 'eps-job-bundle', version: 1, definition: detail.draft, resources }
+  }
+
+  /** Copy selected personal files into the job draft and optionally rewrite draft refs to job://. */
+  async migrateResources(
+    code: string,
+    actor: string,
+    actorId: number,
+    personalRoot: string,
+    items: Array<{ fromPath: string; toPath?: string; expectedSha256?: string | null }>,
+    rewriteConfig: boolean,
+    dryRun: boolean,
+  ): Promise<{ dryRun: boolean; items: Array<{ fromPath: string; toPath: string; action: string; sha256: string; bytes: number }>; draft?: JobDraft; resourcesDigest: string }> {
+    return this.withJobLock(code, () => this.migrateResourcesLocked(code, actor, actorId, personalRoot, items, rewriteConfig, dryRun))
+  }
+
+  private migrateResourcesLocked(
+    code: string,
+    actor: string,
+    actorId: number,
+    personalRoot: string,
+    items: Array<{ fromPath: string; toPath?: string; expectedSha256?: string | null }>,
+    rewriteConfig: boolean,
+    dryRun: boolean,
+  ): { dryRun: boolean; items: Array<{ fromPath: string; toPath: string; action: string; sha256: string; bytes: number }>; draft?: JobDraft; resourcesDigest: string } {
+    const row = this.requireRow(code)
+    const jr = this.deps.jobResources
+    if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
+    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+    const result = jr.migrateFromPersonal(code, actorId, personalRoot, items, rewriteConfig, dryRun, draft)
+    if (!dryRun && result.changed) {
+      const next = normalizeDraftStrict(result.draft, { ownerFallback: draft.owner })
+      this.db.transaction(() => {
+        this.db.run('UPDATE jobs SET draft_json = ?, updated_at = ? WHERE code = ?', [JSON.stringify(next), nowIso(), code])
+        this.refreshNextRun(code)
+      })
+    }
+    this.deps.audit.record({ actor, action: 'job.resource.migrate', target: code, details: { dryRun, rewriteConfig, items: result.items.map((i) => ({ fromPath: i.fromPath, toPath: i.toPath, action: i.action, sha256: i.sha256, bytes: i.bytes })), resourcesDigest: result.resourcesDigest } })
+    return { dryRun, items: result.items, ...(dryRun || rewriteConfig ? { draft: result.draft } : {}), resourcesDigest: result.resourcesDigest }
   }
 
   // --- export / import -----------------------------------------------------
@@ -625,7 +889,7 @@ export class Jobs implements JobsService {
     return out
   }
 
-  private async mapImport(yamlText: string, actor: string): Promise<{
+  private async mapImport(yamlText: string, actor: string, resources: ReadonlyArray<{ path: string }> = []): Promise<{
     multi: boolean
     candidates: Array<{ code: string; definition?: ImportedJobDefinition; draft?: JobDraft; enabled: boolean; webhookToken: string | null; issues: Issue[] }>
     topIssues: Issue[]
@@ -727,6 +991,7 @@ export class Jobs implements JobsService {
       const definition: ImportedJobDefinition = { code, ...draft }
       const result = await this.deps.graph.validate(draft, { userId: this.resolveUserId(actor) })
       jobIssues.push(...result.issues.map((i) => ({ ...i, message: `[${label}] ${i.message}` })))
+      jobIssues.push(...this.resourceBundleIssues(draft, label, resources))
       candidates.push({
         code: code || label,
         draft,
@@ -784,9 +1049,11 @@ export class Jobs implements JobsService {
     return { multi, candidates, topIssues, yamlError: false }
   }
 
-  async previewImport(yamlText: string, actor?: string | null): Promise<ImportPreviewResult> {
+  async previewImport(yamlText: string, actor?: string | null, resourcesInput?: unknown): Promise<ImportPreviewResult> {
     if (typeof yamlText !== 'string' || yamlText.trim() === '') throw ERR.invalidRequest('yaml must be a non-empty string')
-    const { multi, candidates, topIssues } = await this.mapImport(yamlText, typeof actor === 'string' ? actor : '')
+    const parsedResources = this.parseImportResources(resourcesInput)
+    const { multi, candidates, topIssues: baseTopIssues } = await this.mapImport(yamlText, typeof actor === 'string' ? actor : '', parsedResources.resources)
+    const topIssues = [...baseTopIssues, ...parsedResources.issues]
     if (multi) {
       const jobs: ImportedJobPreview[] = candidates.map((c) => {
         const ok = !c.issues.some((i) => i.level === 'error')
@@ -808,13 +1075,16 @@ export class Jobs implements JobsService {
     yamlText: string,
     actor: string,
     apply = true,
+    resourcesInput?: unknown,
   ): Promise<JobDetail | ImportApplyMultiResult | ImportPreviewResult> {
     if (typeof yamlText !== 'string' || yamlText.trim() === '') throw ERR.invalidRequest('yaml must be a non-empty string')
-    const parsed = await this.mapImport(yamlText, actor)
-    const { multi, candidates, topIssues } = parsed
+    const parsedResources = this.parseImportResources(resourcesInput)
+    const parsed = await this.mapImport(yamlText, actor, parsedResources.resources)
+    const { multi, candidates, topIssues: baseTopIssues } = parsed
+    const topIssues = [...baseTopIssues, ...parsedResources.issues]
     const allIssues = [...topIssues, ...candidates.flatMap((c) => c.issues)]
     const ok = allIssues.every((i) => i.level !== 'error') && candidates.length > 0
-    if (!apply) return this.previewImport(yamlText, actor)
+    if (!apply) return this.previewImport(yamlText, actor, resourcesInput)
     if (!ok) {
       throw ERR.validation('Import failed validation', {
         issues: allIssues,
@@ -822,6 +1092,9 @@ export class Jobs implements JobsService {
       })
     }
 
+    // Serialize apply against all other mutations of the target codes (already-existing checks re-run inside the lock).
+    const targetCodes = candidates.map((c) => c.definition!.code).filter((code) => typeof code === 'string' && CODE_RE.test(code))
+    return await this.withJobLocks(targetCodes, async () => {
     if (multi) {
       // Transactional batch import: refuse the whole batch if any target job already exists.
       const existingCodes = candidates
@@ -831,22 +1104,40 @@ export class Jobs implements JobsService {
         throw ERR.conflict(`Jobs already exist: ${existingCodes.join(', ')}`, 'conflict', { codes: existingCodes })
       }
       const now = nowIso()
-      this.db.transaction(() => {
-        for (const c of candidates) {
-          const draft = normalizeForComparison(c.definition!, actor)
-          const code = c.definition!.code
-          const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
-          if (tokenHash) {
-            const dup = this.db.get<{ code: string }>('SELECT code FROM jobs WHERE webhook_token_hash = ?', [tokenHash])
-            if (dup) throw ERR.conflict(`Duplicate webhook token for job "${code}"`, 'duplicate_webhook_token')
+      const jr = this.deps.jobResources
+      const resources = parsedResources.resources
+      const importedCodes = candidates.map((c) => c.definition!.code)
+      try {
+        this.db.transaction(() => {
+          for (const c of candidates) {
+            const draft = normalizeForComparison(c.definition!, actor)
+            const code = c.definition!.code
+            const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
+            if (tokenHash) {
+              const dup = this.db.get<{ code: string }>('SELECT code FROM jobs WHERE webhook_token_hash = ?', [tokenHash])
+              if (dup) throw ERR.conflict(`Duplicate webhook token for job "${code}"`, 'duplicate_webhook_token')
+            }
+            this.db.run(
+              'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
+              [code, JSON.stringify(draft), tokenHash, now, now],
+            )
+            let digest = ''
+            if (jr && resources.length > 0) {
+              jr.prepareJob(code)
+              for (const r of resources) jr.writeFile(code, r.path, r.content, null, actor)
+              const snapshot = jr.snapshotPublish(code, 1, actor)
+              digest = snapshot.digest
+              this.insertRevision(code, draft, 'Imported', actor, digest, 1)
+              jr.writeRevisionRows(code, 1, snapshot.items)
+            } else {
+              this.insertRevision(code, draft, 'Imported', actor, digest)
+            }
           }
-          this.db.run(
-            'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
-            [code, JSON.stringify(draft), tokenHash, now, now],
-          )
-          this.insertRevision(code, draft, 'Imported', actor)
-        }
-      })
+        })
+      } catch (err) {
+        if (jr) for (const code of importedCodes) try { if (this.db.get('SELECT code FROM jobs WHERE code = ?', [code])) jr.discardSnapshot(code, 1); else jr.prepareJob(code) } catch { /* ignore */ }
+        throw err
+      }
       const codes = candidates.map((c) => c.definition!.code)
       // Imported jobs always start disabled: schedule activation is an explicit operator decision.
       const legacyEnabled = candidates.filter((c) => c.enabled).map((c) => c.definition!.code)
@@ -869,23 +1160,40 @@ export class Jobs implements JobsService {
     }
     const now = nowIso()
     const created: string[] = []
-    this.db.transaction(() => {
-      for (const c of candidates) {
-        const draft = normalizeForComparison(c.definition!, actor)
-        const code = c.definition!.code
-        created.push(code)
-        const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
-        if (tokenHash) {
-          const dup = this.db.get<{ code: string }>('SELECT code FROM jobs WHERE webhook_token_hash = ?', [tokenHash])
-          if (dup) throw ERR.conflict('Duplicate webhook token in import', 'duplicate_webhook_token')
+    const jr = this.deps.jobResources
+    const resources = parsedResources.resources
+    try {
+      this.db.transaction(() => {
+        for (const c of candidates) {
+          const draft = normalizeForComparison(c.definition!, actor)
+          const code = c.definition!.code
+          created.push(code)
+          const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
+          if (tokenHash) {
+            const dup = this.db.get<{ code: string }>('SELECT code FROM jobs WHERE webhook_token_hash = ?', [tokenHash])
+            if (dup) throw ERR.conflict('Duplicate webhook token in import', 'duplicate_webhook_token')
+          }
+          this.db.run(
+            'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
+            [code, JSON.stringify(draft), tokenHash, now, now],
+          )
+          let digest = ''
+          if (jr && resources.length > 0) {
+            jr.prepareJob(code)
+            for (const r of resources) jr.writeFile(code, r.path, r.content, null, actor)
+            const snapshot = jr.snapshotPublish(code, 1, actor)
+            digest = snapshot.digest
+            this.insertRevision(code, draft, 'Imported', actor, digest, 1)
+            jr.writeRevisionRows(code, 1, snapshot.items)
+          } else {
+            this.insertRevision(code, draft, 'Imported', actor, digest)
+          }
         }
-        this.db.run(
-          'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
-          [code, JSON.stringify(draft), tokenHash, now, now],
-        )
-        this.insertRevision(code, draft, 'Imported', actor)
-      }
-    })
+      })
+    } catch (err) {
+      if (jr) for (const code of created) try { if (this.db.get('SELECT code FROM jobs WHERE code = ?', [code])) jr.discardSnapshot(code, 1); else jr.prepareJob(code) } catch { /* ignore */ }
+      throw err
+    }
     // Imported jobs always start disabled: schedule activation is an explicit operator decision.
     const legacyEnabled = candidates.filter((c) => c.enabled).map((c) => c.definition!.code)
     const weakLegacyTokens = candidates.filter((c) => c.webhookToken && c.webhookToken.length < 32).map((c) => c.definition!.code)
@@ -896,13 +1204,14 @@ export class Jobs implements JobsService {
       details: { codes: created, legacyEnabled, enabled: [], weakLegacyTokens },
     })
     return this.rowToDetail(this.requireRow(created[0]!))
+    })
   }
 
 }
 
 export const jobsPlugin: Component<JobsConfig> = {
   name: 'eps-jobs',
-  inject: ['db', 'graph', 'nodes', 'audit'],
+  inject: ['db', 'graph', 'nodes', 'audit', 'jobResources'],
   apply(ctx: Context, config: JobsConfig) {
     const jobs = new Jobs({
       db: ctx.db,
@@ -911,6 +1220,7 @@ export const jobsPlugin: Component<JobsConfig> = {
       audit: ctx.audit,
       hostVersion: config?.hostVersion ?? '1.0.0',
       defaultTimezone: config?.defaultTimezone,
+      ...(ctx.jobResources ? { jobResources: ctx.jobResources as unknown as JobResources } : {}),
     })
     ctx.provide('jobs', jobs)
   },

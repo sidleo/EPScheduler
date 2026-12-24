@@ -28,7 +28,7 @@ business services, while their base implementations remain in
 
 | Service | Owner | Responsibility |
 |---|---|---|
-| `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state) |
+| `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state, v3 component state, v4 job resources) |
 | `ctx.events` | kernel | Server-sent-event fanout on `/api/events` for run, node, log and plugin updates |
 | `ctx.audit` | kernel | Append-only audit records with secret redaction |
 | `ctx.auth` | kernel | Users, sessions, password hashing, RBAC and CSRF checks; `/api/auth/*` |
@@ -39,6 +39,7 @@ business services, while their base implementations remain in
 | `ctx.assets` | `@epscheduler/plugin-assets` (assets built-in) | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
 | `ctx.graph` | `@epscheduler/plugin-jobs` (jobs built-in) | Graph normalization, job variable/reference analysis and validation (including secretRef rules) |
 | `ctx.jobs` | `@epscheduler/plugin-jobs` (jobs built-in) | Jobs, drafts, immutable revisions, publishing and version pins |
+| `ctx.jobResources` | `@epscheduler/plugin-jobs` (jobs built-in; core `eps-job-resources` plugin) | Job-scoped resource drafts, immutable revision snapshots, archives, read-only `JobAssetsService` resolvers and per-job async mutexes (see [job-resources.md](job-resources.md)) |
 | `ctx.secrets` | kernel (root bootstrap) | `SecretsService`: in-memory overrides (`set`/`delete`) > registered `SecretProvider`s in registration order > `EPS_SECRET_*` env; provider errors skipped, duplicate ids 409 `secret_provider_conflict`. Nodes/hooks receive only a frozen read-only `SecretReader` (`get`/`has`/`require`); values never enter storage, logs or audit |
 | `ctx.triggers` | kernel (root bootstrap) | Trigger provider registry (`TriggerProvider` SPI: `registerProvider`/`list`); starts on mount, immediately starts providers registered while started, stops active providers in reverse registration order on shutdown/disposer, tolerates failures; duplicate ids 409 `trigger_provider_conflict`; providers start runs through `ctx.runner.startRun` with `triggerType: "plugin"` |
 | `ctx.process` | kernel (root bootstrap) | Bounded subprocess execution with process-tree termination; loaded by the composition root, independent of disableable runs |
@@ -245,7 +246,7 @@ toggling a component never unloads the parent plugin; inferred extension
 components refresh from live registrations while the owner is active (fiber
 loaded), and a fresh set — including an empty set — replaces the cache so
 upgrade/rollback leaves no stale ghost components; inactive owners retain the
-last cache. There is no migration beyond v3. Default static Web
+last cache. Migration v4 adds the job-resource tables/columns; component gating itself remains on v3. Default static Web
 components are assets `web:files` (文件管理), jobs `web:jobs`/`web:job-editor`,
 runs `web:runs`/`web:run-detail`, backfill `web:batch-runs`/`api:backfill`,
 alerts `web:alerts`/`api:alerts`, catalog `web:catalog`, plugins `web:plugins`
@@ -293,8 +294,10 @@ Default built-ins:
   (文件管理, requires `api:assets`).
 - `@epscheduler/plugin-jobs` (id `jobs`, "作业管理", order 30,
   `canDisable: true`, `requires: ['nodes', 'assets']`) — the
-  `jobsFeaturePlugin` component; provides `ctx.graph` and `ctx.jobs` and
-  registers job, revision, import/export and public webhook host routes.
+  `jobsFeaturePlugin` component; provides `ctx.graph`, `ctx.jobs` and
+  `ctx.jobResources` and registers job, revision, job-resource, copy,
+  archive, import/export and public webhook host routes (static archive routes
+  precede `/api/jobs/:code`).
 - `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
   `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`) — the
   `runsFeaturePlugin` component; provides `ctx.runner` and registers
@@ -379,18 +382,22 @@ is the initial schema and v2 creates `builtin_plugin_state` (`name`, `enabled`
 with CHECK 0/1, `updated_at`) for enable/disable state of disableable built-in
 plugins; v3 creates `plugin_component_state` (`plugin_name`, `component_id`,
 `enabled` CHECK 0/1, `updated_at`, primary key `(plugin_name, component_id)`)
-for component-level state. The migrations are idempotent, so a legacy database
-with old v2 "user accounts" or v3 "account providers" rows is relabelled in
-place and upgraded; legacy account/provider tables are left untouched.
+for component-level state; v4 adds `job_resources`,
+`job_resource_revisions`, `job_resource_archives`, `job_revisions.resources_digest`
+and `runs.resources_digest`/`resources_from` for job-scoped resources. The
+migrations are idempotent, so a legacy database with old v2 "user accounts" or
+v3 "account providers" rows is relabelled in place and upgraded; legacy
+account/provider tables are left untouched.
 Run records also store nullable `parent_job_code`, `parent_run_seq` and
 `parent_node_key` columns for synchronous subjob runs. Startup adds missing
 columns to older databases idempotently and creates the parent index; this is
-an in-place schema compatibility step, so `schema_migrations` remains `[1, 2,
-3]` and legacy runs read back with `null` parent fields.
+an in-place schema compatibility step, so `schema_migrations` includes
+`[1, 2, 3, 4]` and legacy runs read back with `null` parent fields.
 
 Batch-run records and items are persisted in SQLite (`backfill_records` and
-`backfill_items`, created idempotently at startup; no new migration version —
-`schema_migrations` remains `[1, 2, 3]`), with `params_json` storing only the
+`backfill_items`, created idempotently at startup; backfill itself adds no
+migration version, and `schema_migrations` includes `[1, 2, 3, 4]` after v4
+adds job resources), with `params_json` storing only the
 masked public params snapshot. Every state change/finish writes the record and
 rebuilds items in a transaction (a persistence failure is logged, not fatal).
 The DB retains all records; `Backfill.list()`/`GET /api/backfills` still return
@@ -493,9 +500,28 @@ The runner also records the host version on the revision. A change in the
 host's major version blocks real runs until the job is revalidated and
 republished; minor and patch host changes are recorded but allowed.
 
+Job-scoped resources are stored under `EPS_JOB_RESOURCES_DIR` (default
+`<dataDir>/job-resources`, git-ignored): `jobs/<jobCode>/draft`,
+`jobs/<jobCode>/revisions/<revNo>` and `archive/<jobCode>-<archiveId>`.
+`job_resources` and `job_resource_revisions` hold metadata/SHA-256 rows;
+`job_resource_archives` holds delete manifests. Limits are 2,000 files,
+512 KiB/file, 32 MiB/job, 12 segments and 240 characters; content is strict
+UTF-8 text without NUL and symlink/unsafe paths are rejected. A per-job FIFO
+async mutex serializes resource edits, draft saves, migrate, publish,
+rollback, remove, copy and import; startup removes stale staging directories
+and orphan draft scopes. Snapshot digests use sorted `<path>\0<sha256>\n`
+lines and empty resources use the empty-input digest. See
+[job-resources.md](job-resources.md) for the full API and lifecycle.
+
 Test runs execute the current draft and do not require a published revision;
-their `revisionNo` is null. Real, scheduled and webhook runs execute the
-latest published revision and require the draft not to be dirty. Comparing a
+their `revisionNo` is null; test retries use the draft and record
+`resourcesFrom: "draft"`. Real, scheduled and webhook runs execute the latest
+published revision and require the draft not to be dirty; their retries,
+reruns and backfills also use the latest published revision snapshot
+(`resourcesFrom: "revision"`), not the prior run's revision. Legacy revisions
+with no resources and no `job://` refs use `resourcesFrom: "none"`. A
+referenced snapshot that is missing or corrupt fails with 409
+`job_resource_missing` and never falls back to the draft. Comparing a
 stored revision with the draft uses normalized definitions, so adding an
 optional field with a default must not mark existing revisions dirty.
 
@@ -507,7 +533,8 @@ scope}`) in the prior run's mode; `retryFailed` remains `triggerType:
 only the target and reuses downstream rows too (the Web marks such stale
 reuse). Other terminal node rows from the prior run are copied as-is
 (`NodeRun.reused = true`, `reusedFromRunSeq = prior runSeq`) only when the
-normalized effective definition, plugin pins and host version all match. If an
+normalized effective definition, plugin pins, host version and
+`resourcesDigest` all match. If an
 override param affects a top-level param referenced by a node that would be
 reused (conservative scan of node config templates for `${params.x}` / `${x}`
 / `${params}`), the whole graph runs fresh instead; an unused override keeps
@@ -670,9 +697,13 @@ etc.) instead of duplicating validation logic.
 
 The 文件管理 page (`/files`, navigation order 35) is owned by the `assets`
 built-in through component `web:files` (requiring `api:assets`), visible to
-every authenticated role. It lists only the current user's personal files and
-browses them as a directory tree automatically derived from their logical
-paths (for example `jobs/a.py`, `jobs/sub/b.js`, `scripts/c.ts`,
+every authenticated role. It has two top-level scopes: **作业资源**
+(per-job resources; write actions require `edit`, so viewer/operator can
+browse jobs but do not see upload/edit/delete; the job scope exposes a jobs
+list then each job's directory tree and supports any safe UTF-8 text
+extension) and **我的共享** (personal files; existing directory-tree browsing
+and upload/edit/delete rules). The personal tree derives directories from
+logical paths (for example `jobs/a.py`, `jobs/sub/b.js`, `scripts/c.ts`,
 `files/x.py`): the root shows only top-level directories plus any root-level
 files without `/`; entering a directory shows only its direct subdirectories
 and direct files, with nested levels up to 12 path segments and no recursive
@@ -820,6 +851,11 @@ missing or the scope unavailable. If the publisher was deleted or no valid
 user identity exists, the scope is unavailable: resolve/read/write/delete
 throw 403 `asset_owner_unavailable`, lists are empty, and the run fails safely.
 Test runs cannot see another user's files.
+
+Job-scoped resources use a separate root/resolver (`job://`, `JobAssetsService`,
+`EPS_JOB_RESOURCES_DIR`) and do not change personal `ctx.assets` resolution;
+see [job-resources.md](job-resources.md). `general.file_write` remains
+personal-only and rejects `job://`; `general.command` keeps shared `ctx.assets`.
 
 The code-asset endpoints are `GET`/`PUT`/`DELETE /api/assets/code` and
 `GET /api/assets/code/files`, all with `read` capability: every authenticated
@@ -985,6 +1021,11 @@ The first release supports one server process per SQLite database. It is not
 an active/active or distributed scheduler. SQLite WAL and a busy timeout are
 enabled; the scheduler claims due work transactionally so a second process
 would still not be a supported deployment.
+
+`EPS_JOB_RESOURCES_DIR` (default `<dataDir>/job-resources`) must be included
+in backups and deployment copies together with `EPS_DATA_DIR`; it is
+git-ignored and never part of a tracked directory. On upgrade, migration v4
+is applied idempotently and existing personal files are untouched.
 
 Some internal deployment hosts have no GitHub egress. Plugin installation
 therefore also supports an offline bundle created on a connected machine

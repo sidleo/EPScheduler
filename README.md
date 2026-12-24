@@ -156,12 +156,71 @@ Other nodes (for example `general.command` cwd) keep the shared legacy root.
 At startup after admin seeding, legacy base-root files are copied once
 (no overwrite) into eligible existing users (admin/editor or revision
 publishers) with marker `.legacy-assets-migrated-v1`; legacy files remain on
-disk but personal APIs never serve them, and no new database migration is
-added. Files are read at run time, so saves immediately affect later runs
-(including published jobs); online editing keeps SHA-256 conflict protection.
-See
+disk but personal APIs never serve them; this legacy-copy step adds no
+database migration. Files are read at run time, so saves immediately affect
+later runs (including published jobs); online editing keeps SHA-256 conflict
+protection. See
 [docs/api-contract.md](docs/api-contract.md#online-code-editing) for the API,
 storage, migration and limits.
+
+## Job-scoped resources
+
+Each job has its own text resource scope addressed by the immutable job code,
+alongside the personal shared files described above. The resource root is
+`EPS_JOB_RESOURCES_DIR` (default `<dataDir>/job-resources`, git-ignored);
+SQLite migration v4 adds `job_resources`, `job_resource_revisions`,
+`job_resource_archives`, `job_revisions.resources_digest` and
+`runs.resources_digest`/`runs.resources_from`.
+
+Node and hook configurations can reference job files with
+`job://<relative-path>` (for example `job://jobs/etl.py`,
+`job://scripts/task.py`, `job://files/config.json`); unprefixed paths keep
+meaning personal shared files. `general.code`, `general.script`,
+`general.file_list` and `general.file_read` accept `job://`;
+`general.file_write` rejects it with `job_resource_read_only`, and
+`general.command` keeps shared `ctx.assets` for `cwd`. Test runs (including
+test retries) read the draft tree; real runs, scheduler/webhook triggers,
+retries, reruns and backfill read the latest published revision snapshot
+(`resourcesFrom` is `draft`, `revision`, or `none` for legacy revisions); a
+missing/corrupt snapshot fails with 409 `job_resource_missing` and never falls
+back to the draft or personal files. Job resources are text-only: up to 2,000
+files, 512 KiB per file, 32 MiB per job, 12 path segments, 240 characters,
+strict UTF-8 without NUL, and no symlink traversal or unsafe Windows names;
+per-job async mutexes serialize resource edits, draft saves, publish,
+rollback, delete, copy, migrate and import. Each snapshot digest covers
+sorted `<path>\0<sha256>\n` lines and participates in rerun node reuse.
+
+Publishing validates `job://` references, snapshots the draft atomically, and
+records revision/resource rows in one transaction (failures clean up staging);
+missing/invalid references return 422 `job_resource_validation_failed`.
+Rollback restores the selected revision's definition and draft resources
+while leaving the latest revision unchanged. Deleting a disabled job without
+active runs first writes an archive (`archive/<jobCode>-<archiveId>/` plus
+manifest); restore creates a disabled job without a webhook token and refuses
+an existing code. Copy duplicates the draft definition and draft resources
+into a new disabled job without revisions, history or webhook token. Export
+stays YAML by default; `?include=resources` returns an
+`eps-job-bundle` (`format`, `version: 1`, `definition` without `code`,
+`resources` entries with `path`, `sha256`, `bytes`, `content`). Import
+preview/apply accepts YAML, `{yaml, resources}`, `{bundle}` or a direct bundle
+plus a `code` override, creates draft resources and an imported revision-1
+snapshot, and never overwrites an existing job. `POST
+/api/jobs/:code/resources/migrate` copies selected personal files into the job
+draft (dry-run/apply, optional `rewriteConfig` to `job://`), never deleting
+the personal source files. See [docs/job-resources.md](docs/job-resources.md)
+for the complete API, error codes, audit actions and limits.
+
+In the Web console, `/files` exposes two roots, **作业资源** and **我的共享**:
+作业资源 lists jobs and lets editor/admin browse each job's directory tree and
+upload/edit/delete any safe UTF-8 text file; viewers/operators can browse but
+do not see write actions. The job editor's code/script file section defaults
+to the job scope (`job://jobs/<basename>` or `job://scripts/<basename>`),
+allows switching to personal shared files, marks legacy unprefixed refs, and
+offers migration preview/confirmation. CLI support: `eps job resource
+list|get|put|delete|migrate|export|import` and `archive list|restore` (with
+`--job`, `--path`, optimistic `--create`/`--sha`, `--dry-run`, export `--out`,
+default-preview import with `--apply`, and archive restore by global id).
+See [apps/web/DESIGN.md](apps/web/DESIGN.md) for UI/testid details.
 
 The job editor's job settings include a **作业变量** row editor for
 `JobDraft.variableDefs`: each row declares a key (`^[A-Za-z_][A-Za-z0-9_]*$`,
@@ -506,8 +565,8 @@ contributions can add `componentRequires`. Switches call
 `POST /api/plugins/components/enable|disable`
 (admin-only; body `{name, component}`), do not unload the parent plugin, and
 persist in `plugin_component_state` (migration v3; default enabled, restored
-after restart, preserved across parent plugin disable/enable; no migration
-beyond v3). Component toggles are dependency- and occupancy-checked: disabling
+after restart, preserved across parent plugin disable/enable; migration v4
+adds job resources while component gating remains on v3). Component toggles are dependency- and occupancy-checked: disabling
 a component still required by enabled components returns 409
 `plugin.component_required_by`, disabling a node component referenced by any
 published revision or pending/running run returns 409 `plugin.component_in_use`
@@ -652,6 +711,7 @@ Server environment variables:
 | `EPS_WATCHDOG_STATE_FILE` | unset | Default watchdog provider state file for `GET /api/alerts` (default `<dataDir>/../watchdog/state.json`); acknowledgements use sibling `acks.json` unless the provider handles `ack()` |
 | `EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` / `EPS_ALERTS_STALE_MS` | `180` seconds | Alert freshness threshold (first positive finite value in the order listed; plugin config may override) |
 | `EPS_ASSETS_DIR` | `<dataDir>/assets` | Asset root: per-user personal files under `users/<userId>/` plus the legacy shared root used by shared asset consumers |
+| `EPS_JOB_RESOURCES_DIR` | `<dataDir>/job-resources` | Job-scoped resource root: draft trees, immutable revision snapshots and delete archives; git-ignored and must be backed up/deployed with `EPS_DATA_DIR` |
 | `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP bind address and port |
 | `EPS_WEB_DIST` | auto-detect `apps/web/dist` | Built web console directory |
 | `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123` (local only) | First-boot administrator; change in any real deployment |
@@ -691,7 +751,7 @@ or a Bearer token for the CLI and agents. Live run/node/log/plugin updates are
 available over `GET /api/events` (SSE). The minimal kernel serves health, auth,
 plugin catalog and management, extension endpoints, system info/stats and
 events; built-in plugins register the remaining host routes (assets code
-assets and personal file management, jobs jobs/revisions/import/webhooks, runs
+assets and personal file management, jobs jobs/revisions/job resources/copy/import/export/webhooks, runs
 runs/logs/reruns, backfill batch-run routes, alerts `/api/alerts*`, catalog
 node catalog and runtime environments, admin users/audits; scheduler and
 settings have no routes, and plugins is metadata-only), and routes of a
@@ -711,7 +771,7 @@ webhooks are public; all other API endpoints require an authenticated session.
 | `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules under `src/commands` |
 | `apps/web` | React + Vite console shell (`src/pages`), feature components (`src/features/{job-editor,runs,plugins}`), built-in registry/slots (`src/registry`) and external iframe/slot host |
 | `tests` | Independent black-box, plugin, migration and Playwright tests |
-| `docs` | Architecture, API contract, plugin spec, migration guide |
+| `docs` | Architecture, API contract, plugin spec, job resources, migration guide |
 
 External plugin source code is not stored in this repository (for example the sibling `EPScheduler_feishu` repository hosts external plugins). Runtime-installed copies live under `<EPS_DATA_DIR>/plugins/` (default `data/plugins/`), which is git-ignored and not version-controlled.
 

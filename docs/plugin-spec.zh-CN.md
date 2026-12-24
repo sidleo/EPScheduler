@@ -335,7 +335,7 @@ slot；`job.settings.sections` 已定义、校验、角色门控并由 `GET /api
 `canDisable: false` 的组件保持启用并忽略已存状态。父插件停用保留组件记录，重新启用或
 重启后重新应用已保存状态；切换组件绝不卸载父插件（`syncRuntimeComponents` 将停用 id 推入
 扩展注册表与节点注册表）。v3 迁移是幂等的，旧数据库中 v3 名称为 "account providers" 的
-行会在原地改标签，旧表保持原样；v3 之后不再新增 migration。推断的扩展组件在插件活跃时
+行会在原地改标签，旧表保持原样；migration v4 新增作业资源，组件门控本身仍使用 v3。推断的扩展组件在插件活跃时
 （外部 fiber 或内置 fiber）以实时注册刷新，新集合（包括空集合）会覆盖缓存，因此升级/回滚
 后已移除/改名的组件不会留下幽灵缓存；非活跃 owner 保留最近观测缓存，使停用父插件的组件
 列表与持久化状态仍可见。
@@ -386,8 +386,9 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
   `api:assets`）。
 - `@epscheduler/plugin-jobs`（id `jobs`，显示名「作业管理」，order 30，
   `canDisable: true`，`requires: ['nodes', 'assets']`）：组件为 `jobsFeaturePlugin`，配置
-  `{hostVersion, defaultTimezone}`；提供 `ctx.graph` 与 `ctx.jobs`，并注册作业、修订、
-  校验、发布、回滚、webhook-token、导出、transfer 导入与公开 webhook 路由。
+  `{hostVersion, defaultTimezone}`；提供 `ctx.graph`、`ctx.jobs` 与 `ctx.jobResources`，并注册
+  作业、修订、校验、发布、回滚、作业资源、复制、归档、导出/transfer 导入与公开 webhook
+  路由（静态归档路由先于 `/api/jobs/:code`）。
 - `@epscheduler/plugin-runs`（id `runs`，显示名「运行与历史」，order 40，
   `canDisable: true`，`requires: ['nodes', 'assets', 'jobs']`）：组件为
   `runsFeaturePlugin`，配置 `{hostVersion}`；提供 `ctx.runner`，并注册
@@ -397,8 +398,9 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
   `canDisable: true`，`requires: ['jobs', 'runs']`）：组件为 `backfillFeaturePlugin`；
   提供 `ctx.backfill`，注册 `/api/jobs/:code/backfill*` 与 `/api/backfills*`；组件
   `web:batch-runs`（requires `api:backfill`）与 `api:backfill`。
-  记录/明细持久化到 SQLite 表 `backfill_records`/`backfill_items`（幂等建表，不新增
-  migration 版本；`schema_migrations` 仍为 `[1, 2, 3]`），启动时把遗留 `running` 批次
+  记录/明细持久化到 SQLite 表 `backfill_records`/`backfill_items`（幂等建表，backfill 本身
+  不新增 migration 版本；migration v4 新增作业资源后 `schema_migrations` 包含
+  `[1, 2, 3, 4]`），启动时把遗留 `running` 批次
   恢复为 `failed`（`pending` 项为 `cancelled`），列表窗口外仍可回查旧记录，终态审计写
   `backfill.finish` 及 `backfill.complete`/`backfill.failed`/`backfill.cancel`。
 - `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
@@ -431,6 +433,40 @@ jobs（含作业编辑器）、runs、backfill、alerts、catalog、assets/files
 编译进 CLI 的模块元数据英文显示名为 `Jobs`、`Runs`、`Catalog` 与 `Plugins`。Web 与 CLI 布局见
 [architecture.md](architecture.zh-CN.md#web-与-cli-承载壳)，HTTP 结构见
 [api-contract.md](api-contract.zh-CN.md#插件)。
+
+### 作业级资源
+
+作业在个人共享资产之外还提供按不可变作业 code 定位的作业级资源树。宿主资源服务（核心
+`eps-job-resources`，由内置 jobs 接线）保存草稿元数据与不可变修订快照；插件代码只通过注入的
+解析器读取。契约如下：
+
+- 配置值用 `job://<relative-path>` 引用作业资源（例如 `job://jobs/etl.py`、
+  `job://scripts/task.py`、`job://files/config.json`）；无前缀路径仍是经
+  `userAssets ?? assets` 解析的个人共享资源。`job://` 仅在作业上下文中合法（草稿校验、发布、
+  hooks 与作业节点）；缺失/外部作业上下文返回 `job_asset_unavailable`。
+- `NodeExecutionContext` 与 hook 上下文暴露可选的 `jobAssets?: JobAssetsService`：
+  `{ jobCode, root, readOnly: true, resolve(relativePath): string }`。`resolve()` 校验安全的
+  相对路径，拒绝符号链接逃逸与缺失文件并抛出 `JobAssetError` 错误码（`invalid_asset_path`、
+  `job_asset_not_found`）。SDK 导出 `JobAssetsService`、`JobAssetError`、`isJobAssetRef`、
+  `parseJobAssetRef` 与 `assertSafeJobAssetPath`。
+- 内置 `general.code`（`module_path`）、`general.script`（`path`）、`general.file_list`
+  （`dir`）与 `general.file_read`（`path`）接受 `job://`。`general.file_write` 以
+  `job_resource_read_only` 拒绝 `job://`（校验 issue 与运行期错误）；运行请求返回 422
+  `validation_failed` 并带该 issue。`general.command` 的相对 `cwd` 继续使用共享
+  `ctx.assets`。不消费 `jobAssets` 的节点保持旧行为。
+- 测试运行/测试重试注入草稿解析器（`resourcesFrom: "draft"`）；正式运行、调度器/webhook、
+  重试、重跑与补数注入最新已发布修订快照（`resourcesFrom: "revision"`；没有资源且没有
+  `job://` 引用的旧修订为 `"none"`）。快照缺失/损坏以 `job_resource_missing` 失败，绝不回退
+  到草稿/个人文件。Hooks 使用同一运行解析器；子作业解析自己的作业作用域，绝不继承父解析器。
+- 资源限制为 2,000 文件、512 KiB/文件、32 MiB/作业、12 段路径与 240 字符，内容为严格
+  UTF-8 文本且无 NUL，拒绝符号链接穿越与不安全 Windows 名称。`resourcesDigest` 对按路径排序的
+  `<path>\0<sha256>\n` 行计算 SHA-256，并参与重跑节点复用。资源变更操作、草稿保存、发布、
+  回滚、删除、复制、迁移与导入由每作业异步 FIFO 互斥锁串行化；已发布快照只读。
+- 宿主 API/生命周期（资源 CRUD、migrate、copy、export/import bundle、删除归档/恢复、
+  publish/rollback）属于 jobs 宿主路由；完整契约、权限、错误码与审计见
+  [job-resources.zh-CN.md](job-resources.zh-CN.md) 与
+  [api-contract.zh-CN.md](api-contract.zh-CN.md#作业级资源)。插件不得写入 `job://` 路径或绕过
+  只读解析器。
 
 ## 5. 节点定义
 
@@ -468,33 +504,44 @@ undefined，插件 MUST 将其视为可选。执行上下文还暴露可选 `use
 发起用户；正式运行与重试（手动、调度器、webhook、retry-failed）使用最新已发布修订的
 发布者（`created_by`），与触发者无关；钩子使用同一运行身份。`general.code` 与
 `general.script` 通过 `ctx.userAssets ?? ctx.assets` 解析；提供 `userAssets` 但文件缺失或
-作用域不可用时 MUST NOT 回退到旧版/共享资产；作用域不可用（发布者未定义/已删除）会抛出
+作用域不可用时 MUST NOT 回退到旧版/共享资产（`job://` 作业资源读取改用运行的 `jobAssets`
+解析器，见[作业级资源](#作业级资源)）；作用域不可用（发布者未定义/已删除）会抛出
 `asset_owner_unavailable` 并安全失败。只有 code/script 个人资产被隔离；其他节点（例如
 `general.command` 的 `cwd`）与旧版 `ctx.assets` 使用者继续使用共享根目录。测试看不到其他
 用户的文件。提供账号类功能的插件自行保存并加密数据，并使用 `userId` 执行属主或隔离规则。
 
 节点类型 code 以及现有配置字段的语义属于兼容性表面。重命名节点 code 必须使用新 code；改变现有字段的含义需要插件主版本升级，并附带迁移说明。
 
-内置 `general.code` 与 `general.script` 节点的 Web 属性面板隐藏原始
-`module_path` / `path` 输入，改为展示「代码文件 / 脚本文件」区：当前文件名与逻辑路径
-（或空态），并为可编辑作业的用户提供上传文件、选择已有文件、在线编辑以及指向 `/files` 的
-**管理我的文件** 链接；作业编辑器中的只读角色只看到当前文件或空态，没有操作按钮。底层
-配置仍保存 `module_path`（代码）或 `path`（脚本），因此 API、CLI 与智能体 Schema 不变。
-文件属于用户个人：每个用户的代码资产 API 与 `general.code`/`general.script` 执行通过可选
-`NodeExecutionContext.userAssets` 使用自己的 `users/<userId>/` 作用域；逻辑路径（代码
-`jobs/<basename>`、脚本 `scripts/<basename>`）绝不暴露用户前缀。节点属性面板上传复用
-`PUT /api/assets/code`，扩展名必须匹配节点语言（不自动转换），内容须为有效 UTF-8 文本、
-无 NUL 且不超过 512 KiB，保存到当前用户作用域；同名覆盖需以现有 SHA-256 做明确确认，仅
-路径变化时标记草稿为 dirty。文件选择弹窗使用 `GET /api/assets/code/files`（`read` 权限，
-仅自己的文件）；**文件管理** 页面（`/files`，属于 assets 内置插件，通过 `web:files` 提供且
-requires `api:assets`）允许所有已认证角色上传到 `files/<basename>`、固定路径编辑并在确认
-后删除；在线编辑器保留乐观 SHA-256 冲突保护。`general.code` 需要入口函数且只运行该函数；
-`general.script` 运行整个文件，没有入口函数。测试运行使用发起者的文件；正式运行与钩子使用
-修订发布者的文件，与触发者无关；发布者已删除/不可用时以 `asset_owner_unavailable` 安全
-失败，绝不回退旧版/共享资产。文件保存在服务器并在运行时读取，因此保存的更改会作用于后续
-运行（包括已发布作业）。旧基础根目录文件在启动时使用文件系统标记 `.legacy-assets-migrated-v1` 一次性复制到符合
-条件现有用户的个人根（admin/editor 或修订发布者），不新增数据库迁移；存储、迁移、端点与
-限制见 [api-contract.md](api-contract.zh-CN.md#代码资产)。
+内置 `general.code` 与 `general.script` 节点的 Web 属性面板隐藏原始 `module_path` / `path`
+输入，改为展示「代码文件 / 脚本文件」区：当前文件名与逻辑路径（或空态），并为可编辑作业的
+用户提供上传文件、选择已有文件、在线编辑以及作用域/迁移操作；作业编辑器中的只读角色只看到
+当前文件或空态，没有操作按钮。底层配置仍保存 `module_path`（代码）或 `path`（脚本），因此
+API、CLI 与智能体 Schema 不变。
+
+节点属性面板的上传、选择已有文件与在线编辑默认使用当前作业作用域，写入
+`job://jobs/<basename>`（代码）或 `job://scripts/<basename>`（脚本）；可切换到「我的共享」
+使用无前缀个人文件。旧无前缀引用显示兼容徽标与显式迁移（通过
+`POST /api/jobs/:code/resources/migrate` 预览/确认改写），绝不自动迁移。作业作用域内接受任意
+安全的 UTF-8 文本扩展名（≤512 KiB、无 NUL），编辑目标为固定逻辑 `job://` 路径；个人上传保持
+节点语言的扩展名规则。资源编辑器保留 SHA-256 冲突保护与未保存确认；作业资源文案说明草稿/
+发布快照语义，个人文件保持实时生效。文件选择弹窗在作业作用域调用
+`GET /api/jobs/:code/resources/files`，个人作用域调用 `GET /api/assets/code/files`（`read`
+权限，仅自己的文件）。
+
+**文件管理** 页面（`/files`，属于 assets 内置插件，通过 `web:files` 提供且 requires
+`api:assets`）有两个根作用域：**作业资源** 列出作业，editor/admin 可浏览每个作业的目录树并
+上传/编辑/删除任意安全 UTF-8 文本文件（viewer/operator 可浏览但看不到写操作；服务端仍拒绝
+未授权写入）；**我的共享** 保持个人目录树与上传/编辑/删除行为及既有个人限制。个人代码资产
+继续按用户隔离（通过可选 `NodeExecutionContext.userAssets` 使用 `users/<userId>/`；前缀路径
+绝不出现在配置或 API 响应中），测试运行使用发起人的文件，正式运行/hooks 使用最新修订发布者
+的文件。作业资源执行改用运行的草稿/快照 `jobAssets` 解析器（测试草稿、正式最新已发布修订、
+旧修订 `none`；快照缺失 → `job_resource_missing`）。发布者已删除/不可用时仍以
+`asset_owner_unavailable` 安全失败，绝不回退旧版/共享资产。文件在运行时读取，因此保存的更改
+作用于后续运行（包括已发布作业）。旧基础根目录文件在启动时使用 `.legacy-assets-migrated-v1`
+一次性复制到符合条件的现有个人根（admin/editor 或修订发布者）；这一旧文件复制步骤本身不新增
+数据库迁移（migration v4 是作业资源模式）。存储、端点与限制见
+[job-resources.zh-CN.md](job-resources.zh-CN.md) 与
+[api-contract.zh-CN.md](api-contract.zh-CN.md#代码资产)。
 
 内置的 `general.code`（模块中的入口函数）与 `general.script`（脚本文件）节点通过 `language` 字段（`python`、`javascript`、`typescript`）和可选的 `runtime` 命令选择运行环境（见 `GET /api/runtime-environments` 与 `EPS_RUNTIME_ENVS`）。language 枚举与 runtime 适配器可扩展；新增语言时必须保持省略 `language` 等价于 `python`，并校验该语言的文件扩展名/配置。其他提供执行节点的插件应遵循相同规则：节点的名称/描述必须清楚说明其支持的运行环境；多语言节点必须暴露显式的语言选择器，而不是默默假定为 Python。
 
@@ -563,7 +610,7 @@ node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 -
 `enabled: false`、`status: "failed"`、`active_version: null` 并记录错误消息；这些插件会在
 其他外部插件加载后分多轮重试，直到某一轮没有任何进展（多级反序依赖链可逐步收敛），最终
 仍无法满足依赖的插件保持 failed/disabled；持久化为启用的内置组件若缺少依赖组件，会向
-`plugin_component_state`（migration v3）写入 `enabled=0` 自动停用。v3 之后不新增 migration。
+`plugin_component_state`（migration v3）写入 `enabled=0` 自动停用。migration v4 新增作业资源；组件门控本身仍使用 v3。
 
 ## 8. 私有与离线安装
 

@@ -41,6 +41,8 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
 | 读取作业、修订、节点类型、运行、日志、事件、系统信息/统计 | ✓ | ✓ | ✓ | ✓ |
 | 读取扩展目录/UI/slots/设置/命令与扩展静态资源（`/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`） | ✓ | ✓ | ✓ | ✓ |
 | 创建/读取/更新/删除自己的个人代码资产（`/api/assets/code*`，仅本人作用域） | ✓ | ✓ | ✓ | ✓ |
+| 读取作业资源与资源归档（`GET /api/jobs/:code/resources*`、`GET /api/jobs/resource-archives`） | ✓ | ✓ | ✓ | ✓ |
+| 创建/更新/删除/迁移作业资源、复制作业与恢复归档（`PUT`/`DELETE /api/jobs/:code/resources*`、`POST /api/jobs/:code/resources/migrate`、`POST /api/jobs/:code/copy`、`POST /api/jobs/resource-archives/:id/restore`） | | | ✓ | ✓ |
 | 调用扩展 API/CLI 路由（按各自声明的 capability 校验） | ✓ | ✓ | ✓ | ✓ |
 | 启动 test/real 运行、停止运行、重试失败运行 | | ✓ | ✓ | ✓ |
 | 导出作业 | | ✓ | ✓ | ✓ |
@@ -67,6 +69,7 @@ Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token
 | `/api/system/info`、`/api/system/stats`、`GET /api/events` | 内核（`ctx.api`） | 始终可用 |
 | `/api/assets/code`（`GET`/`PUT`/`DELETE`，`read`）、`/api/assets/code/files`（`GET`，`read`） | 内置 `@epscheduler/plugin-assets`（id `assets`） | 可停用且受 `api:assets` 门控；停用期间对所有调用者 404；每个用户只能访问自己的个人作用域 |
 | `/api/jobs*`、`/api/transfer/import/*`、`/webhook/:token`、`/api/webhooks/:token`、`/api/hooks/:token` | 内置 `@epscheduler/plugin-jobs`（id `jobs`，requires `nodes`、`assets`） | 可停用；停用期间 404；`runs` 停用而 `jobs` 启用时公开 webhook 返回 409 `plugin.dependency_unavailable` |
+| `/api/jobs/resource-archives*`、`/api/jobs/:code/resources*`、`POST /api/jobs/:code/copy` | 内置 `@epscheduler/plugin-jobs`（`ctx.jobs` / `ctx.jobResources`） | 可停用且受 `api:jobs` 门控；停用期间 404；静态归档路由先于 `/api/jobs/:code` |
 | `POST /api/jobs/:code/runs`、`/api/runs*` | 内置 `@epscheduler/plugin-runs`（id `runs`，requires `nodes`、`assets`、`jobs`） | 可停用；停用期间对所有调用者 404 |
 | `/api/jobs/:code/backfill*`、`/api/backfills*` | 内置 `@epscheduler/plugin-backfill`（id `backfill`，requires `jobs`、`runs`） | 可停用；停用期间 404；管理器关闭后新建返回 503 `backfill_unavailable` |
 | `/api/alerts*` | 内置 `@epscheduler/plugin-alerts`（id `alerts`，requires 无） | 可停用；停用期间对所有调用者 404 |
@@ -203,6 +206,8 @@ interface JobRevision {
   message: string
   definition: JobDraft
   hostVersion: string
+  /** 发布时作业资源快照的摘要；旧修订为 ""。 */
+  resourcesDigest: string
   /** Provider name -> exact version; installed providers also carry the tarball SHA-256. */
   pluginPins: Record<string, { version: string; sha256?: string }>
   createdAt: string
@@ -229,19 +234,40 @@ interface Issue {
 - `POST /api/jobs` 请求体 `{code, name, description?, group?}` → `JobDetail`。新作业初始为禁用状态，带空图与 manual 调度。
 - `GET /api/jobs/:code` → `JobDetail`。
 - `PUT /api/jobs/:code` 请求体 `JobDraft` → `JobDetail`（仅保存草稿）。
-- `DELETE /api/jobs/:code` → 204。已启用的作业必须先禁用。
+- `DELETE /api/jobs/:code` → 204。已启用的作业必须先禁用；还要求没有活动运行；删除 DB 行前先归档作业草稿/修订资源（审计 `job.resource.archive` 与 `job.delete`）。
 - `POST /api/jobs/:code/validate` 请求体可选 `JobDraft`；校验传入的草稿或已保存的草稿 → `{ok: boolean, issues: Issue[]}`。
-- `POST /api/jobs/:code/publish` 请求体 `{message?: string}` → `JobRevision`。执行校验，创建下一个不可变修订，固定宿主机版本与图/hooks 实际使用的提供方，并清除 dirty 状态。
+- `POST /api/jobs/:code/publish` 请求体 `{message?: string}` → `JobRevision`。执行校验（包括 `job://` 引用），快照草稿作业资源并计算 `resourcesDigest`，原子创建下一个不可变修订与资源行，固定宿主机版本与图/hooks 实际使用的提供方，并清除 dirty 状态。作业资源缺失/非法返回 422 `job_resource_validation_failed`；发布期间草稿变化返回 409 `job_resource_conflict`。
 - `GET /api/jobs/:code/revisions` → `{items: JobRevision[]}`。
-- `POST /api/jobs/:code/rollback` 请求体 `{revNo}` → `JobDetail`；把该修订恢复到草稿中（调用方需再发布使其生效）。
+- `POST /api/jobs/:code/rollback` 请求体 `{revNo}` → `JobDetail`；把该修订定义及其草稿作业资源树恢复到草稿中（调用方需再发布使其生效）。最新已发布修订与其他快照不变；无资源的旧修订会清空草稿资源。`job.rollback` 审计包含 `resourcesDigest`。
 - `POST /api/jobs/:code/enable` / `disable` → `JobDetail`。启用会重新校验当前草稿的调度，非法时返回 422 `validation_failed`（`details.issues` 例如 `invalid_cron`），不启用作业也不设置 `nextRunAt`；通过后仅切换调度开关，不修改修订或草稿。已禁用的作业仍可通过手动或 webhook 运行。
 - `POST /api/jobs/:code/webhook-token/rotate` → `{webhookToken}`（editor）；只有此 create/rotate 响应会一次性返回明文 token。`GET /api/jobs/:code/webhook-token` → `{configured: boolean}`。
 - `POST /webhook/:token`、`POST /api/webhooks/:token` 以及旧版别名 `POST /api/hooks/:token` 会以最新已发布的干净修订启动一次 real 运行，并把请求 JSON 体作为运行参数。Webhook token 是高熵随机值，以哈希形式存储并使用常量时间比较。它们属于能力型秘密：请勿记录包含它们的 URL。enable/disable 调度开关不会禁用 webhook 或手动运行。
-- `GET /api/jobs/:code/export` → `{format: "yaml", yaml, definition}`。
-- `POST /api/transfer/import/preview` 请求体 `{yaml, apply?: boolean}` → `{ok, issues, definition?}`。对于多作业旧版导出，省略 `definition`，并以 `{code, ok, issues, definition?}[]` 返回 `jobs`；仅当每个作业都有效且预览不修改状态时 `ok` 才为 true。
-- `POST /api/transfer/import/apply` 请求体 `{yaml, apply?: boolean}` → 单作业文档返回 `JobDetail`；多作业旧版导出返回 `{jobs: JobDetail[]}`。`apply: false` 对旧版客户端等价于 preview。
+- `GET /api/jobs/:code/export` → 默认仍为 `{format: "yaml", yaml, definition}`。`?include=resources` 返回自包含 bundle `{format: "eps-job-bundle", version: 1, definition, resources: [{path, sha256, bytes, content}]}`，其中 `definition` 不含 `code`；草稿 `job://` 引用缺失/非法返回 409 `job_resource_missing`。export 保持既有 `run` 权限。
+- `POST /api/transfer/import/preview` 接受 `{yaml, apply?: boolean}`、`{yaml, resources}`（数组或 bundle）、`{bundle}`，或直接 bundle 对象加可选 `code` 覆盖 → `{ok, issues, definition?}`。对于多作业旧版导出，省略 `definition`，并以 `{code, ok, issues, definition?}[]` 返回 `jobs`；仅当每个作业都有效、所有 `job://` 引用在提供的资源中可解析且预览不修改状态时 `ok` 才为 true。资源校验 issue 使用 `job_resource_missing` / `invalid_asset_path` / 资源错误码。
+- `POST /api/transfer/import/apply` 接受相同请求体 → 单作业文档返回 201 `JobDetail`，多作业旧版导出返回 `{jobs: JobDetail[]}`。提供资源时创建草稿资源与摘要匹配的导入修订 1 快照；新作业为停用状态，导入绝不覆盖已有作业（409 `conflict`）。`apply: false` 返回 200 并对旧版客户端等价于 preview。
 
 用于 `revisionDirty` 的草稿比较基于归一化后的定义：缺失的可选字段等于其默认值。新增可选字段不得使已发布修订变为 dirty。
+
+### 作业级资源
+
+作业资源在节点/hook 配置中使用显式 `job://<relative-path>` 引用（例如 `job://jobs/etl.py`、`job://scripts/task.py`、`job://files/config.json`）；无前缀路径仍是个人共享资源。`general.code`、`general.script`、`general.file_list` 与 `general.file_read` 接受 `job://`；`general.file_write` 拒绝它（`job_resource_read_only`）；`general.command` 的相对 `cwd` 继续使用共享 `ctx.assets`。测试运行读取草稿树；正式/调度器/webhook/重试/重跑/补数读取最新已发布修订快照；没有资源且没有 `job://` 引用的旧修订记录 `resourcesFrom: "none"`。正式运行引用的快照缺失/损坏返回 409 `job_resource_missing`，绝不回退草稿。`JobRevision.resourcesDigest`、`RunSummary.resourcesDigest` 与 `RunSummary.resourcesFrom` 暴露来源；重跑复用还要求 `resourcesDigest` 相同。存储、限制、生命周期、Web/CLI 与完整错误语义见 [job-resources.zh-CN.md](job-resources.zh-CN.md)。
+
+所有路由要求已认证会话，Cookie 写请求需 CSRF，并属于内置 `jobs` 插件。静态归档路由先于 `/api/jobs/:code` 匹配。
+
+| 方法与路径 | 请求 / 响应 |
+|---|---|
+| `GET /api/jobs/resource-archives`（`read`） | 200 `{items: [{id, jobCode, archivedAt, archivedBy, relativeDir, manifest}]}` |
+| `POST /api/jobs/resource-archives/:id/restore`（`edit`） | 200 `{archiveId, jobCode, resourcesDigest, restoredFiles, restoredRevisions, job}`；恢复后的作业停用且无 webhook token；404 `job_resource_archive_not_found`；409 `job_resource_archive_exists` / `job_resource_missing` |
+| `GET /api/jobs/:code/resources/files`（`read`） | 200 `{items: [{path, bytes, sha256, modifiedAt}], resourcesDigest}`；按路径排序的扁平递归草稿列表 |
+| `GET /api/jobs/:code/resources?path=<path>`（`read`） | 200 `{path, content, sha256, bytes, modifiedAt}`；`path` 必填；404 `job_resource_not_found`、400 `invalid_asset_path`、422 `job_resource_not_text` |
+| `PUT /api/jobs/:code/resources`（`edit`） | 请求体 `{path, content, expectedSha256}`（`null` 仅创建；小写 64 位 hex 仅在匹配当前值时更新）；200 `{path, sha256, bytes, created}`；409 `job_resource_conflict`、400 `invalid_asset_path` / `invalid_request`、413 `job_resource_too_large` / `job_resource_quota_exceeded`、422 `job_resource_not_text`；审计 `job.resource.create` / `job.resource.update` |
+| `DELETE /api/jobs/:code/resources?path=<path>`（`edit`） | 204；`path` 必填；404 `job_resource_not_found`；审计 `job.resource.delete` |
+| `POST /api/jobs/:code/resources/migrate`（`edit`） | 请求体 `{items: [{fromPath, toPath?, expectedSha256?}], rewriteConfig?, dryRun?}`；200 `{dryRun, items: [{fromPath, toPath, action, sha256, bytes}], draft?, resourcesDigest}`；action 为 `create`/`update`/`unchanged`/`would_create`/`would_update`/`unchanged_dry_run`；dryRun 或 `rewriteConfig` 时返回 `draft`；从调用者个人作用域复制且不删除源文件；审计 `job.resource.migrate` |
+| `POST /api/jobs/:code/copy`（`edit`） | 请求体 `{code, name?}`；201 `JobDetail`；把草稿定义与草稿资源复制为停用作业，不含修订/历史/webhook token；409 `job_exists`；审计 `job.copy` |
+| `GET /api/jobs/:code/export?include=resources`（`run`） | 200 `eps-job-bundle` `{format, version: 1, definition, resources: [{path, sha256, bytes, content}]}`；草稿引用缺失/非法返回 409 `job_resource_missing` |
+| `POST /api/transfer/import/preview` / `apply`（`edit`） | 接受 `{yaml}`、`{yaml, resources}`、`{bundle}` 或直接 bundle 加可选 `code`；preview 返回 200，apply 返回 201 `JobDetail`（多作业为 `{jobs}`）；资源创建草稿文件与导入修订 1 快照；作业已存在返回 409 `conflict`；`apply: false` 等同 preview |
+
+资源错误：`invalid_asset_path`（400）、`job_resource_not_found`（404）、`job_resource_conflict`（409）、`job_resource_too_large` 与 `job_resource_quota_exceeded`（413）、`job_resource_not_text`（422）、`job_resource_validation_failed`（422，校验/发布）、`job_resource_missing`（409，正式运行/导出/归档）、`job_asset_not_found`、`job_asset_unavailable`、`job_resource_read_only`（运行期/issue 码）、`job_resource_archive_not_found`（404）、`job_resource_archive_exists`（409）、`job_exists`（409，复制）与 `invalid_request`（400）。审计：`job.resource.create`、`job.resource.update`、`job.resource.delete`、`job.resource.migrate`、`job.copy`、`job.resource.archive`、`job.resource.restore`；均不含文件内容。
 
 ### 作业变量
 
@@ -308,7 +334,7 @@ type RerunScope = "node" | "downstream"
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "retry"`，`rerunOf: null`；test 使用当前草稿，real 要求最新已发布修订干净）。只有 `failed`、`cancelled` 或 `interrupted` 的运行可以重试；`pending` 与 `running` 返回 409。重试在复用条件满足时也复用旧运行已终态节点行，并用 `reused`/`reusedFromRunSeq` 标记。
-- `POST /api/runs/:jobCode/:runSeq/rerun` 请求体 `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "rerun"`，`rerunOf: {jobCode, runSeq, nodeKey, scope}`）。默认 `scope: "downstream"` 重跑目标及其全部传递下游；`scope: "node"` 仅重跑目标节点（下游节点会被复用，并在 Web 中显示陈旧复用提示）。复用旧运行其余已终态节点行（成功的输出，或终态失败/跳过/取消结果原样复制，标记 `reused: true`、`reusedFromRunSeq`）必须同时满足：归一化有效定义与旧运行定义相同、插件 pins 相同、`hostVersion` 相同。若覆盖参数影响了将被复用节点所引用的顶层参数（保守扫描节点配置模板中的 `${params.x}` / `${x}` / `${params}` 引用），则整图重新执行；未被引用的覆盖参数仍允许复用。整图 fresh 回退时所有节点为 `reused: false`、`reusedFromRunSeq: null`。参数按 `defaultParams ← 旧运行参数 ← 覆盖参数` 合并，`secretRef` 重新解析且不可覆盖。test 重跑校验并执行当前草稿，使用重跑用户身份；real 重跑要求最新已发布修订干净、校验宿主版本与插件钉住，并作为修订发布者身份执行。新节点行 `reused: false`、`reusedFromRunSeq: null`；旧响应的缺失值映射为 false/null。错误：400 `invalid_request`（`nodeKey` 缺失/为空、`scope` 非法、`params` 非对象）；404 `run_not_found`、`job_not_found`、`node_not_found`（details `{jobCode, nodeKey}`）；旧运行仍为 `pending`/`running` 时 409 `conflict`（details `{reason: "run_not_terminal", status}`）；测试草稿非法 422 `validation_failed`；变量失败 422 `variable_validation_failed`（见[作业变量](#作业变量)）；runner 关闭中 503 `runner_shutdown`；real 重跑同启动运行返回 `revision_missing`/`revision_dirty`/`host_version_mismatch`/`plugin_version_mismatch`/`plugin_unavailable`。审计动作 `run.rerun`，target 为 `<jobCode>/<newRunSeq>`，details 为 `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo, paramsOverride（覆盖参数键列表）}`。`retryFailed` 仍是独立的 `triggerType: "retry"` 路径，`rerunOf` 为 null。
+- `POST /api/runs/:jobCode/:runSeq/rerun` 请求体 `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "rerun"`，`rerunOf: {jobCode, runSeq, nodeKey, scope}`）。默认 `scope: "downstream"` 重跑目标及其全部传递下游；`scope: "node"` 仅重跑目标节点（下游节点会被复用，并在 Web 中显示陈旧复用提示）。复用旧运行其余已终态节点行（成功的输出，或终态失败/跳过/取消结果原样复制，标记 `reused: true`、`reusedFromRunSeq`）必须同时满足：归一化有效定义与旧运行定义相同、插件 pins 相同、`hostVersion` 相同、`resourcesDigest` 相同。若覆盖参数影响了将被复用节点所引用的顶层参数（保守扫描节点配置模板中的 `${params.x}` / `${x}` / `${params}` 引用），则整图重新执行；未被引用的覆盖参数仍允许复用。整图 fresh 回退时所有节点为 `reused: false`、`reusedFromRunSeq: null`。参数按 `defaultParams ← 旧运行参数 ← 覆盖参数` 合并，`secretRef` 重新解析且不可覆盖。test 重跑校验并执行当前草稿，使用重跑用户身份；real 重跑要求最新已发布修订干净、校验宿主版本与插件钉住，并作为修订发布者身份执行。新节点行 `reused: false`、`reusedFromRunSeq: null`；旧响应的缺失值映射为 false/null。错误：400 `invalid_request`（`nodeKey` 缺失/为空、`scope` 非法、`params` 非对象）；404 `run_not_found`、`job_not_found`、`node_not_found`（details `{jobCode, nodeKey}`）；旧运行仍为 `pending`/`running` 时 409 `conflict`（details `{reason: "run_not_terminal", status}`）；测试草稿非法 422 `validation_failed`；变量失败 422 `variable_validation_failed`（见[作业变量](#作业变量)）；runner 关闭中 503 `runner_shutdown`；real 重跑同启动运行返回 `revision_missing`/`revision_dirty`/`host_version_mismatch`/`plugin_version_mismatch`/`plugin_unavailable`。审计动作 `run.rerun`，target 为 `<jobCode>/<newRunSeq>`，details 为 `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo, paramsOverride（覆盖参数键列表）}`。`retryFailed` 仍是独立的 `triggerType: "retry"` 路径，`rerunOf` 为 null。
 - `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` → `{text: string}`。
 
 运行规则：
@@ -318,6 +344,7 @@ type RerunScope = "node" | "downstream"
 - 启动前，修订实际使用的每个提供方（节点与 hooks）都必须匹配其固定的 version/SHA-256。否则启动返回 409 `plugin_version_mismatch` 或 `plugin_unavailable`；已安装但未使用的插件不受影响。
 - real 运行还会检查记录的 `hostVersion` 主版本。不同的主版本会以 `host_version_mismatch` 拒绝；minor/patch 差异允许，仅为可追溯性记录。
 - 启动、重试与重跑在创建运行前按作业 `variableDefs` 校验合并后的参数（见[作业变量](#作业变量)）；失败返回 422 `variable_validation_failed` 与 `details.variables`。
+- 作业资源来源：测试运行与测试重试使用草稿（`resourcesFrom: "draft"`，摘要来自 `job_resources`）；正式运行及其重试/重跑/补数使用最新已发布修订快照（`resourcesFrom: "revision"`；重试/重跑沿用既有“最新已发布修订”规则，而非旧运行修订）；没有资源且没有 `job://` 引用的旧修订使用 `resourcesFrom: "none"` 与摘要 `""`。正式运行引用的快照缺失或损坏返回 409 `job_resource_missing`，绝不回退到草稿或个人文件。
 - runner 关闭时（`closed`）新运行返回 503 `runner_shutdown`；活动运行以 shutdown 原因中止。
 - 取消对进程内节点代码通过 `AbortSignal` 协作完成，对子进程节点会杀死进程树。启动时遗留为 `running`/`pending` 的运行会变为 `interrupted`。
 
@@ -338,7 +365,13 @@ interface RunSummary {
   parentJobCode: string | null
   parentRunSeq: number | null
   parentNodeKey: string | null
+  /** 本次运行使用的作业资源树摘要；没有资源时为 ""。 */
+  resourcesDigest: string
+  /** 运行时资源来源：draft（测试）、revision 快照（正式）或 none。 */
+  resourcesFrom: RunResourcesFrom
 }
+
+type RunResourcesFrom = "draft" | "revision" | "none"
 
 interface NodeRun {
   nodeKey: string
@@ -386,7 +419,7 @@ interface NodeArtifact {
 
 ## 批量运行
 
-批量运行（界面标签「批量运行」；路由仍为 `/api/backfills*`，插件/服务/触发标识仍为 `backfill`）由内置 `@epscheduler/plugin-backfill` 插件管理（`ctx.backfill`；`GET` 使用 `read`，plan/创建/取消使用 `run`）。记录与明细持久化到 SQLite 表 `backfill_records` 与 `backfill_items`（启动时幂等建表；不新增 migration 版本，`schema_migrations` 仍为 `[1, 2, 3]`）。`params_json` 只保存 masked 公开参数快照（`secretRef`/敏感值为 `'***'` 或不存，不持久化明文密钥）。DB 在保留策略内保留全部记录（不因 50 条窗口删除），而 `Backfill.list()` / `GET /api/backfills` 仍返回最近 50 条、最新在前，`get(id)` / `GET /api/backfills/:id` 仍可回查更早记录。每次状态变化/终态在事务内 upsert 记录并重建 items；持久化失败只记日志不崩溃。该插件可独立停用（requires `jobs`、`runs`）；停用期间路由 404，管理器关闭后新建批次返回 503 `backfill_unavailable`。
+批量运行（界面标签「批量运行」；路由仍为 `/api/backfills*`，插件/服务/触发标识仍为 `backfill`）由内置 `@epscheduler/plugin-backfill` 插件管理（`ctx.backfill`；`GET` 使用 `read`，plan/创建/取消使用 `run`）。记录与明细持久化到 SQLite 表 `backfill_records` 与 `backfill_items`（启动时幂等建表；backfill 本身不新增 migration 版本，migration v4 新增作业资源后 `schema_migrations` 包含 `[1, 2, 3, 4]`）。`params_json` 只保存 masked 公开参数快照（`secretRef`/敏感值为 `'***'` 或不存，不持久化明文密钥）。DB 在保留策略内保留全部记录（不因 50 条窗口删除），而 `Backfill.list()` / `GET /api/backfills` 仍返回最近 50 条、最新在前，`get(id)` / `GET /api/backfills/:id` 仍可回查更早记录。每次状态变化/终态在事务内 upsert 记录并重建 items；持久化失败只记日志不崩溃。该插件可独立停用（requires `jobs`、`runs`）；停用期间路由 404，管理器关闭后新建批次返回 503 `backfill_unavailable`。
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
@@ -737,7 +770,7 @@ CLI 命令 `accounts` 与节点定义会生成 `web:accounts`、`api:accounts`�
   的节点组件在 `/api/nodetypes` 中隐藏、`/api/nodetypes/:code` 返回 404，图校验在
   validate、publish 与测试运行中报告 `node_type_unknown`。启用组件立即恢复对应接口面。
   组件停用是可用性门控而非沙箱：父插件保持加载。停用节点组件受上述占用检查保护，其他
-  组件在停用依赖方后可独立停用。除 v1–v3 外不新增 migration。
+  组件在停用依赖方后可独立停用。migration v4 新增作业资源表/列；组件状态本身仍使用 v3。
 
 插件级启停同样遵守组件依赖。停用插件时，若存在活动插件依赖它（`dependents`）或其它活动
 插件的启用组件依赖其任一组件（`componentDependents: [{plugin, component}]`），返回 409
@@ -993,7 +1026,7 @@ code/script 节点与代码资产 API，而不是所有资产消费者。资产�
 `.legacy-assets-migrated-v1` 与残留的 `.eps-asset-write-*.tmp` 临时文件；符号链接、非普通
 文件、不安全/不可读条目跳过；目标已存在的文件绝不覆盖。即使部分复制失败，尝试后仍会写入
 标记文件，后续启动不会重复复制或复活已删除的副本。旧文件保留在磁盘上，但个人 API 绝不从
-基础根目录提供文件；启动时记录汇总日志。不新增数据库迁移。
+基础根目录提供文件；启动时记录汇总日志。这一旧文件复制步骤本身不新增数据库迁移（migration v4 用于作业资源）。
 
 ### 在线代码编辑
 
@@ -1117,6 +1150,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 - **出站 HTTP 按设计不受限。** `general.http_request` 与插件可以访问回环地址、私网与元数据端点，因为私有集成需要如此。只有受信任的 editor 才能编写此类节点；请在受控网络中运行本服务。v1 不提供 SSRF 允许/拒绝列表。`general.http_request` 支持通过 `ctx.secrets` 解析的 `auth`，并用 `max_response_bytes` 限制响应体（默认 10,000,000 字节，最大 500,000,000）；超限响应会中止读取而不是继续缓冲。插件安装本身仅限于规范的 GitHub HTTPS URL（或 admin 提供的本地 bundle）。
 - **秘密引用。** `secret://name`、`secret:name` 与裸 `name` 都解析到同一个逻辑键。解析顺序为内存覆盖（`ctx.secrets.set`）> 按注册顺序的已注册 `SecretProvider` > 环境变量 `EPS_SECRET_<NORMALIZED_NAME>`（大写，连续的非字母数字字符转为 `_`）；抛错的 provider 被跳过，后续 provider/环境变量仍可解析。值绝不会被持久化。节点的 `output` 与错误消息不会自动脱敏；节点日志会擦除解析后的 `secretRef` 字符串，读取面/审计按[作业变量](#作业变量)的说明掩码。不得把输出、日志或错误消息视作秘密存储。
 - **插件扩展。** 插件可以通过 `web/` 目录提供同源 Web 页面，以当前登录用户的会话加载在 iframe 中，并可注册扩展 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令、设置分区与 slots。内置插件还可以通过 `ctx.extensions.registerHostRoute` 注册完整宿主路由（`/api/*` 与公共 `/webhook/*`）；宿主强制认证、声明的 capability 或 `public` 访问，以及 Cookie 认证写请求的 CSRF 校验，并且只对活动插件提供资源、执行严格的路径与符号链接检查。插件 Web 页面、slots 与编译进控制台的内置页面都与其服务端代码处于同一信任级别；插件设置分区与带页面的 slot 是嵌入同一沙箱 iframe 的插件 Web 页面，遵循相同的信任规则。`GET /api/ext/slots` 列出 slot（匿名 401，所有已认证角色 `read`）；带页面的 slot 在 owner 非活动、引用页面/组件缺失或停用，或页面/槽位 `roles` 白名单排除调用者时隐藏（空数组=所有已认证角色；admin 不绕过）；owner 清理、停用或卸载、引用页面注销或 disposer 运行时会移除 slot。`GET /api/ext/settings` 向每个已认证角色（匿名 401）暴露活动插件中由启用 Web 页面组件承载的设置分区元数据；只应安装受信任的插件。
+- **作业资源。** 作业资源路由遵循作业 `read`/`edit` 权限而非个人文件所有权；admin 不能绕过作业作用域。已发布快照读取只读；`general.file_write` 拒绝 `job://`（`job_resource_read_only`），正式运行在引用快照缺失时绝不回退到当前草稿（`job_resource_missing`）。路径穿越、符号链接逃逸、文件/目录冲突、配额（2,000 文件、512 KiB/文件、32 MiB/作业、12 段、240 字符）与不安全文件名均失败关闭；审计记录/日志只含路径、哈希与数量，绝不含内容。归档/恢复后的作业停用且不恢复 webhook token；覆盖已有 code 的恢复被拒绝。
 - **插件目录可见性。** `GET /api/plugins` 对每个已认证角色可读，返回内容包含 `source`、`error`、权限、节点元数据以及 `components`（id、label 与状态）。不要把密钥或敏感配置写入插件元数据、组件 label、设置分区 title/description 或错误文本；只在受控部署中安装受信任的插件。
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。
@@ -1132,7 +1166,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 |---|---|
 | 旧版 YAML 导出（`jobs:[{schema_version,job,graph}]`） | 由导入 preview/apply 端点接受；snake_case 映射为 camelCase，节点 code 与 `nodeKey` 名称保持不变 |
 | `POST /api/hooks/:token` 与 `POST /webhook/:token` | 保留（相同 token 语义；token 以哈希存储） |
-| `POST /api/transfer/import/preview` / `apply` | 保留，请求体接受 `{yaml, apply?}`；`apply:false` 按 preview 处理 |
+| `POST /api/transfer/import/preview` / `apply` | 保留；`{yaml}` 原样接受，另支持 `{yaml, resources}`、`{bundle}` 或直接 `eps-job-bundle` 对象加可选 `code`；`apply:false` 按 preview 处理 |
 | `POST /api/transfer/export`、作业 diff/params/duplicate/lock、代码资产编辑器、WebSocket `/ws/events`、`/api/agent-guide`、`/llms.txt`、`/api/system/settings` | 不属于 v1；请清点所有调用方，并在切流前迁移到 CLI/REST 契约 |
 | Cookie/CSRF 头名称、snake_case 字段与 FastAPI 错误形状 | 已变更；客户端必须使用本契约 |
 

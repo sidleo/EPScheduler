@@ -23,7 +23,7 @@
 
 | 服务 | 归属 | 职责 |
 |---|---|---|
-| `ctx.db` | 内核 | SQLite 连接、事务辅助与迁移（v1 初始模式、v2 内置插件状态） |
+| `ctx.db` | 内核 | SQLite 连接、事务辅助与迁移（v1 初始模式、v2 内置插件状态、v3 组件状态、v4 作业资源） |
 | `ctx.events` | 内核 | `GET /api/events` 上面向运行、节点、日志与插件更新的服务端事件（SSE）扇出 |
 | `ctx.audit` | 内核 | 带密钥脱敏的仅追加审计记录 |
 | `ctx.auth` | 内核 | 用户、会话、口令哈希、RBAC 与 CSRF 校验；`/api/auth/*` |
@@ -34,6 +34,7 @@
 | `ctx.assets` | `@epscheduler/plugin-assets`（内置 assets） | `EPS_ASSETS_DIR` 下的旧版共享资产作用域，以及用于代码/脚本编辑、文件管理与运行时执行的按用户个人作用域（`users/<userId>/`） |
 | `ctx.graph` | `@epscheduler/plugin-jobs`（内置 jobs） | 图归一化、作业变量/引用分析及校验（含 secretRef 规则） |
 | `ctx.jobs` | `@epscheduler/plugin-jobs`（内置 jobs） | 作业、草稿、不可变修订、发布与版本钉住 |
+| `ctx.jobResources` | `@epscheduler/plugin-jobs`（内置 jobs；核心 `eps-job-resources` 插件） | 作业级资源草稿、不可变修订快照、归档、只读 `JobAssetsService` 解析器与每作业异步互斥锁（见 [job-resources.zh-CN.md](job-resources.zh-CN.md)） |
 | `ctx.secrets` | 内核（根引导） | `SecretsService`：内存覆盖（`set`/`delete`）> 按注册顺序的 `SecretProvider` > `EPS_SECRET_*` 环境变量；provider 抛错被跳过，重复 id 返回 409 `secret_provider_conflict`。节点/钩子只收到冻结只读 `SecretReader`（`get`/`has`/`require`）；值永不进入存储、日志或审计 |
 | `ctx.triggers` | 内核（根引导） | Trigger provider 注册表（`TriggerProvider` SPI：`registerProvider`/`list`）；挂载时启动，已启动时注册的 provider 立即启动，关闭/disposer 时按注册逆序停止活动 provider 并容忍失败；重复 id 返回 409 `trigger_provider_conflict`；provider 通过 `ctx.runner.startRun` 以 `triggerType: "plugin"` 启动运行 |
 | `ctx.process` | 内核（根引导） | 有界子进程执行与进程树终止；由组合根加载，独立于可停用的 runs 插件 |
@@ -174,7 +175,7 @@ enable/disable/rollback/remove 返回 409 `plugin.builtin_readonly`；`canDisabl
 `canDisable: true` 的组件写状态，`canDisable: false` 的组件保持启用并忽略已存状态）。
 父插件停用保留组件记录，重新启用或重启后重新应用已保存状态；切换组件绝不卸载父插件；
 推断的扩展组件在 owner 活跃（外部或内置 fiber 已加载）时以实时注册刷新，新集合（包括
-空集合）覆盖缓存，升级/回滚不会残留幽灵组件；非活跃 owner 保留最近缓存。v3 之后不再新增
+空集合）覆盖缓存，升级/回滚不会残留幽灵组件；非活跃 owner 保留最近缓存。migration v4 新增作业资源表/列；组件门控本身仍使用 v3。
 migration。
 默认静态 Web 组件为 assets `web:files`（「文件管理」）、jobs `web:jobs`/`web:job-editor`、
 runs `web:runs`/`web:run-detail`、backfill `web:batch-runs`/`api:backfill`、alerts
@@ -211,7 +212,8 @@ settings `web:settings` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API
   路由，并声明 `web:files`（文件管理，requires `api:assets`）。
 - `@epscheduler/plugin-jobs`（id `jobs`，显示名「作业管理」，order 30，
   `canDisable: true`，`requires: ['nodes', 'assets']`）— `jobsFeaturePlugin` 组件；
-  提供 `ctx.graph` 与 `ctx.jobs`，注册作业、修订、导入导出与公开 webhook 宿主路由。
+  提供 `ctx.graph`、`ctx.jobs` 与 `ctx.jobResources`，注册作业、修订、作业资源、复制、归档、
+  导入导出与公开 webhook 宿主路由（静态归档路由先于 `/api/jobs/:code`）。
 - `@epscheduler/plugin-runs`（id `runs`，显示名「运行与历史」，order 40，
   `canDisable: true`，`requires: ['nodes', 'assets', 'jobs']`）— `runsFeaturePlugin`
   组件；提供 `ctx.runner`，注册 `POST /api/jobs/:code/runs` 与 `/api/runs*`，声明
@@ -274,15 +276,18 @@ SQLite 是作业定义、修订、运行、用户与已安装插件的唯一事�
 v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`），用于保存
 可停用内置插件的启停状态；v3 创建 `plugin_component_state`（`plugin_name`、
 `component_id`、`enabled` CHECK 0/1、`updated_at`，主键
-`(plugin_name, component_id)`），用于保存组件级状态。迁移是幂等的：旧数据库中 v2 名称若为
-旧的 "user accounts"、v3 名称若为旧的 "account providers"，都会在原地改标签并补齐表，
-旧账号/提供方表保持原样。
+`(plugin_name, component_id)`），用于保存组件级状态；v4 新增 `job_resources`、
+`job_resource_revisions`、`job_resource_archives`、`job_revisions.resources_digest`
+与 `runs.resources_digest`/`resources_from`，用于作业级资源。迁移是幂等的：旧数据库中 v2
+名称若为旧的 "user accounts"、v3 名称若为旧的 "account providers"，都会在原地改标签并
+补齐表，旧账号/提供方表保持原样。
 运行记录还保存可为空的 `parent_job_code`、`parent_run_seq` 与 `parent_node_key` 列，
 用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
-模式兼容步骤，`schema_migrations` 仍为 `[1, 2, 3]`，历史运行的父字段读回为 `null`。
+模式兼容步骤，`schema_migrations` 包含 `[1, 2, 3, 4]`，历史运行的父字段读回为 `null`。
 
 批量运行记录与明细持久化到 SQLite（`backfill_records` 与 `backfill_items`，启动时幂等建表；
-不新增 migration 版本，`schema_migrations` 仍为 `[1, 2, 3]`），`params_json` 只保存 masked
+backfill 本身不新增 migration 版本，migration v4 新增作业资源后 `schema_migrations` 包含
+`[1, 2, 3, 4]`），`params_json` 只保存 masked
 公开参数快照。每次状态变化/终态在事务内写入记录并重建 items（持久化失败只记日志，不崩溃）。
 DB 保留全部记录；`Backfill.list()`/`GET /api/backfills` 仍返回最近 50 条、最新在前，
 `get(id)` 可回查更早的持久化记录。启动时先恢复仍为 `running` 的批次：整批成为 `failed`，
@@ -353,17 +358,29 @@ failed/disabled；
 运行器还会在修订上记录宿主版本。宿主主版本变化会阻断真实运行，
 直到作业被重新校验并重新发布；宿主次版本与补丁版本变化只被记录，允许继续运行。
 
-测试运行执行当前草稿，不要求已发布修订；其 `revisionNo` 为 null。
-真实、定时与 webhook 运行执行最新已发布修订，并要求草稿不脏。
-比较存储的修订与草稿时使用归一化后的定义，因此新增带默认值的可选字段
-不得把既有修订标记为脏。
+作业资源位于 `EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`，被 `.gitignore`
+忽略）：`jobs/<jobCode>/draft`、`jobs/<jobCode>/revisions/<revNo>` 与
+`archive/<jobCode>-<archiveId>`。`job_resources` 与 `job_resource_revisions` 保存元数据/
+SHA-256 行，`job_resource_archives` 保存删除 manifest。限制为每作业 2,000 文件、单文件
+512 KiB、32 MiB、12 段路径与 240 字符；内容为严格 UTF-8 文本且无 NUL，拒绝符号链接/不安全
+路径。每作业 FIFO 异步互斥锁串行化资源编辑、草稿保存、migrate、publish、rollback、remove、
+copy 与 import；启动清理残留暂存目录与孤儿草稿作用域。快照摘要使用按路径排序的
+`<path>\0<sha256>\n` 行，空资源使用空输入摘要。完整 API 与生命周期见
+[job-resources.zh-CN.md](job-resources.zh-CN.md)。
+
+测试运行执行当前草稿，不要求已发布修订；其 `revisionNo` 为 null；测试重试使用草稿并记录
+`resourcesFrom: "draft"`。真实、定时与 webhook 运行执行最新已发布修订，并要求草稿不脏；
+它们的重试、重跑与补数同样使用最新已发布修订快照（`resourcesFrom: "revision"`），而非旧运行
+修订。没有资源且没有 `job://` 引用的旧修订使用 `resourcesFrom: "none"`。引用快照缺失或损坏
+返回 409 `job_resource_missing`，绝不回退到草稿。比较存储的修订与草稿时使用归一化后的定义，
+因此新增带默认值的可选字段不得把既有修订标记为脏。
 
 按节点重跑（`POST /api/runs/:jobCode/:runSeq/rerun`）在旧运行模式下创建
 `triggerType: "rerun"` 的新运行（`RunDetail.rerunOf = {jobCode, runSeq, nodeKey, scope}`）；
 `retryFailed` 仍为独立的 `triggerType: "retry"` 路径且 `rerunOf: null`。默认
 `scope: "downstream"` 重跑目标及全部传递下游；`scope: "node"` 仅重跑目标并复用下游节点
-（Web 显示陈旧复用提示）。其余来自旧运行的已终态节点行只有在归一化有效定义、插件 pins
-与 `hostVersion` 全部相同时才原样复制（`NodeRun.reused = true`、`reusedFromRunSeq` = 旧
+（Web 显示陈旧复用提示）。其余来自旧运行的已终态节点行只有在归一化有效定义、插件 pins、
+`hostVersion` 与 `resourcesDigest` 全部相同时才原样复制（`NodeRun.reused = true`、`reusedFromRunSeq` = 旧
 runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（保守扫描节点配置模板中的
 `${params.x}` / `${x}` / `${params}`），整图重新执行；未使用的覆盖参数保留复用。fresh
 节点为 `reused: false`、`reusedFromRunSeq: null`。参数合并为 `defaultParams ← 旧运行参数
@@ -471,8 +488,11 @@ referrer）在 iframe 中嵌入被引用页面；宿主不在 iframe 之外执�
 批量运行、扩展页面/slot 规范化、`isRunStatus`/`isTriggerType` 等），不再重复校验逻辑。
 
 **文件管理**页面（`/files`，导航顺序 35）由 `assets` 内置插件通过组件 `web:files`
-（requires `api:assets`）提供，对所有已认证角色可见。它只列出当前用户的个人文件，并按用户
-逻辑路径自动推导的目录树浏览（例如 `jobs/a.py`、`jobs/sub/b.js`、`scripts/c.ts`、
+（requires `api:assets`）提供，对所有已认证角色可见。它有两个顶层作用域：**作业资源**
+（按作业隔离的资源；写操作需要 `edit`，因此 viewer/operator 可浏览作业但看不到上传/编辑/
+删除；作业作用域先列出作业，再浏览各作业的目录树，支持任意安全 UTF-8 文本扩展名）与
+**我的共享**（个人文件；沿用既有目录树浏览与上传/编辑/删除规则）。个人目录树由逻辑路径
+推导（例如 `jobs/a.py`、`jobs/sub/b.js`、`scripts/c.ts`、
 `files/x.py`）：根目录只显示顶层目录以及无 `/` 的根级文件；进入目录后只显示该目录的直接
 子目录与直接文件，支持最多 12 段路径的嵌套，不递归平铺。目录优先于文件；目录按名称升序，
 文件按文件名升序。目录行显示文件夹图标、名称按钮、完整路径、类型「文件夹」、递归
@@ -568,6 +588,11 @@ retry-failed）使用最新已发布修订的发布者（`created_by`），与�
 或作用域不可用时绝不回退到旧版/共享资产。若发布者已被删除或没有有效用户身份，作用域
 不可用：resolve/read/write/delete 抛出 403 `asset_owner_unavailable`，列表为空，运行安全
 失败。测试运行看不到其他用户的文件。
+
+作业级资源使用独立根目录/解析器（`job://`、`JobAssetsService`、`EPS_JOB_RESOURCES_DIR`），
+不改变个人 `ctx.assets` 的解析；见 [job-resources.zh-CN.md](job-resources.zh-CN.md)。
+`general.file_write` 保持仅个人作用域并拒绝 `job://`；`general.command` 继续使用共享
+`ctx.assets`。
 
 代码资产端点为 `GET`/`PUT`/`DELETE /api/assets/code` 与 `GET /api/assets/code/files`，均为
 `read` 权限：每种已认证角色都只能管理自己的文件；匿名 401，Cookie PUT/DELETE 需要 CSRF，
@@ -685,6 +710,10 @@ GitHub 凭据来自服务器环境（`EPS_GITHUB_TOKEN`）或
 主动/主动（active/active）或分布式调度器。已启用 SQLite WAL 与
 busy timeout；调度器以事务方式认领到期工作，因此第二个进程
 仍不是受支持的部署方式。
+
+`EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`）必须与 `EPS_DATA_DIR` 一起备份与
+部署；它被 `.gitignore` 忽略，绝不放入受版本控制目录。升级时 migration v4 幂等应用，已有
+个人文件不受影响。
 
 部分内部部署主机没有 GitHub 出口。因此
 插件安装还支持在联网机器上创建离线包

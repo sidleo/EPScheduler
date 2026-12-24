@@ -1,9 +1,10 @@
 import { appendFile, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { TextDecoder } from 'node:util'
+import { isJobAssetRef, JobAssetError, parseJobAssetRef } from '@epscheduler/sdk'
 import type { AssetsService, DryRunResult, Issue, NodeDefinition, NodeExecutionContext } from '@epscheduler/sdk'
 import { CATEGORY, NODE_VERSION, PLUGIN_META } from './meta.js'
-import { errorMessage, isPlainObject, isSafeAssetRelativePath } from './util.js'
+import { errorMessage, isPlainObject, isSafeAssetRelativePath, isSafeResourcePath, rejectJobAssetWrite, resolveConfiguredDirectory } from './util.js'
 
 type FileFormat = 'text' | 'json' | 'csv' | 'jsonl'
 
@@ -37,6 +38,26 @@ async function readFileChecked(assets: AssetsService, relPath: string, maxBytes:
   if (!info.isFile()) throw new Error(`path 不是普通文件: ${relPath}`)
   if (info.size > maxBytes) throw new Error(`文件过大: ${relPath} 大小 ${info.size} 字节，超过 max_bytes ${maxBytes}`)
   return { absolute: real, buffer: await readFile(real) }
+}
+
+async function readConfiguredFile(
+  ctx: Pick<NodeExecutionContext<any>, 'userAssets' | 'assets' | 'jobAssets' | 'jobCode'>,
+  relPath: string,
+  maxBytes: number,
+): Promise<{ absolute: string; buffer: Buffer }> {
+  if (!isJobAssetRef(relPath)) return readFileChecked(assetScope(ctx), relPath, maxBytes)
+  const rel = parseJobAssetRef(relPath)
+  if (!ctx.jobAssets) throw new JobAssetError('job_asset_unavailable', `job:// resource requested but no job resource scope is available for this run`)
+  const absolute = ctx.jobAssets.resolve(rel)
+  try {
+    const info = await stat(absolute)
+    if (!info.isFile()) throw new JobAssetError('job_asset_not_found', `job asset "${rel}" is not a regular file`)
+    if (info.size > maxBytes) throw new Error(`文件过大: ${relPath} 大小 ${info.size} 字节，超过 max_bytes ${maxBytes}`)
+    return { absolute, buffer: await readFile(absolute) }
+  } catch (error) {
+    if (error instanceof JobAssetError) throw error
+    throw new JobAssetError('job_asset_not_found', `job asset "${rel}" was not found`)
+  }
 }
 
 function decodeUtf8Strict(buffer: Buffer, relPath: string): string {
@@ -131,6 +152,7 @@ function buildJsonlAppendChunk(prepared: PreparedWrite, existingText: string): s
 }
 
 async function writeFileChecked(assets: AssetsService, relPath: string, prepared: PreparedWrite, overwrite: boolean): Promise<{ path: string; bytesWritten: number }> {
+  rejectJobAssetWrite(relPath)
   if (!isSafeAssetRelativePath(relPath)) throw new Error(`path 必须是个人资源目录下的安全相对路径: ${String(relPath)}`)
   const root = await checkedRoot(assets)
   const { parent, name } = await prepareParentDirectory(root, relPath)
@@ -296,7 +318,7 @@ export const fileListNode: NodeDefinition<any, any> = {
     const issues: Issue[] = []
     const push = (message: string, field?: string): void => { issues.push({ level: 'error', code: 'invalid-file-list-config', message, nodeKey: 'general.file_list', scope: 'node', ...(field ? { field } : {}) } as Issue) }
     if (config.dir !== undefined && typeof config.dir !== 'string') push('dir 必须是字符串', 'dir')
-    if (typeof config.dir === 'string' && config.dir.trim() !== '' && !isSafeAssetRelativePath(config.dir.trim())) push('dir 必须是个人资源目录下的安全相对路径', 'dir')
+    if (typeof config.dir === 'string' && config.dir.trim() !== '' && !isSafeResourcePath(config.dir.trim())) push('dir 必须是个人或 job:// 资源目录下的安全相对路径', 'dir')
     if (config.recursive !== undefined && typeof config.recursive !== 'boolean') push('recursive 必须是布尔值', 'recursive')
     if (config.max_entries !== undefined && (!Number.isInteger(config.max_entries) || config.max_entries < 1 || config.max_entries > 10000)) push('max_entries 必须是 1–10000 的整数', 'max_entries')
     return issues
@@ -308,17 +330,33 @@ export const fileListNode: NodeDefinition<any, any> = {
     if (config.max_entries !== undefined && (!Number.isInteger(config.max_entries) || config.max_entries < 1 || config.max_entries > 10000)) {
       throw new Error('max_entries 必须是 1–10000 的整数')
     }
-    const assets = assetScope(ctx)
-    const root = await checkedRoot(assets)
     const dir = typeof config.dir === 'string' ? config.dir.trim() : ''
-    if (dir !== '' && !isSafeAssetRelativePath(dir)) throw new Error('dir 必须是个人资源目录下的安全相对路径')
     const recursive = config.recursive === true
     const maxEntries = typeof config.max_entries === 'number' ? config.max_entries : 1000
+    const jobDir = isJobAssetRef(dir)
+    let root: string
     let dirReal: string
-    try { dirReal = await realpath(dir === '' ? root : join(root, dir)) } catch (error) { throw new Error(`目录不存在或不可访问: ${dir || '(根目录)'} (${errorMessage(error)})`) }
-    if (!inside(root, dirReal)) throw new Error(`dir 不能指向个人资源目录之外: ${config.dir}`)
+    let displayDir: string
+    let prefixPath: string
+    if (jobDir) {
+      const target = resolveConfiguredDirectory(ctx, dir, false)
+      root = await realpath(target.root)
+      // Resolve the root too (macOS /var -> /private/var) so the containment check compares real paths.
+      dirReal = await realpath(target.dir)
+      displayDir = `job://${parseJobAssetRef(dir)}`
+      prefixPath = parseJobAssetRef(dir)
+    } else {
+      if (dir !== '' && !isSafeAssetRelativePath(dir)) throw new Error('dir 必须是个人资源目录下的安全相对路径')
+      const assets = assetScope(ctx)
+      root = await checkedRoot(assets)
+      displayDir = dir || '(根目录)'
+      prefixPath = dir
+      try { dirReal = await realpath(dir === '' ? root : join(root, dir)) } catch (error) { throw new Error(`目录不存在或不可访问: ${displayDir} (${errorMessage(error)})`) }
+      if (!inside(root, dirReal)) throw new Error(`dir 不能指向个人资源目录之外: ${config.dir}`)
+    }
     const info = await stat(dirReal)
     if (!info.isDirectory()) throw new Error(`dir 不是目录: ${config.dir}`)
+    if (!inside(root, dirReal)) throw new Error(`dir 不能指向资源目录之外: ${config.dir}`)
     const files: Array<Record<string, unknown>> = []
     let truncated = false
     const walk = async (absolute: string, prefix: string): Promise<void> => {
@@ -341,10 +379,10 @@ export const fileListNode: NodeDefinition<any, any> = {
         }
       }
     }
-    await walk(dirReal, dir === '' ? '' : relative(root, dirReal).split(sep).join('/'))
+    await walk(dirReal, jobDir ? prefixPath : dir === '' ? '' : relative(root, dirReal).split(sep).join('/'))
     files.sort((a, b) => String(a.path).localeCompare(String(b.path)))
     if (files.length > maxEntries) files.length = maxEntries
-    ctx.logger.info(`列出个人资源目录 ${dir || '(根目录)'}：${files.length} 个条目${truncated ? '（已达到 max_entries 上限，结果已截断）' : ''}`)
+    ctx.logger.info(`列出${jobDir ? '作业' : '个人'}资源目录 ${displayDir}：${files.length} 个条目${truncated ? '（已达到 max_entries 上限，结果已截断）' : ''}`)
     return { files, count: files.length }
   },
 }
@@ -364,7 +402,7 @@ export const fileReadNode: NodeDefinition<any, any> = {
   validate(config: any) {
     const issues: Issue[] = []
     const push = (message: string, field?: string): void => { issues.push({ level: 'error', code: 'invalid-file-read-config', message, nodeKey: 'general.file_read', scope: 'node', ...(field ? { field } : {}) } as Issue) }
-    if (!isSafeAssetRelativePath(config.path)) push('path 必须是个人资源目录下的安全相对路径', 'path')
+    if (!isSafeResourcePath(config.path)) push('path 必须是个人或 job:// 资源目录下的安全相对路径', 'path')
     if (!['text', 'json', 'csv', 'jsonl'].includes(config.format ?? 'text')) push('format 只支持 text、json、csv、jsonl', 'format')
     if (!isValidCsvDelimiter(config.csv_delimiter ?? ',')) push('csv_delimiter 必须是单个字符且不能是引号、换行或 NUL', 'csv_delimiter')
     if (config.max_bytes !== undefined && (!Number.isInteger(config.max_bytes) || config.max_bytes < 1 || config.max_bytes > 50000000)) push('max_bytes 必须是 1–50000000 的整数', 'max_bytes')
@@ -379,7 +417,7 @@ export const fileReadNode: NodeDefinition<any, any> = {
       throw new Error('max_bytes 必须是 1–50000000 的整数')
     }
     const maxBytes = typeof config.max_bytes === 'number' ? config.max_bytes : 5_000_000
-    const { buffer } = await readFileChecked(assetScope(ctx), config.path, maxBytes)
+    const { buffer } = await readConfiguredFile(ctx, config.path, maxBytes)
     const rawText = decodeUtf8Strict(buffer, config.path)
     const text = rawText.replace(/^\uFEFF/, '')
     const size = buffer.length
@@ -422,7 +460,9 @@ export const fileWriteNode: NodeDefinition<any, any> = {
   validate(config: any) {
     const issues: Issue[] = []
     const push = (message: string, field?: string): void => { issues.push({ level: 'error', code: 'invalid-file-write-config', message, nodeKey: 'general.file_write', scope: 'node', ...(field ? { field } : {}) } as Issue) }
-    if (!isSafeAssetRelativePath(config.path)) push('path 必须是个人资源目录下的安全相对路径', 'path')
+    if (isJobAssetRef(config.path)) {
+      issues.push({ level: 'error', code: 'job_resource_read_only', message: 'job_resource_read_only: job:// 作业资源只读，节点不能写入；请改用个人资源路径', nodeKey: 'general.file_write', scope: 'node', field: 'path' } as Issue)
+    } else if (!isSafeAssetRelativePath(config.path)) push('path 必须是个人资源目录下的安全相对路径', 'path')
     if (!['text', 'json', 'csv', 'jsonl'].includes(config.format ?? 'text')) push('format 只支持 text、json、csv、jsonl', 'format')
     if (config.content === undefined || config.content === null) push('content 不能为空', 'content')
     if (config.append !== undefined && typeof config.append !== 'boolean') push('append 必须是布尔值', 'append')
@@ -460,6 +500,7 @@ function normalizeWriteColumns(raw: unknown): string[] {
 }
 
 function prepareWrite(config: any): PreparedWrite {
+  rejectJobAssetWrite(config.path)
   const format = (config.format ?? 'text') as FileFormat
   if (!['text', 'json', 'csv', 'jsonl'].includes(format)) throw new Error(`不支持的格式: ${String(format)}`)
   const append = config.append === true

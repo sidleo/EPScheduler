@@ -42,6 +42,12 @@ async function getAssetViaApi(request: APIRequestContext, token: string, path: s
   return res.json()
 }
 
+async function getJobResourceViaApi(request: APIRequestContext, token: string, code: string, path: string): Promise<any> {
+  const res = await request.get(`/api/jobs/${code}/resources?path=${encodeURIComponent(path)}`, { headers: bearer(token) })
+  expect(res.status(), await res.text()).toBe(200)
+  return res.json()
+}
+
 test.describe('在线代码编辑（真实隔离后端）', () => {
   test('general.code：新建 jobs/<key>.py → 保存回填 → 校验发布真实运行 → 重开内容保留 → Ctrl+S 修改保存并生效', async ({ page, request }) => {
     const token = await apiLogin(request)
@@ -83,7 +89,7 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
     await expect(page.getByTestId('asset-editor-content')).toBeEditable({ timeout: 10_000 })
     await page.getByTestId('asset-editor-content').fill(content1)
 
-    const save1 = page.waitForResponse((r) => r.url().endsWith('/api/assets/code') && r.request().method() === 'PUT')
+    const save1 = page.waitForResponse((r) => r.url().endsWith(`/api/jobs/${code}/resources`) && r.request().method() === 'PUT')
     await page.getByTestId('asset-editor-save').click()
     const save1Res = await save1
     expect(save1Res.status(), await save1Res.text()).toBe(200)
@@ -93,6 +99,7 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
     // 弹窗关闭、节点文件区展示当前路径（raw module_path 输入已隐藏）
     await expect(page.getByTestId('node-config-module_path')).toHaveCount(0)
     await expect(page.getByTestId('node-asset-current-path')).toContainText(suggested)
+    await expect(page.getByTestId('node-asset-current-full-path')).toContainText(`job://${suggested}`)
     // 入口函数名（general.code 必填）在节点表单中填写
     await inputFor(page, 'node-config-entry').fill('run')
 
@@ -120,19 +127,28 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
     // 修改后 Ctrl+S 保存：弹窗关闭，服务端内容更新
     const content2 = 'def run(params):\n    # edited in browser\n    return {"from": "e2e-online-code", "value": 2}\n'
     await page.getByTestId('asset-editor-content').fill(content2)
-    const save2 = page.waitForResponse((r) => r.url().endsWith('/api/assets/code') && r.request().method() === 'PUT')
+    const save2 = page.waitForResponse((r) => r.url().endsWith(`/api/jobs/${code}/resources`) && r.request().method() === 'PUT')
     await page.keyboard.press('Control+s')
     const save2Res = await save2
     expect(save2Res.status(), await save2Res.text()).toBe(200)
     expect((await save2Res.json()).created).toBe(false)
     await expect(page.getByTestId('asset-editor')).toBeHidden({ timeout: 10_000 })
-    const got = await getAssetViaApi(request, token, suggested)
+    const got = await getJobResourceViaApi(request, token, code, suggested)
     expect(got.content).toBe(content2)
 
-    // 同一已发布修订再次运行，读取到在线编辑后的新内容
+    // 作业资源进入修订快照：仅保存草稿时，已发布修订的正式运行仍读取发布时的旧快照
     const run2 = await realRunViaApi(request, token, code)
     expect(run2.status, `编辑后再次运行应成功：${JSON.stringify(run2)}`).toBe('success')
-    expect(run2.nodes.find((n: any) => n.nodeKey === nodeKey).output, '再次运行应执行 Ctrl+S 保存后的新代码').toMatchObject({
+    expect(run2.nodes.find((n: any) => n.nodeKey === nodeKey).output, '未重新发布前正式运行应保持已发布快照').toMatchObject({
+      from: 'e2e-online-code',
+      value: 1,
+    })
+
+    // 重新发布后再次正式运行，读取到 Ctrl+S 保存后的新资源快照
+    await publishViaApi(request, token, code)
+    const run3 = await realRunViaApi(request, token, code)
+    expect(run3.status, `重新发布后运行应成功：${JSON.stringify(run3)}`).toBe('success')
+    expect(run3.nodes.find((n: any) => n.nodeKey === nodeKey).output, '重新发布后应执行 Ctrl+S 保存后的新代码').toMatchObject({
       from: 'e2e-online-code',
       value: 2,
     })
@@ -186,7 +202,7 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
     expect(box!.y, '保存按钮应在视口内（上）').toBeGreaterThanOrEqual(0)
     expect(box!.y + box!.height, '保存按钮应在视口内（下）').toBeLessThanOrEqual(614)
 
-    const save1 = page.waitForResponse((r) => r.url().endsWith('/api/assets/code') && r.request().method() === 'PUT')
+    const save1 = page.waitForResponse((r) => r.url().endsWith(`/api/jobs/${code}/resources`) && r.request().method() === 'PUT')
     await saveBtn.click()
     const save1Res = await save1
     expect(save1Res.status(), await save1Res.text()).toBe(200)
@@ -205,6 +221,7 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
     }
     await expect(page.getByTestId('node-config-path')).toHaveCount(0)
     await expect(page.getByTestId('node-asset-current-path')).toContainText(suggested)
+    await expect(page.getByTestId('node-asset-current-full-path')).toContainText(`job://${suggested}`)
 
     // 保存草稿 → 校验 → 发布 → real 运行执行脚本
     const saveDraft = page.waitForResponse((r) => r.url().includes(`/api/jobs/${code}`) && r.request().method() === 'PUT')

@@ -22,7 +22,9 @@ import type {
   RunMode,
   RunStatus,
   RunSummary,
+  RunResourcesFrom,
   RunTriggerType,
+  JobAssetsService,
   RunnerService,
   RerunFromNodeOptions,
   SecretReader,
@@ -34,6 +36,7 @@ import { AppError, ERR, errorMessage } from './errors.js'
 import { computeAncestors } from './graph.js'
 import { normalizeForComparison } from './normalize.js'
 import type { NodeRegistry, NodeProvider } from './nodes.js'
+import { collectJobAssetRefs, JobResources } from './job-resources.js'
 import { builtinDateVars, isValidTimezone } from './time.js'
 import {
   evaluateEdgeCondition,
@@ -97,6 +100,8 @@ interface RunRow {
   parent_run_seq: number | null
   parent_node_key: string | null
   rerun_of_json?: string | null
+  resources_digest?: string | null
+  resources_from?: string | null
 }
 
 interface NodeRunRow {
@@ -130,6 +135,7 @@ interface RevisionRow {
   plugin_pins_json: string
   host_version: string
   created_by: string
+  resources_digest?: string | null
 }
 
 interface NodeState {
@@ -395,6 +401,7 @@ export interface RunnerDeps {
   assets: AssetsService
   /** Optional per-user asset scope resolver; defaults to concrete `assets.forUser` when available. */
   assetsForUser?: (userId?: number) => AssetsService
+  jobResources?: JobResources
   hostVersion: string
   cancelledGraceMs?: number
   logLineLimit?: number
@@ -410,6 +417,8 @@ export class Runner implements RunnerService {
   private readonly runUserIds = new Map<string, number>()
   /** Actor recorded for each active/queued run (inherited by synchronous subjobs). */
   private readonly runActors = new Map<string, string | null>()
+  /** Job-scoped resource resolver bound to each queued/active run. */
+  private readonly runJobAssets = new Map<string, JobAssetsService>()
   private readonly subjobLineage = new Map<string, SubjobLineage>()
   /** Parent run/node that created a subjob run (audit/event provenance while the run is active). */
   private readonly subjobOrigin = new Map<string, SubjobOrigin>()
@@ -464,6 +473,7 @@ export class Runner implements RunnerService {
   private cleanupRunState(key: string): void {
     this.runUserIds.delete(key)
     this.runActors.delete(key)
+    this.runJobAssets.delete(key)
     this.subjobLineage.delete(key)
     this.subjobOrigin.delete(key)
   }
@@ -522,6 +532,8 @@ export class Runner implements RunnerService {
       parentJobCode: row.parent_job_code ?? null,
       parentRunSeq: row.parent_run_seq === null || row.parent_run_seq === undefined ? null : Number(row.parent_run_seq),
       parentNodeKey: row.parent_node_key ?? null,
+      resourcesDigest: row.resources_digest ?? '',
+      resourcesFrom: (row.resources_from ?? 'none') as RunResourcesFrom,
       params,
       nodes: nodeRows.map((n) => this.nodeRunFromRow(n)),
       rerunOf,
@@ -569,6 +581,8 @@ export class Runner implements RunnerService {
       parentJobCode: row.parent_job_code ?? null,
       parentRunSeq: row.parent_run_seq === null || row.parent_run_seq === undefined ? null : Number(row.parent_run_seq),
       parentNodeKey: row.parent_node_key ?? null,
+      resourcesDigest: row.resources_digest ?? '',
+      resourcesFrom: (row.resources_from ?? 'none') as RunResourcesFrom,
     }
   }
 
@@ -709,18 +723,51 @@ export class Runner implements RunnerService {
     }
   }
 
-  /** Reuse prior node rows only when definition, plugin pins and host version all match. */
+  /** Reuse prior node rows only when definition, plugin pins, host version and resource digest all match. */
   private canReusePriorRun(
     prior: RunRow,
     priorDefinition: ReturnType<typeof normalizeForComparison>,
     definition: ReturnType<typeof normalizeForComparison>,
     pins: Record<string, PluginPin>,
+    resourcesDigest = '',
   ): boolean {
     if (stableStringify(priorDefinition) !== stableStringify(definition)) return false
     const priorPins = safeJsonParse<Record<string, PluginPin>>(prior.plugin_pins_json, {})
     if (stableStringify(priorPins) !== stableStringify(pins)) return false
     if ((prior.host_version ?? '') !== this.deps.hostVersion) return false
+    if ((prior.resources_digest ?? '') !== (resourcesDigest ?? '')) return false
     return true
+  }
+
+  /** Determine the resource resolver and recorded provenance for a new run. Never falls back to draft/personal on missing snapshots. */
+  private resolveRunResources(
+    jobCode: string,
+    mode: RunMode,
+    revisionNo: number | null,
+    revisionDigest: string,
+    definition: ReturnType<typeof normalizeForComparison>,
+  ): { jobAssets?: JobAssetsService; digest: string; from: RunResourcesFrom } {
+    const jr = this.deps.jobResources
+    if (!jr) return { digest: '', from: 'none' }
+    if (mode === 'test') {
+      jr.ensureDraftRoot(jobCode)
+      return { jobAssets: jr.draftAssets(jobCode), digest: jr.draftDigest(jobCode), from: 'draft' }
+    }
+    if (revisionNo === null) throw new AppError(409, 'job_resource_missing', 'Real run has no selected revision for job resources (job_resource_missing)')
+    const refs = collectJobAssetRefs(definition)
+    if (revisionDigest === '') {
+      if (refs.length > 0) {
+        throw new AppError(409, 'job_resource_missing', `Revision ${revisionNo} of job "${jobCode}" references job resources but has no resource snapshot (job_resource_missing)`, { refs })
+      }
+      return { digest: '', from: 'none' }
+    }
+    try {
+      jr.assertRevisionSnapshot(jobCode, revisionNo, true)
+    } catch (err) {
+      if (err instanceof AppError) throw err
+      throw new AppError(409, 'job_resource_missing', `Resource snapshot for revision ${revisionNo} is missing (job_resource_missing)`)
+    }
+    return { jobAssets: jr.revisionAssets(jobCode, revisionNo), digest: revisionDigest, from: 'revision' }
   }
 
   /**
@@ -779,15 +826,19 @@ export class Runner implements RunnerService {
       /** rerunFromNode provenance persisted on the new run (null/omitted for other runs). */
       rerunOf?: RerunOf
       subjobOrigin?: SubjobOrigin
+      resourcesDigest?: string
+      resourcesFrom?: RunResourcesFrom
     },
   ): { runSeq: number; detail: RunDetail } {
     const { jobCode, mode, triggerType, revisionNo, definition, pins, params, subjobOrigin } = input
+    const resourcesDigest = input.resourcesDigest ?? ''
+    const resourcesFrom = input.resourcesFrom ?? 'none'
     const tx = this.db.transaction(() => {
       const maxRow = this.db.get<{ m: number | null }>('SELECT MAX(run_seq) AS m FROM runs WHERE job_code = ?', [jobCode])
       const runSeq = Number(maxRow?.m ?? 0) + 1
       const now = nowIso()
       this.db.run(
-        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at, parent_job_code, parent_run_seq, parent_node_key, rerun_of_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at, parent_job_code, parent_run_seq, parent_node_key, rerun_of_json, resources_digest, resources_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           jobCode,
           runSeq,
@@ -804,6 +855,8 @@ export class Runner implements RunnerService {
           subjobOrigin?.runSeq ?? null,
           subjobOrigin?.nodeKey ?? null,
           input.rerunOf ? JSON.stringify(input.rerunOf) : null,
+          resourcesDigest,
+          resourcesFrom,
         ],
       )
       let priorNodes: Map<string, NodeRunRow> | undefined
@@ -1011,6 +1064,7 @@ export class Runner implements RunnerService {
     let revisionNo: number | null = null
     let pins: Record<string, PluginPin> = {}
     let effectiveUserId: number | undefined
+    let revisionDigest = ''
     if (mode === 'test') {
       if (triggerType !== 'manual_test' && triggerType !== 'retry') {
         // allow callers to pass manual_test; other trigger types in test mode are unusual but harmless
@@ -1026,7 +1080,7 @@ export class Runner implements RunnerService {
       }
     } else {
       const latest = this.db.get<RevisionRow>(
-        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by, resources_digest FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
         [jobCode],
       )
       if (!latest) {
@@ -1039,6 +1093,7 @@ export class Runner implements RunnerService {
       }
       definition = revisionDef
       revisionNo = Number(latest.rev_no)
+      revisionDigest = latest.resources_digest ?? ''
       pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
       this.verifyPins(definition, pins)
       // Real runs act as the revision publisher (`created_by`), regardless of which user/scheduler/webhook triggers them.
@@ -1056,6 +1111,7 @@ export class Runner implements RunnerService {
       throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
     }
     const startNow = this.checkConcurrency(jobCode, definition, { fromSubjob: input.fromSubjob })
+    const runResources = this.resolveRunResources(jobCode, mode, revisionNo, revisionDigest, definition)
     const { runSeq, detail } = this.insertRun('start', {
       jobCode,
       mode,
@@ -1065,10 +1121,14 @@ export class Runner implements RunnerService {
       pins,
       params: preparedParams.storedParams,
       subjobOrigin: input.subjobOrigin,
+      resourcesDigest: runResources.digest,
+      resourcesFrom: runResources.from,
     })
     const runKey = this.key(jobCode, runSeq)
     if (effectiveUserId !== undefined) this.runUserIds.set(runKey, effectiveUserId)
     else this.runUserIds.delete(runKey)
+    if (runResources.jobAssets) this.runJobAssets.set(runKey, runResources.jobAssets)
+    else this.runJobAssets.delete(runKey)
     this.runActors.set(runKey, input.actor ?? null)
     if (input.subjobLineage) this.subjobLineage.set(runKey, input.subjobLineage)
     if (input.subjobOrigin) this.subjobOrigin.set(runKey, input.subjobOrigin)
@@ -1216,6 +1276,7 @@ export class Runner implements RunnerService {
     const key = this.key(jobCode, runSeq)
     const effectiveUserId = this.runUserIds.get(key)
     const runActor = this.runActors.get(key) ?? null
+    const runJobAssets = this.runJobAssets.get(key)
     const runLineage: SubjobLineage = this.subjobLineage.get(key) ?? { depth: 0, ancestors: [], heldResources: {} }
     const inheritedHolds = new Map<string, string>(Object.entries(runLineage.heldResources))
     const runOrigin = this.subjobOrigin.get(key)
@@ -1421,6 +1482,7 @@ export class Runner implements RunnerService {
         process: this.deps.process,
         assets: this.deps.assets,
         userAssets: this.userAssetsFor(effectiveUserId),
+        ...(runJobAssets ? { jobAssets: runJobAssets } : {}),
         userId: effectiveUserId,
         upstream: scope.nodes,
         subjobs: {
@@ -1825,6 +1887,7 @@ export class Runner implements RunnerService {
                 process: this.deps.process,
                 assets: this.deps.assets,
                 userAssets: this.userAssetsFor(effectiveUserId),
+                ...(runJobAssets ? { jobAssets: runJobAssets } : {}),
                 userId: effectiveUserId,
                 upstream: allOutputs,
                 subjobs: {
@@ -1983,6 +2046,7 @@ export class Runner implements RunnerService {
     let revisionNo: number | null = null
     let pins: Record<string, PluginPin> = {}
     let effectiveUserId: number | undefined
+    let revisionDigest = ''
     if (mode === 'test') {
       // Test retries use the retrying user identity (non-user actors → undefined → no execution identity).
       effectiveUserId = this.resolveUserId(actor)
@@ -1993,7 +2057,7 @@ export class Runner implements RunnerService {
       pins = {}
     } else {
       const latest = this.db.get<RevisionRow>(
-        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by, resources_digest FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
         [jobCode],
       )
       if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
@@ -2004,12 +2068,14 @@ export class Runner implements RunnerService {
       }
       definition = revisionDef
       revisionNo = Number(latest.rev_no)
+      revisionDigest = latest.resources_digest ?? ''
       pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
       this.verifyPins(definition, pins)
       // Real retries act as the latest revision's publisher.
       effectiveUserId = this.resolveUserId(latest.created_by)
     }
-    const reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins)
+    const retryResources = this.resolveRunResources(jobCode, mode, revisionNo, revisionDigest, definition)
+    const reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins, retryResources.digest)
     const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
     const preparedParams = prepareRunParams({
       defs: definition.variableDefs,
@@ -2028,10 +2094,14 @@ export class Runner implements RunnerService {
       pins,
       params: preparedParams.storedParams,
       reuseFrom: reuse ? { jobCode, runSeq } : undefined,
+      resourcesDigest: retryResources.digest,
+      resourcesFrom: retryResources.from,
     })
     const retryKey = this.key(jobCode, created.runSeq)
     if (effectiveUserId !== undefined) this.runUserIds.set(retryKey, effectiveUserId)
     else this.runUserIds.delete(retryKey)
+    if (retryResources.jobAssets) this.runJobAssets.set(retryKey, retryResources.jobAssets)
+    else this.runJobAssets.delete(retryKey)
     this.runActors.set(retryKey, actor ?? null)
     this.subjobLineage.delete(retryKey)
     this.subjobOrigin.delete(retryKey)
@@ -2084,6 +2154,7 @@ export class Runner implements RunnerService {
     let revisionNo: number | null = null
     let pins: Record<string, PluginPin> = {}
     let effectiveUserId: number | undefined
+    let revisionDigest = ''
     if (mode === 'test') {
       // Test reruns use the rerunning user identity.
       effectiveUserId = this.resolveUserId(actor)
@@ -2094,7 +2165,7 @@ export class Runner implements RunnerService {
       pins = {}
     } else {
       const latest = this.db.get<RevisionRow>(
-        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by, resources_digest FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
         [jobCode],
       )
       if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
@@ -2105,6 +2176,7 @@ export class Runner implements RunnerService {
       }
       definition = revisionDef
       revisionNo = Number(latest.rev_no)
+      revisionDigest = latest.resources_digest ?? ''
       pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
       this.verifyPins(definition, pins)
       // Real reruns act as the latest revision's publisher.
@@ -2131,8 +2203,9 @@ export class Runner implements RunnerService {
         for (const child of children.get(current) ?? []) stack.push(child)
       }
     }
+    const rerunResources = this.resolveRunResources(jobCode, mode, revisionNo, revisionDigest, definition)
     const overrideKeys = Object.keys(overrideParams)
-    let reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins)
+    let reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins, rerunResources.digest)
     if (reuse && overrideKeys.length > 0 && this.overrideAffectsReusedNodes(jobCode, runSeq, definition, pendingKeys, overrideKeys)) {
       // A changed parameter referenced by a node that would otherwise be copied makes the
       // reused output inconsistent; fall back to a fresh whole-graph rerun instead.
@@ -2160,10 +2233,14 @@ export class Runner implements RunnerService {
       reuseFrom: reuse ? { jobCode, runSeq } : undefined,
       rerunPendingKeys: reuse ? pendingKeys : undefined,
       rerunOf,
+      resourcesDigest: rerunResources.digest,
+      resourcesFrom: rerunResources.from,
     })
     const rerunKey = this.key(jobCode, created.runSeq)
     if (effectiveUserId !== undefined) this.runUserIds.set(rerunKey, effectiveUserId)
     else this.runUserIds.delete(rerunKey)
+    if (rerunResources.jobAssets) this.runJobAssets.set(rerunKey, rerunResources.jobAssets)
+    else this.runJobAssets.delete(rerunKey)
     this.runActors.set(rerunKey, actor ?? null)
     this.subjobLineage.delete(rerunKey)
     this.subjobOrigin.delete(rerunKey)
@@ -2243,7 +2320,7 @@ export interface RunnerPluginConfig {
 
 export const runnerPlugin: Component<RunnerPluginConfig> = {
   name: 'eps-runner',
-  inject: ['db', 'nodes', 'graph', 'events', 'audit', 'process', 'secrets', 'assets'],
+  inject: ['db', 'nodes', 'graph', 'events', 'audit', 'process', 'secrets', 'assets', 'jobResources'],
   apply(ctx: Context, config: RunnerPluginConfig) {
     const assets = ctx.assets as AssetsService & { forUser?: (userId?: number) => AssetsService }
     const assetsForUser = typeof assets.forUser === 'function' ? (userId?: number) => assets.forUser!(userId) : undefined
@@ -2257,6 +2334,7 @@ export const runnerPlugin: Component<RunnerPluginConfig> = {
       secrets: ctx.secrets,
       assets: ctx.assets,
       ...(assetsForUser ? { assetsForUser } : {}),
+      ...(ctx.jobResources ? { jobResources: ctx.jobResources as unknown as JobResources } : {}),
       hostVersion: config?.hostVersion ?? '1.0.0',
       cancelledGraceMs: config?.cancelledGraceMs,
       logLineLimit: config?.logLineLimit,

@@ -515,8 +515,9 @@ plugin disable preserves component rows and the saved state applies again on
 enable or restart; toggling a component never unloads the parent plugin
 (`syncRuntimeComponents` pushes disabled ids into the extension registry and
 node registry). The v3 migration is idempotent and relabels an old v3
-"account providers" row in place while leaving legacy tables untouched; there
-is no migration beyond v3. Inferred extension components are refreshed from
+"account providers" row in place while leaving legacy tables untouched;
+migration v4 adds job resources while component gating itself remains on v3.
+Inferred extension components are refreshed from
 live registrations while a plugin is active (external fiber or built-in
 fiber), and a fresh set — including an empty set — replaces the cache so
 removed/renamed components after upgrade or rollback do not remain as stale
@@ -585,9 +586,11 @@ The default built-ins are:
   (文件管理, requires `api:assets`).
 - `@epscheduler/plugin-jobs` (id `jobs`, "作业管理", order 30,
   `canDisable: true`, `requires: ['nodes', 'assets']`): the `jobsFeaturePlugin`
-  component with `{hostVersion, defaultTimezone}`; provides `ctx.graph` and
-  `ctx.jobs`, and registers the job, revision, validate, publish, rollback,
-  webhook-token, export, transfer-import and public webhook routes.
+  component with `{hostVersion, defaultTimezone}`; provides `ctx.graph`,
+  `ctx.jobs` and `ctx.jobResources`, and registers the job, revision,
+  validate, publish, rollback, job-resource, copy, archive, export/transfer-
+  import and public webhook routes (static archive routes precede
+  `/api/jobs/:code`).
 - `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
   `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`): the
   `runsFeaturePlugin` component with `{hostVersion}`; provides `ctx.runner` and
@@ -599,8 +602,9 @@ The default built-ins are:
   provides `ctx.backfill` and registers `/api/jobs/:code/backfill*` and
   `/api/backfills*`; components `web:batch-runs` (requires `api:backfill`) and
   `api:backfill`. Persists records/items in SQLite (`backfill_records`/
-  `backfill_items`, idempotent creation, no new migration version;
-  `schema_migrations` stays `[1, 2, 3]`), recovers interrupted `running`
+  `backfill_items`, idempotent creation, no new migration version of its own;
+  migration v4 adds job resources, so `schema_migrations` includes
+  `[1, 2, 3, 4]`), recovers interrupted `running`
   batches on startup as `failed` (`pending` items `cancelled`), keeps old
   records beyond the 50-record list window, and audits terminal batches via
   `backfill.finish` plus `backfill.complete`/`backfill.failed`/`backfill.cancel`.
@@ -646,6 +650,55 @@ names are English (`Jobs`, `Runs`, `Catalog`, `Plugins`). Server-side
 runtime rules above. See
 [architecture.md](architecture.md#web-and-cli-shells) for the Web and CLI
 layout and [api-contract.md](api-contract.md#plugins) for the HTTP shapes.
+
+### Job-scoped resources
+
+Jobs expose a job-scoped resource tree addressed by immutable job code in
+addition to personal shared assets. The host resource service (core
+`eps-job-resources`, wired by the jobs built-in) stores draft metadata and
+immutable revision snapshots; plugin code only reads through the injected
+resolver. The contract is:
+
+- Configuration values use `job://<relative-path>` for job resources (for
+  example `job://jobs/etl.py`, `job://scripts/task.py`,
+  `job://files/config.json`); unprefixed paths remain personal shared
+  resources resolved via `userAssets ?? assets`. `job://` is valid only in a
+  job context (draft validation, publish, hooks and job nodes);
+  missing/foreign job context rejects with `job_asset_unavailable`.
+- `NodeExecutionContext` and hook contexts expose optional
+  `jobAssets?: JobAssetsService` for the run:
+  `{ jobCode, root, readOnly: true, resolve(relativePath): string }`.
+  `resolve()` validates safe relative paths, rejects symlink escapes and
+  missing files with `JobAssetError` codes (`invalid_asset_path`,
+  `job_asset_not_found`). SDK exports `JobAssetsService`, `JobAssetError`,
+  `isJobAssetRef`, `parseJobAssetRef` and `assertSafeJobAssetPath`.
+- Built-in `general.code` (`module_path`), `general.script` (`path`),
+  `general.file_list` (`dir`) and `general.file_read` (`path`) accept
+  `job://`. `general.file_write` rejects `job://` with
+  `job_resource_read_only` (validation issue and runtime error); a run
+  request surfaces 422 `validation_failed` with that issue. `general.command`
+  keeps shared `ctx.assets` for relative `cwd`. Nodes that do not consume
+  `jobAssets` keep their old behavior.
+- Test runs/test retries inject a draft resolver (`resourcesFrom: "draft"`);
+  real runs, scheduler/webhook, retries, reruns and backfill inject the
+  latest published revision snapshot (`resourcesFrom: "revision"`; legacy
+  revisions with no resources and no `job://` refs use `"none"`). Missing or
+  corrupt snapshots fail with `job_resource_missing` and never fall back to
+  the draft/personal files. Hooks use the same run resolver; subjobs resolve
+  their own job scope, never the parent's resolver.
+- Resource limits are 2,000 files, 512 KiB/file, 32 MiB/job, 12 segments and
+  240 characters, strict UTF-8 text without NUL, no symlink traversal or
+  unsafe Windows names. `resourcesDigest` is SHA-256 over sorted
+  `<path>\0<sha256>\n` lines and contributes to rerun node reuse. Mutating
+  resource operations, draft saves, publish, rollback, delete, copy, migrate
+  and import are serialized by a per-job async FIFO mutex; published
+  snapshots are read-only.
+- Host API/lifecycle (resource CRUD, migrate, copy, export/import bundle,
+  delete archive/restore, publish/rollback) belongs to the jobs host routes;
+  see [job-resources.md](job-resources.md) and
+  [api-contract.md](api-contract.md#job-scoped-resources) for the full
+  contracts, permissions, error codes and audits. Plugins must not write
+  `job://` paths or attempt to bypass the read-only resolver.
 
 ## 5. Node definitions
 
@@ -706,7 +759,8 @@ retry-failed) use the latest published revision's publisher (`created_by`),
 regardless of trigger; hooks use the same run identity. `general.code` and
 `general.script` resolve via `ctx.userAssets ?? ctx.assets` and MUST NOT fall
 back to legacy/shared assets when `userAssets` is provided but the file is
-missing or the scope unavailable; an unavailable scope (undefined/deleted
+missing or the scope unavailable (job-scoped `job://` reads instead use the
+run's `jobAssets` resolver; see [Job-scoped resources](#job-scoped-resources)); an unavailable scope (undefined/deleted
 publisher) throws `asset_owner_unavailable` and fails safely. Only code/script
 personal assets are isolated; other nodes (for example `general.command`
 `cwd`) and legacy `ctx.assets` consumers keep using the shared root. Tests
@@ -730,38 +784,51 @@ supported runtimes clear, and a multi-language node must expose an explicit
 language selector rather than silently assuming Python.
 
 The Web inspector for the built-in `general.code` and `general.script` nodes
-hides the raw `module_path` / `path` input and instead shows a 代码文件 /
-脚本文件 section with the current file (filename and logical path) or empty
-state, plus 上传文件, 选择已有文件, 在线编辑 and a **管理我的文件** link to
-`/files` for users who can edit the job; read-only roles in the job editor see
-only the current file or empty state and no actions. The underlying config
-still stores `module_path` (code) or `path` (script), so API, CLI and agent
-schemas are unchanged. Files are personal: each user's code-asset APIs and
-`general.code`/`general.script` execution use their own `users/<userId>/`
-scope via optional `NodeExecutionContext.userAssets`; the logical paths
-(`jobs/<basename>` for code, `scripts/<basename>` for script) never expose the
-user prefix. Local uploads in the node inspector go through
-`PUT /api/assets/code`, must match the node language's extension (no auto
-language conversion), be valid UTF-8 text without NUL and at most 512 KiB,
-and are saved under the current user's scope; same-name overwrite requires
-explicit confirmation using the existing SHA-256, and successful
-selection/upload only marks the draft dirty when the path changed. The file
-picker uses `GET /api/assets/code/files` (read capability, own files only),
-the 文件管理 page (`/files`, owned by assets builtin through `web:files`
-requiring `api:assets`) lets every authenticated role upload to
-`files/<basename>`, edit a fixed path and delete after confirmation, and the
-online editor keeps optimistic SHA-256 conflict protection. `general.code`
-requires an entry function and runs only that function; `general.script` runs
-the whole file with no entry function. Test runs use the initiator's files;
-real runs and hooks use the revision publisher's files regardless of trigger;
-if the publisher is deleted/unavailable execution fails safely with
+hides the raw `module_path` / `path` input and shows a 代码文件 / 脚本文件
+section with the current file (filename and logical path) or empty state,
+plus 上传文件, 选择已有文件, 在线编辑 and scope/migration controls for users
+who can edit the job; read-only roles see only the current file or empty
+state and no actions. The underlying config still stores `module_path` (code)
+or `path` (script), so API, CLI and agent schemas are unchanged.
+
+Node editor upload, picker and online editing default to the current job
+scope and write `job://jobs/<basename>` (code) or
+`job://scripts/<basename>` (script); a scope switch to 我的共享 uses
+unprefixed personal files. Legacy unprefixed refs show a compatibility badge
+and explicit migration (preview/confirm rewrite via
+`POST /api/jobs/:code/resources/migrate`), never automatic migration. Inside
+the job scope, any safe UTF-8 text extension is accepted (up to 512 KiB,
+without NUL) and edit targets are fixed logical `job://` paths; personal
+uploads keep the node-language extension rule. The asset editor keeps
+SHA-256 conflict protection and unsaved-edit confirmation; job-resource copy
+explains draft vs published-snapshot semantics, while personal files keep
+their immediate-effect behavior. The file picker uses
+`GET /api/jobs/:code/resources/files` in job scope and
+`GET /api/assets/code/files` in personal scope (read capability, own files
+only).
+
+The 文件管理 page (`/files`, owned by assets builtin through `web:files`
+requiring `api:assets`) has two roots: **作业资源** lists jobs and lets
+editor/admin browse each job's tree, upload/edit/delete any safe UTF-8 text
+file (viewer/operator can browse but see no write actions; the server rejects
+unauthorized writes); **我的共享** keeps the personal directory tree and
+upload/edit/delete behavior with existing personal limits. Personal code
+assets remain per-user (`users/<userId>/` via optional
+`NodeExecutionContext.userAssets`; prefixed paths never appear in configs or
+API responses), with test runs using the initiator's files and real
+runs/hooks using the latest revision publisher's files. Job resource
+execution instead uses the run's draft/snapshot `jobAssets` resolver (test
+draft, real latest published revision, legacy `none`; missing snapshot →
+`job_resource_missing`). A missing/deleted publisher still fails safely with
 `asset_owner_unavailable` and never falls back to legacy/shared assets. Files
-are stored on the server and read at run time, so saved changes apply to later
-runs including published jobs. Legacy base-root files are copied once at
-startup to eligible existing personal roots (admin/editor or revision
-publishers) using filesystem marker `.legacy-assets-migrated-v1` (no new
-database migration); see [api-contract.md](api-contract.md#code-assets) for
-storage, migration, endpoints and limits.
+are read at run time, so saved changes apply to later runs including
+published jobs. Legacy base-root files are copied once at startup to eligible
+existing personal roots (admin/editor or revision publishers) using
+`.legacy-assets-migrated-v1`; this legacy-copy step adds no database
+migration (migration v4 is the job-resource schema). See
+[job-resources.md](job-resources.md) and
+[api-contract.md](api-contract.md#code-assets) for storage, endpoints and
+limits.
 
 ## 6. Release index
 
@@ -888,7 +955,7 @@ until a full round makes no progress (multi-level reverse-ordered dependency
 chains converge), and unresolved plugins remain failed/disabled. Active built-in
 components that persist as enabled but require missing components are
 automatically disabled by writing `enabled=0` to `plugin_component_state`
-(migration v3). No migration beyond v3 is added.
+(migration v3). Migration v4 adds job resources; component gating itself remains on v3.
 
 ## 8. Private and offline installation
 

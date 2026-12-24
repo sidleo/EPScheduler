@@ -15,6 +15,7 @@ import type {
   TriggersService,
 } from './services.js'
 import type { PluginExtensionsService } from './extensions.js'
+import type { JobResourcesService } from './job-assets.js'
 import type {
   AssetsService,
   NodeRegistryService,
@@ -46,6 +47,8 @@ declare module 'cordis' {
     process: ProcessService
     secrets: SecretsService
     assets: AssetsService
+    /** Optional job-scoped resources service (provided by core when configured). */
+    jobResources?: JobResourcesService
     extensions: PluginExtensionsService
   }
 }

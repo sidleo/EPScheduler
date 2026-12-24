@@ -160,6 +160,8 @@ export interface JobRevision {
   message: string
   definition: JobDraft
   hostVersion: string
+  /** Digest of the resource snapshot captured at publish time; '' for legacy revisions. */
+  resourcesDigest: string
   /** Provider name -> exact version; installed providers also carry the tarball SHA-256. */
   pluginPins: Record<string, PluginPin>
   createdAt: string
@@ -230,7 +232,13 @@ export interface RunSummary {
   parentJobCode: string | null
   parentRunSeq: number | null
   parentNodeKey: string | null
+  /** Digest of the job resource tree used by this run; '' when it had none. */
+  resourcesDigest: string
+  /** Where run resources came from: draft (test), revision snapshot (real), or none. */
+  resourcesFrom: RunResourcesFrom
 }
+
+export type RunResourcesFrom = 'draft' | 'revision' | 'none'
 
 export interface NodeRun {
   nodeKey: string

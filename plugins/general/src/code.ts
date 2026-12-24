@@ -15,7 +15,9 @@ import {
 import {
   errorMessage,
   isPlainObject,
-  isSafeAssetRelativePath,
+  isSafeResourcePath,
+  resolveConfiguredFile,
+  resourceExtensionPath,
   secondsToTimeoutMs,
   truncate,
 } from './util.js'
@@ -245,6 +247,8 @@ interface CodeRunContext {
   assets: { resolve(relativePath: string): string }
   /** Per-run personal assets (NodeExecutionContext.userAssets); preferred over global assets. */
   userAssets?: { resolve(relativePath: string): string }
+  /** Job-scoped read-only resources (job://). */
+  jobAssets?: { root: string; resolve(relativePath: string): string }
   process: { run(options: any): Promise<any> }
   logger: { info(message: string): void; warn(message: string): void }
 }
@@ -257,17 +261,17 @@ async function runCode(
 ): Promise<Record<string, unknown>> {
   const language = resolveLanguage(config.language)
   const label = languageLabel(language)
-  if (!isSafeAssetRelativePath(config.module_path)) {
-    throw new Error(`module_path 必须是个人资源目录下的安全相对路径: ${String(config.module_path)}`)
+  if (!isSafeResourcePath(config.module_path)) {
+    throw new Error(`module_path 必须是个人或 job:// 资源目录下的安全相对路径: ${String(config.module_path)} (invalid_asset_path)`)
   }
-  if (!extensionAllowed(config.module_path, language)) {
+  if (!extensionAllowed(resourceExtensionPath(config.module_path), language)) {
     throw new Error(
       `${label} 代码模块 module_path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.module_path}）`,
     )
   }
   const entry = typeof config.entry === 'string' ? config.entry.trim() : ''
   if (entry === '' || !ENTRY_RE.test(entry)) throw new Error(`非法的入口名称 entry: ${String(config.entry)}`)
-  const moduleAbs = (ctx.userAssets ?? ctx.assets).resolve(config.module_path)
+  const moduleAbs = resolveConfiguredFile(ctx, config.module_path)
   const tempDir = mkdtempSync(join(tmpdir(), `eps-general-${language}-code-`))
   try {
     const resultFile = join(tempDir, 'result.json')
@@ -465,9 +469,9 @@ export const codeNode: NodeDefinition<CodeConfig, CodeOutput> = {
     } catch {
       language = 'python'
     }
-    if (!isSafeAssetRelativePath(config.module_path)) {
-      push('module_path 必须是个人资源目录下的安全相对路径（禁止绝对路径、.. 与反斜杠）', 'module_path')
-    } else if (!extensionAllowed(config.module_path, language)) {
+    if (!isSafeResourcePath(config.module_path)) {
+      push('module_path 必须是个人或 job:// 资源目录下的安全相对路径（禁止绝对路径、.. 与反斜杠）', 'module_path')
+    } else if (!extensionAllowed(resourceExtensionPath(config.module_path), language)) {
       push(`${languageLabel(language)} 代码模块 module_path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.module_path}）`, 'module_path')
     }
     if (typeof config.entry !== 'string' || !ENTRY_RE.test(config.entry.trim())) {
@@ -499,10 +503,10 @@ export const codeNode: NodeDefinition<CodeConfig, CodeOutput> = {
     }
     const label = languageLabel(language)
     const runtime = resolveRuntime(language, config.runtime)
-    if (!isSafeAssetRelativePath(config.module_path)) {
-      return { ok: false, message: `module_path 必须是个人资源目录下的安全相对路径: ${String(config.module_path)}`, logs }
+    if (!isSafeResourcePath(config.module_path)) {
+      return { ok: false, message: `module_path 必须是个人或 job:// 资源目录下的安全相对路径: ${String(config.module_path)} (invalid_asset_path)`, logs }
     }
-    if (!extensionAllowed(config.module_path, language)) {
+    if (!extensionAllowed(resourceExtensionPath(config.module_path), language)) {
       return {
         ok: false,
         message: `${label} 代码模块 module_path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.module_path}）`,

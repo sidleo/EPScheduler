@@ -65,9 +65,24 @@
   retry-failed）及 hooks 使用最新已发布修订的发布者（`created_by`）；`userAssets` 由
   runner 注入，不可用时安全失败，不能回退 legacy 根。`general.command` 等仍使用共享
   `ctx.assets`；个人隔离是 API/运行时作用域，不是对受信任插件代码的沙箱。
+- 作业级资源（migration v4）：根目录 `EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`，
+  `data/` 已忽略，需与 `EPS_DATA_DIR` 一起备份/部署）。`job://<relative-path>` 仅用于作业上下文；
+  测试运行/测试重试读取草稿（`resourcesFrom: "draft"`），正式/调度器/webhook/重试/重跑/补数读取
+  最新已发布修订快照（`"revision"`；无资源且无 `job://` 的旧修订为 `"none"`），重试/重跑沿用
+  “最新已发布修订”规则。快照缺失/损坏返回 409 `job_resource_missing`，绝不回退草稿或回退到
+  个人文件；已发布快照只读，`general.file_write` 对 `job://` 返回 `job_resource_read_only`；
+  无前缀路径仍是个人 `userAssets ?? assets`，`general.command` 的相对 `cwd` 仍用共享
+  `ctx.assets`。资源写入/删除、草稿保存、迁移、发布、回滚、删除、复制与导入由每作业异步 FIFO
+  互斥锁串行化；`publish` 校验后重读草稿。资源仅接受严格 UTF-8 无 NUL 文本，限制 2,000 文件、
+  512 KiB/文件、32 MiB/作业、12 段路径、240 字符，拒绝符号链接穿越；`resourcesDigest` 参与
+  重跑复用。删除先归档（失败回滚），归档恢复固定停用且不恢复 webhook token；copy 不复制修订/
+  历史/token；默认 YAML 导出/导入不变，`?include=resources` 的 `eps-job-bundle` 才携带资源；
+  个人→作业 migrate 只复制不改写个人源文件。不要削弱这些语义；契约见 `docs/job-resources.md`
+  与 `docs/job-resources.zh-CN.md`，UI 以 `apps/web/DESIGN.md` 为准，改动需同步测试与双语文档。
 - Legacy 资源迁移在启动时一次性复制（不移动/不覆盖），标记
   `<EPS_ASSETS_DIR>/.legacy-assets-migrated-v1` 存在即跳过；不要删除标记或绕过迁移
-  规则来重放/复活已删文件，变更前需备份 assets。无新增数据库 migration。
+  规则来重放/复活已删文件，变更前需备份 assets。这一 legacy 复制步骤本身不新增数据库 migration；
+  当前 schema 已到 v4（作业资源）。
 - 扩展设置贡献走 `ctx.extensions.registerSettings(owner,{id,title,description?,order?,pageId})`
   与 `GET /api/ext/settings`（`read`）；设置页由始终启用的 `@epscheduler/plugin-settings`
   （`web:settings`）提供，对所有已登录角色可用且独立于 admin；非 admin 只展示插件设置且不请求管理 API；被活动 settings 分区引用的外部页面从主导航
@@ -127,7 +142,8 @@ CLI 面向 agent（简短英文祈使句，写清参数/默认/env/约束，结�
 
 ## 文档
 
-- 以 `docs/` 与各 README 为事实来源；需要上下文时链接过去，不要复制长段。
+- 以 `docs/` 与各 README 为事实来源；需要上下文时链接过去，不要复制长段。作业级资源契约见
+  `docs/job-resources.md` / `docs/job-resources.zh-CN.md`。
 - 仓库内纳入版本管理的每个 Markdown 文档都要有英文基础文件与同名
   `<name>.zh-CN.md` 简体中文版本，并保持同步；两版 H1 下都有语言切换
   行。中文版链接到对应的 `.zh-CN.md` 文档。命令、API、示例或链接变化时

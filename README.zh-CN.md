@@ -44,7 +44,42 @@ pnpm --filter @epscheduler/web dev
 
 作业编辑器的节点属性面板为内置 `general.code` 与 `general.script` 隐藏原始 `module_path`/`path` 输入，展示「代码文件 / 脚本文件」区（当前文件名与逻辑路径，或空态），文件位于当前用户的个人作用域。可编辑作业的用户可使用 **上传文件**、**选择已有文件** 或 **在线编辑**（并可通过 **管理我的文件** 前往 `/files`）：本地上传须匹配节点语言的扩展名、为无 NUL 的有效 UTF-8 文本且不超过 512 KiB，保存为 `jobs/<basename>`（代码）或 `scripts/<basename>`（脚本）；同名上传必须经过明确覆盖确认（取消/Esc 不改变文件，确认时使用当前摘要），选择已有文件弹窗通过 `GET /api/assets/code/files` 只列出当前用户自己的文件。作业编辑器中的只读角色只看到当前文件/空态，不显示操作按钮。`general.code` 需要入口函数且只运行该函数；`general.script` 运行整个文件。
 
-**文件管理** 页面（`/files`，导航顺序 35，所有已认证角色）属于内置 `assets` 插件，通过 `web:files` 组件提供（requires `api:assets`）。页面只列出用户自己的文件，并按用户逻辑路径自动推导的目录树浏览（例如 `jobs/a.py`、`jobs/sub/b.js`、`scripts/c.ts`、`files/x.py`）：根目录只显示顶层目录以及根级文件（无 `/`）；进入目录后只显示该目录的直接子目录与直接文件，支持最多 12 段路径的嵌套，不递归平铺。目录优先于文件（目录按名称升序，文件按文件名升序）；目录行显示文件夹图标、名称、完整路径、类型「文件夹」、递归 `N 个文件` 与子树最近修改时间，可通过目录名按钮或「进入」打开。面包屑（`files-breadcrumb`）从「根目录」（`files-breadcrumb-root`）到各级累积路径（`files-breadcrumb-{slug}`），可返回祖先或根。摘要为 `当前目录：X 个文件夹，Y 个文件 · 仅你自己可见`，提示为 `上传的文件保存在 files/ 目录。`。搜索仅作用于当前目录的直接子目录与直接文件（占位符「搜索当前目录」，切换目录会清空，根目录搜索不匹配深层文件）；无匹配时显示 `没有找到匹配的文件或目录`。根目录空态仍为 `files-empty`/`files-empty-upload`；非根空目录显示 `files-dir-empty`/`files-dir-empty-upload`，面包屑仍可用。加载/错误/重试与文件行/编辑/删除 testid、列布局及权限/隔离/API 规则不变。包括 viewer、operator 在内的所有角色都可上传到 `files/<basename>`（同样的大小/UTF-8/无 NUL 与同名覆盖确认规则）、按固定路径在线编辑，并在确认后删除（提示使用该文件的作业下次运行可能失败，历史运行不受影响）。上传或覆盖确认成功后，无论当前在哪个目录，都会自动进入 `files` 目录并清空搜索（上传始终保存到 `files/<basename>`）；上传失败、覆盖取消、编辑保存与删除保持当前目录。工具栏刷新保持当前目录，整页重载回到根目录（目录状态为组件本地状态，不与 URL 同步）；删除目录最后一项后留在该虚拟当前目录并显示 `files-dir-empty`，面包屑仍可返回祖先/根。`/api/assets/code` 支持自己的文件的 `GET`/`PUT`/`DELETE`，`/api/assets/code/files` 支持 `GET`（仍返回全部个人文件元数据的扁平递归列表；目录分组仅是 Web 页面行为），均使用 `read` 权限（匿名 401、Cookie 写请求需 CSRF、跨用户访问返回 404 且不泄漏/不修改数据，管理员也一样）；没有独立上传端点；成功 DELETE 审计 `asset.delete`；`web:files`/`api:assets`/assets 插件同时门控页面与 API。测试运行与重试使用发起用户的文件；正式运行与重试（手动、调度器、webhook、retry-failed）及钩子使用最新已发布修订的发布者（`created_by`），与触发者无关。`general.code`/`general.script` 通过 `ctx.userAssets ?? ctx.assets` 解析；提供 `userAssets` 时不会回退到共享/旧文件；发布者已删除或不可用时以 `asset_owner_unavailable` 安全失败。其他节点（例如 `general.command` 的 `cwd`）继续使用共享旧根目录。启动时在管理员种子创建后，会把旧基础根目录文件一次性复制（不覆盖）到符合条件的现有用户（admin/editor 或修订发布者）的个人根，使用标记 `.legacy-assets-migrated-v1`；旧文件保留在磁盘上但个人 API 绝不从基础根目录提供，不新增数据库迁移。文件在运行时读取，因此保存后立即作用于后续运行（包括已发布作业）；在线编辑保留 SHA-256 冲突保护。API、存储、迁移与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#在线代码编辑)。
+**文件管理** 页面（`/files`，导航顺序 35，所有已认证角色）属于内置 `assets` 插件，通过 `web:files` 组件提供（requires `api:assets`）。页面只列出用户自己的文件，并按用户逻辑路径自动推导的目录树浏览（例如 `jobs/a.py`、`jobs/sub/b.js`、`scripts/c.ts`、`files/x.py`）：根目录只显示顶层目录以及根级文件（无 `/`）；进入目录后只显示该目录的直接子目录与直接文件，支持最多 12 段路径的嵌套，不递归平铺。目录优先于文件（目录按名称升序，文件按文件名升序）；目录行显示文件夹图标、名称、完整路径、类型「文件夹」、递归 `N 个文件` 与子树最近修改时间，可通过目录名按钮或「进入」打开。面包屑（`files-breadcrumb`）从「根目录」（`files-breadcrumb-root`）到各级累积路径（`files-breadcrumb-{slug}`），可返回祖先或根。摘要为 `当前目录：X 个文件夹，Y 个文件 · 仅你自己可见`，提示为 `上传的文件保存在 files/ 目录。`。搜索仅作用于当前目录的直接子目录与直接文件（占位符「搜索当前目录」，切换目录会清空，根目录搜索不匹配深层文件）；无匹配时显示 `没有找到匹配的文件或目录`。根目录空态仍为 `files-empty`/`files-empty-upload`；非根空目录显示 `files-dir-empty`/`files-dir-empty-upload`，面包屑仍可用。加载/错误/重试与文件行/编辑/删除 testid、列布局及权限/隔离/API 规则不变。包括 viewer、operator 在内的所有角色都可上传到 `files/<basename>`（同样的大小/UTF-8/无 NUL 与同名覆盖确认规则）、按固定路径在线编辑，并在确认后删除（提示使用该文件的作业下次运行可能失败，历史运行不受影响）。上传或覆盖确认成功后，无论当前在哪个目录，都会自动进入 `files` 目录并清空搜索（上传始终保存到 `files/<basename>`）；上传失败、覆盖取消、编辑保存与删除保持当前目录。工具栏刷新保持当前目录，整页重载回到根目录（目录状态为组件本地状态，不与 URL 同步）；删除目录最后一项后留在该虚拟当前目录并显示 `files-dir-empty`，面包屑仍可返回祖先/根。`/api/assets/code` 支持自己的文件的 `GET`/`PUT`/`DELETE`，`/api/assets/code/files` 支持 `GET`（仍返回全部个人文件元数据的扁平递归列表；目录分组仅是 Web 页面行为），均使用 `read` 权限（匿名 401、Cookie 写请求需 CSRF、跨用户访问返回 404 且不泄漏/不修改数据，管理员也一样）；没有独立上传端点；成功 DELETE 审计 `asset.delete`；`web:files`/`api:assets`/assets 插件同时门控页面与 API。测试运行与重试使用发起用户的文件；正式运行与重试（手动、调度器、webhook、retry-failed）及钩子使用最新已发布修订的发布者（`created_by`），与触发者无关。`general.code`/`general.script` 通过 `ctx.userAssets ?? ctx.assets` 解析；提供 `userAssets` 时不会回退到共享/旧文件；发布者已删除或不可用时以 `asset_owner_unavailable` 安全失败。其他节点（例如 `general.command` 的 `cwd`）继续使用共享旧根目录。启动时在管理员种子创建后，会把旧基础根目录文件一次性复制（不覆盖）到符合条件的现有用户（admin/editor 或修订发布者）的个人根，使用标记 `.legacy-assets-migrated-v1`；旧文件保留在磁盘上但个人 API 绝不从基础根目录提供；这一旧文件复制步骤本身不新增数据库迁移（migration v4 用于作业资源）。文件在运行时读取，因此保存后立即作用于后续运行（包括已发布作业）；在线编辑保留 SHA-256 冲突保护。API、存储、迁移与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#在线代码编辑)。
+
+## 作业级资源
+
+每个作业拥有按不可变作业 code 定位的独立文本资源作用域，并与上述个人共享文件并存。资源根目录为
+`EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`，被 `.gitignore` 忽略）；SQLite migration v4 新增
+`job_resources`、`job_resource_revisions`、`job_resource_archives`、`job_revisions.resources_digest` 与
+`runs.resources_digest`/`runs.resources_from`。
+
+节点与 hook 配置可用 `job://<relative-path>` 引用作业文件（例如 `job://jobs/etl.py`、
+`job://scripts/task.py`、`job://files/config.json`）；无前缀路径仍表示个人共享文件。`general.code`、
+`general.script`、`general.file_list` 与 `general.file_read` 接受 `job://`；`general.file_write` 以
+`job_resource_read_only` 拒绝，`general.command` 的相对 `cwd` 继续使用共享 `ctx.assets`。测试运行（含测试重试）
+读取草稿树；正式运行、调度器/webhook、重试、重跑与补数读取最新已发布修订快照（`resourcesFrom` 为 `draft`、
+`revision`，旧修订为 `none`）；快照缺失/损坏返回 409 `job_resource_missing`，绝不回退到草稿或个人文件。
+作业资源仅接受文本：每作业最多 2,000 个文件、单文件 512 KiB、总计 32 MiB、12 段路径、240 字符，严格
+UTF-8 无 NUL，拒绝符号链接穿越与不安全 Windows 名称；每作业异步互斥锁串行化资源编辑、草稿保存、发布、
+回滚、删除、复制、迁移与导入。快照摘要对按路径排序的 `<path>\0<sha256>\n` 行计算，并参与重跑节点复用。
+
+发布校验 `job://` 引用，原子快照草稿，并在一个事务内写入修订/资源行（失败清理暂存）；缺失/非法引用返回
+422 `job_resource_validation_failed`。回滚恢复目标修订定义与草稿资源，不变更最新修订。删除已停用且无活动
+运行的作业前先写入归档（`archive/<jobCode>-<archiveId>/` 与 manifest）；恢复创建停用且无 webhook token 的
+作业，并拒绝已有 code。复制把草稿定义与草稿资源复制到停用新作业，不复制修订/历史/webhook token。导出默认
+仍是 YAML；`?include=resources` 返回 `eps-job-bundle`（`format`、`version: 1`、不含 `code` 的 `definition`，
+以及含 `path`、`sha256`、`bytes`、`content` 的 `resources` 条目）。导入 preview/apply 接受 YAML、
+`{yaml, resources}`、`{bundle}` 或直接 bundle 加 `code` 覆盖，创建草稿资源与导入修订 1 快照，绝不覆盖已有
+作业。`POST /api/jobs/:code/resources/migrate` 把选中的个人文件复制进作业草稿（dry-run/apply，可选
+`rewriteConfig` 改为 `job://`），绝不删除个人源文件。完整 API、错误码、审计与限制见
+[docs/job-resources.zh-CN.md](docs/job-resources.zh-CN.md)。
+
+Web 控制台 `/files` 提供两个根作用域：**作业资源** 与 **我的共享**。作业资源列出作业，editor/admin 可浏览
+每个作业的目录树并上传/编辑/删除任意安全 UTF-8 文本文件；viewer/operator 可浏览但看不到写操作。作业编辑器
+的代码/脚本文件区默认使用作业作用域（`job://jobs/<basename>` 或 `job://scripts/<basename>`），可切回个人
+共享，旧无前缀引用显示徽标，并提供迁移预览/确认。CLI 支持 `eps job resource list|get|put|delete|migrate|export|import`
+与 `archive list|restore`（`--job`、`--path`、乐观 `--create`/`--sha`、`--dry-run`、export `--out`、默认预览的
+import 与 `--apply`、按全局 id 的归档恢复）。UI/testid 细节见 [apps/web/DESIGN.zh-CN.md](apps/web/DESIGN.zh-CN.md)。
 
 作业编辑器的作业设置提供**作业变量**行式管理，对应 `JobDraft.variableDefs`：每行声明变量名（`^[A-Za-z_][A-Za-z0-9_]*$`，不可重复，不可与内置变量/保留名/节点键冲突）、类型（`string|number|boolean|json`）、可选默认值、必填、secretRef 与说明。普通变量的值仍保存在 `defaultParams`；声明可以不设默认值；缺少 `variableDefs` 的旧草稿/旧修订归一化为 `[]`（不会变为 dirty，无数据库迁移；YAML 导出导入保留该字段）。没有定义的旧 `defaultParams` 会按值推断类型显示为行，未编辑时原样保留。引用仍为 `${params.key}` 与 `${key}`；已声明的 key 即使没有默认值也算已定义，未声明引用仍报告 `unknown_variable`。`validate`/`publish` 报告 `invalid_variable_*`、`duplicate_variable_key`、`reserved_variable_key`、`missing_variable_secret_ref` 与 `secret_variable_default_not_allowed`（发布返回 422 `validation_failed`）。
 
@@ -133,7 +168,7 @@ node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 -
 
 Web **插件** 页面仅管理员可访问（其他角色直达时显示无权限视图），只有一个可折叠的 **内置插件** 分组，以扁平列表展示全部十二个内置插件（按包名排序）；该分组每次页面加载默认收起（展开状态仅本地、不持久化），折叠按钮使用 `aria-expanded` 并提供键盘支持。第三方插件在其下方直接渲染为扁平、始终可见的列表（按包名排序），没有单独标题或分组；没有时显示轻量提示「还没有安装其他插件」（「安装后会显示在这里。」）。概览文案为「共 N 个插件（内置 M 个）」，有插件失败时追加「，有插件暂不可用」。点击 **详情** 打开抽屉，查看元数据、权限、`requires` 依赖、提供的节点与操作。`PluginInfo.builtin` / `PluginInfo.canDisable` 表达生命周期：对内置插件执行 `rollback` 与 `remove` 始终返回 409 `plugin.builtin_readonly`；仅当 `canDisable: true`（assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）时允许 `enable`/`disable`，状态持久化到 `builtin_plugin_state`（默认启用；重启后恢复用户选择）。内置插件声明 `requires` 依赖 id：缺少活动依赖时启用返回 409 `plugin.dependency_unavailable`；仍被活动插件依赖时停用返回 409 `plugin.required_by`，不会级联停用。停用内置插件会释放派生 id，因此不同包名但派生 id 相同的外部包（例如 `@acme/plugin-jobs` → `jobs`）只能在扩展面上接替它：只提供自己的 `/api/ext/api/<id>/*` 路由、`/ext/<id>/*` 页面与 `eps ext` 命令，绝不能接管内置宿主路由或编译页面；“可停用/扩展面可替换”不等于内置插件整体可替换。外部替换插件活动期间重新启用该内置插件返回 409 `plugin.extension_id_conflict`；同名包安装仍返回 409 `plugin.builtin_name_reserved`。插件详情抽屉列出 `requires` 依赖（只读内置插件也显示），依赖/冲突错误展示后端 message 与 details。`GET /api/plugins` 对所有已登录角色可读；插件生命周期写操作仍仅限 admin。
 
-详情抽屉还包含 **组件**（`plugin-components`）区域，按 node、web、api、cli 显示每个组件的 label、类型标签（节点/页面/接口/命令）、id 与开关。组件来自节点定义（`node:<code>`）、扩展 Web 页面（`web:<pageId>`）、扩展 CLI 命令（`cli:<name>`）、API 路由组（`api:<first segment>`，需要时显式归组）与声明式内置 Web 页面；每个 `PluginInfo` 共 17 个字段（含 `components`），每个组件包含 `requires` 在内的 6 个字段。组件依赖默认规则：同插件存在 `api:<suffix>` 时 `web:<suffix>` 依赖它，`node:*` 依赖同插件全部 `api:*`；贡献可额外声明 `componentRequires`。开关调用 `POST /api/plugins/components/enable|disable`（仅 admin；请求体 `{name, component}`），不会卸载父插件，状态持久化在 `plugin_component_state`（migration v3；默认启用，重启恢复，父插件停用/启用后保持；v3 之后不再新增 migration）。组件启停带依赖与占用校验：停用仍被启用组件依赖的组件返回 409 `plugin.component_required_by`；停用被任何已发布修订或 pending/running 运行引用的节点组件返回 409 `plugin.component_in_use`（不终止运行）；启用缺少依赖返回 409 `plugin.component_dependency_unavailable`；插件级启停也校验组件依赖（`plugin.required_by` 带 `componentDependents`，`plugin.dependency_unavailable` 的 API details 包含 `componentMissing`；Web toast 仅拼接 `缺少依赖：missing`，missing 已包含组件 id）。停用组件会立即隐藏其 Web/CLI/API/节点目录接口面，启用后恢复；只读组件（例如 `web:plugins`）显示「不可停用（只读）」，父插件停用时开关禁用并提示先启用插件，错误展示 message 与 details。组件行显示 `依赖：<labels/ids>`（只读插件也显示）。依赖校验也会在 `install`/`install-bundle`/`install-upload` 激活包时、`rollback` 以及启动时执行：安装失败回滚为可移除的 failed/非活动记录，回滚失败恢复上一活动版本，启动时缺少依赖的外部插件置为 failed/disabled，缺少依赖的内置组件在 `plugin_component_state` 中持久化为 disabled。
+详情抽屉还包含 **组件**（`plugin-components`）区域，按 node、web、api、cli 显示每个组件的 label、类型标签（节点/页面/接口/命令）、id 与开关。组件来自节点定义（`node:<code>`）、扩展 Web 页面（`web:<pageId>`）、扩展 CLI 命令（`cli:<name>`）、API 路由组（`api:<first segment>`，需要时显式归组）与声明式内置 Web 页面；每个 `PluginInfo` 共 17 个字段（含 `components`），每个组件包含 `requires` 在内的 6 个字段。组件依赖默认规则：同插件存在 `api:<suffix>` 时 `web:<suffix>` 依赖它，`node:*` 依赖同插件全部 `api:*`；贡献可额外声明 `componentRequires`。开关调用 `POST /api/plugins/components/enable|disable`（仅 admin；请求体 `{name, component}`），不会卸载父插件，状态持久化在 `plugin_component_state`（migration v3；默认启用，重启恢复，父插件停用/启用后保持；migration v4 新增作业资源，组件门控本身仍使用 v3）。组件启停带依赖与占用校验：停用仍被启用组件依赖的组件返回 409 `plugin.component_required_by`；停用被任何已发布修订或 pending/running 运行引用的节点组件返回 409 `plugin.component_in_use`（不终止运行）；启用缺少依赖返回 409 `plugin.component_dependency_unavailable`；插件级启停也校验组件依赖（`plugin.required_by` 带 `componentDependents`，`plugin.dependency_unavailable` 的 API details 包含 `componentMissing`；Web toast 仅拼接 `缺少依赖：missing`，missing 已包含组件 id）。停用组件会立即隐藏其 Web/CLI/API/节点目录接口面，启用后恢复；只读组件（例如 `web:plugins`）显示「不可停用（只读）」，父插件停用时开关禁用并提示先启用插件，错误展示 message 与 details。组件行显示 `依赖：<labels/ids>`（只读插件也显示）。依赖校验也会在 `install`/`install-bundle`/`install-upload` 激活包时、`rollback` 以及启动时执行：安装失败回滚为可移除的 failed/非活动记录，回滚失败恢复上一活动版本，启动时缺少依赖的外部插件置为 failed/disabled，缺少依赖的内置组件在 `plugin_component_state` 中持久化为 disabled。
 
 插件还可以通过宿主 `ctx.extensions` 服务提供运行时扩展：`/api/ext/api/<pluginId>/*` 下的 HTTP API 路由、由插件包 `web/` 目录提供并在控制台 iframe 中显示的 Web 页面、通过 `eps ext list` 列出并用 `eps ext <pluginId> <command> [args...]` 运行的 CLI 命令，以及通过 `ctx.extensions.registerSettings` 贡献、由插件自身 Web 页面承载的设置分区。内置插件可通过 `ctx.extensions.registerHostRoute` 注册原始 `/api/*` 路径（以及公共 webhook 路径）的完整宿主路由；外部插件不能。Web 控制台在外部插件 iframe 页面旁保留 jobs（含 `job-editor`）、runs、backfill、alerts、catalog、assets（文件管理）、plugins 与 settings 内置插件的编译期 React 页面（`/jobs`、`/jobs/new`、`/runs`、`/batch-runs`、`/alerts`、`/catalog`、`/files`、`/plugins`、`/settings`）；运行历史列表提供「仅顶层运行」（`rootOnly`）筛选，运行详情页可跳转到父运行/子运行、展示显式产物、标记复用节点并对 `scope:"node"` 的下游复用给出陈旧提示；`/batch-runs`（批量运行，顺序 22，归可停用的 `backfill` 插件）与 `/alerts`（告警中心，顺序 24，归可停用的 `alerts` 插件）拥有各自插件与组件；设置页（`/settings`，导航「设置」；旧 `/system` 链接重定向到 `/settings` 并保留查询参数与 hash）由始终启用的 `@epscheduler/plugin-settings`（`web:settings`，不可停用）提供，对所有已登录角色可用且独立于 `admin`；停用 admin 只移除 `/api/users*` 与 `/api/system/audits`；内部页面 id 为 `settings`。admin 看到内置分区系统概览、用户管理、操作记录及插件设置分区；非 admin 只看到插件设置分区，默认选中第一个插件分区，`?tab=info|users|audit`（以及未知或隐藏的 tab）回退到第一个插件分区；没有插件分区时显示 `settings-empty` 状态（「暂无可配置的设置」/「目前没有可配置的插件设置。」）且不发起管理 API 调用。所有已登录用户都可以在右上角用户菜单通过 **修改密码** 修改自己的登录密码：校验原密码，新密码只要求至少 6 个字符；当前会话保持有效、该用户其他会话全部失效，并记录 `auth.password.change` 审计。插件分区由 `GET /api/ext/settings` 列出（仅活动插件且被引用 Web 页面组件启用），在 iframe 中嵌入插件自有页面，设置 UI 与持久化归插件所有。被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，在设置页可用且设置列表成功加载后隐藏于主导航；设置加载失败或设置页不可用时外部导航 fail-open（入口保持显示）。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面不受导航隐藏影响，未被引用的外部页面仍在导航中。插件生命周期/组件操作与用户切换后刷新设置与扩展页面缓存。插件提供的账号设置（如「账号设置」）通过「设置 → 账号设置」进入，不再新增主导航账号入口；该整合不新增数据库、密钥或账号迁移。账号设置页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）。根路径 `/` 与不可用页面会依次兜底到当前角色与插件状态下第一个可用内置页、第一个外部 iframe 页，全部没有时显示内核空态。内置页面只有父插件 active 且 `web:<pageId>` 组件启用时才可用（例如 `web:jobs`、`web:job-editor`、`web:files`、`web:settings`；`web:plugins` 与 `web:settings` 只读）。组件门控还会过滤扩展页面与 CLI 命令，并使停用的 API/节点组件返回 404 或报告 `node_type_unknown`。个人账号不再属于核心功能；提供账号类能力的插件自行负责其存储、API 与页面。扩展契约见 [docs/plugin-spec.md](docs/plugin-spec.zh-CN.md#扩展运行时)，内核与内置插件布局见 [docs/architecture.md](docs/architecture.zh-CN.md#内置插件)，端点、错误码与限制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件扩展)，组件控制见 [docs/api-contract.md](docs/api-contract.zh-CN.md#插件组件)。
 
@@ -155,6 +190,7 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 | `EPS_WATCHDOG_STATE_FILE` | 未设置 | `GET /api/alerts` 默认 watchdog provider 状态文件（默认 `<dataDir>/../watchdog/state.json`）；确认写入同目录 `acks.json`（或由 provider 的 `ack()` 处理） |
 | `EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` / `EPS_ALERTS_STALE_MS` | `180` 秒 | 告警新鲜度阈值（按所列顺序取首个正有限值；插件配置可覆盖） |
 | `EPS_ASSETS_DIR` | `<dataDir>/assets` | 资产根目录：`users/<userId>/` 下的个人文件，以及共享资产消费者使用的旧版共享根目录 |
+| `EPS_JOB_RESOURCES_DIR` | `<dataDir>/job-resources` | 作业级资源根目录：草稿树、不可变修订快照与删除归档；被 `.gitignore` 忽略，必须与 `EPS_DATA_DIR` 一起备份/部署 |
 | `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP 监听地址与端口 |
 | `EPS_WEB_DIST` | 自动探测 `apps/web/dist` | 构建好的 Web 控制台目录 |
 | `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123`（仅限本地） | 首次启动时的管理员；任何真实部署都应修改 |
@@ -180,7 +216,7 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 
 ## API 与实时事件
 
-完整的 HTTP 契约见 [docs/api-contract.md](docs/api-contract.zh-CN.md)。浏览器端认证使用 HttpOnly 会话 Cookie 加 CSRF 请求头，CLI 与智能体使用 Bearer 令牌。运行、节点、日志和插件的实时更新通过 `GET /api/events`（SSE）提供。最小内核提供健康检查、认证、插件目录与管理、扩展端点、系统信息/统计和事件；其余宿主路由由内置插件注册（assets 代码资源与个人文件管理、jobs 作业/修订/导入/webhook、runs 运行/日志/重跑、backfill 批量运行路由、alerts 的 `/api/alerts*`、catalog 节点与运行时环境目录、admin 用户/审计；scheduler 与 settings 无宿主路由，plugins 仅元数据），内置插件停用后其路由返回 404。`/api/health`、`POST /api/auth/login` 与携带 token 的 webhook 是公开端点；其余所有 API 端点都要求已认证的会话。
+完整的 HTTP 契约见 [docs/api-contract.md](docs/api-contract.zh-CN.md)。浏览器端认证使用 HttpOnly 会话 Cookie 加 CSRF 请求头，CLI 与智能体使用 Bearer 令牌。运行、节点、日志和插件的实时更新通过 `GET /api/events`（SSE）提供。最小内核提供健康检查、认证、插件目录与管理、扩展端点、系统信息/统计和事件；其余宿主路由由内置插件注册（assets 代码资源与个人文件管理、jobs 作业/修订/作业资源/复制/导入/导出/webhook、runs 运行/日志/重跑、backfill 批量运行路由、alerts 的 `/api/alerts*`、catalog 节点与运行时环境目录、admin 用户/审计；scheduler 与 settings 无宿主路由，plugins 仅元数据），内置插件停用后其路由返回 404。`/api/health`、`POST /api/auth/login` 与携带 token 的 webhook 是公开端点；其余所有 API 端点都要求已认证的会话。
 
 ## 仓库结构
 
@@ -195,7 +231,7 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 | `apps/cli` | `eps` CLI 内核与 `src/commands` 下的内置 `jobs`/`runs`/`catalog`/`plugins` 命令模块 |
 | `apps/web` | React + Vite 控制台壳（`src/pages`）、功能组件（`src/features/{job-editor,runs,plugins}`）、内置注册表/slot（`src/registry`）与外部 iframe/slot 宿主 |
 | `tests` | 独立的黑盒、插件、迁移与 Playwright 测试 |
-| `docs` | 架构、API 契约、插件规范、迁移指南 |
+| `docs` | 架构、API 契约、插件规范、作业资源、迁移指南 |
 
 外置插件源码不在本仓库中（例如兄弟目录 `EPScheduler_feishu` 仓库）；运行时安装副本位于 `<EPS_DATA_DIR>/plugins/`（默认 `data/plugins/`），被 `.gitignore` 忽略，不纳入版本控制。
 

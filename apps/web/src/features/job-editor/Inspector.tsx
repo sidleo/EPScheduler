@@ -40,6 +40,8 @@ export interface InspectorProps {
   selectedNodeKey: string | null
   selectedEdgeId: string | null
   nodeTypes: NodeTypeInfo[]
+  /** 当前作业编码：NodeAssetSection/编辑器默认使用该作业的作业资源（job://） */
+  jobCode?: string
   onSelectNode: (key: string | null) => void
   onUpdateNode: (nodeKey: string, updater: (node: NodeSpec) => NodeSpec) => void
   onRenameNode: (oldKey: string, newKey: string) => void
@@ -65,6 +67,7 @@ export function Inspector({
   selectedNodeKey,
   selectedEdgeId,
   nodeTypes,
+  jobCode,
   onSelectNode,
   onUpdateNode,
   onRenameNode,
@@ -106,6 +109,7 @@ export function Inspector({
                   issues={issues}
                   readOnly={readOnly}
                   nodeTypes={nodeTypes}
+                  jobCode={jobCode}
                   typeMap={typeMap}
                   onSelectNode={onSelectNode}
                   onUpdateNode={onUpdateNode}
@@ -180,6 +184,7 @@ interface NodeTabContentProps {
   issues: Issue[] | null
   readOnly: boolean
   nodeTypes: NodeTypeInfo[]
+  jobCode?: string
   typeMap: Map<string, NodeTypeInfo>
   onSelectNode: (key: string | null) => void
   onUpdateNode: (nodeKey: string, updater: (node: NodeSpec) => NodeSpec) => void
@@ -197,6 +202,7 @@ function NodeTabContent({
   issues,
   readOnly,
   nodeTypes,
+  jobCode,
   typeMap,
   onSelectNode,
   onUpdateNode,
@@ -269,6 +275,7 @@ function NodeTabContent({
             nodeIssues={nodeIssues}
             variableGroups={variableGroups}
             readOnly={readOnly}
+            jobCode={jobCode}
             onUpdateNode={onUpdateNode}
             onRenameNode={onRenameNode}
             onRequestRemoveNode={onRequestRemoveNode}
@@ -517,6 +524,7 @@ function NodeConfigPanel({
   nodeIssues,
   variableGroups,
   readOnly,
+  jobCode,
   onUpdateNode,
   onRenameNode,
   onRequestRemoveNode,
@@ -527,6 +535,7 @@ function NodeConfigPanel({
   nodeIssues: Issue[]
   variableGroups: VariableGroup[]
   readOnly: boolean
+  jobCode?: string
   onUpdateNode: (nodeKey: string, updater: (node: NodeSpec) => NodeSpec) => void
   onRenameNode: (oldKey: string, newKey: string) => void
   onRequestRemoveNode: (nodeKey: string) => void
@@ -540,6 +549,7 @@ function NodeConfigPanel({
   const assetPath = assetNodeType ? codeAssetPathOf(assetNodeType, node.config) : ''
   const assetConfigKeyName = assetNodeType ? codeAssetConfigKey(assetNodeType) : null
   const [assetEditorOpen, setAssetEditorOpen] = useState(false)
+  const [assetEditorScope, setAssetEditorScope] = useState<'job' | 'personal'>('job')
   const handleAssetPathChange = (nextPath: string): void => {
     if (!assetNodeType || !assetConfigKeyName) return
     // 路径未变化时不要无谓标脏草稿；仅当需要回填新路径时才更新节点配置
@@ -727,7 +737,11 @@ function NodeConfigPanel({
           readOnly={readOnly}
           pathIssues={assetPathIssues}
           onPathChange={handleAssetPathChange}
-          onOpenEditor={() => setAssetEditorOpen(true)}
+          jobCode={jobCode}
+          onOpenEditor={(scope) => {
+            setAssetEditorScope(scope)
+            setAssetEditorOpen(true)
+          }}
         />
       )}
 
@@ -911,6 +925,8 @@ function NodeConfigPanel({
           nodeKey={node.nodeKey}
           language={node.config?.language}
           initialPath={assetPath}
+          jobCode={jobCode}
+          initialScope={assetEditorScope}
           onClose={() => setAssetEditorOpen(false)}
           onSaved={handleAssetSaved}
         />

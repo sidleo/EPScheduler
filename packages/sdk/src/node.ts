@@ -1,4 +1,5 @@
 import type { Issue, NodeResourceMap, NodeTypeInfo } from './contract.js'
+import type { JobAssetsService } from './job-assets.js'
 
 export type MaybePromise<T> = T | Promise<T>
 
@@ -192,6 +193,8 @@ export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeT
    * New plugins should prefer this over `assets` and fall back to `assets` only when absent.
    */
   userAssets?: AssetsService
+  /** Read-only job resource scope for this run (draft for test runs, revision snapshot for real runs). */
+  jobAssets?: JobAssetsService
   /**
    * Effective account owner identity for this execution: test runs use the initiating user id;
    * real runs use the latest revision's publisher (`created_by`) user id. Undefined when the

@@ -1,5 +1,6 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
+import { isJobAssetRef, JobAssetError, parseJobAssetRef } from '@epscheduler/sdk'
 import type { AssetsService, NodeExecutionContext, ProcessService } from '@epscheduler/sdk'
 
 export const ENV_KEY_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -42,6 +43,86 @@ export function isSafeAssetRelativePath(relativePath: unknown): relativePath is 
   if (relativePath.includes('\0') || relativePath.includes('\\')) return false
   if (relativePath.startsWith('/') || /^[A-Za-z]:/.test(relativePath)) return false
   return !relativePath.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+}
+
+/** Accept either legacy personal paths or explicit `job://<relative>` resource paths. */
+export function isSafeResourcePath(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (!isJobAssetRef(value)) return isSafeAssetRelativePath(value)
+  try {
+    parseJobAssetRef(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Path used for extension checks (strips the `job://` scope prefix). */
+export function resourceExtensionPath(value: string): string {
+  return isJobAssetRef(value) ? parseJobAssetRef(value) : value
+}
+
+type JobScopeLike = { root: string; resolve(relativePath: string): string }
+
+function requireJobAssets(ctx: { jobAssets?: JobScopeLike; jobCode?: string }): JobScopeLike {
+  if (!ctx.jobAssets) {
+    throw new JobAssetError('job_asset_unavailable', `job:// resource requested by job "${ctx.jobCode ?? ''}" but no job resource scope is available for this run`)
+  }
+  return ctx.jobAssets
+}
+
+/** Resolve a configured resource path: `job://` uses the run's immutable job scope, others keep personal semantics. */
+export function resolveConfiguredFile(
+  ctx: { assets: { resolve(relativePath: string): string }; userAssets?: { resolve(relativePath: string): string }; jobAssets?: JobScopeLike; jobCode?: string },
+  value: string,
+): string {
+  if (isJobAssetRef(value)) {
+    const rel = parseJobAssetRef(value)
+    const scope = requireJobAssets(ctx)
+    try {
+      return scope.resolve(rel)
+    } catch (err) {
+      if (err instanceof JobAssetError) throw new JobAssetError(err.code, err.message)
+      throw err
+    }
+  }
+  return (ctx.userAssets ?? ctx.assets).resolve(value)
+}
+
+/** Root directory of the job scope, for read-only directory listing. */
+export function resolveConfiguredDirectory(
+  ctx: { assets: { root: string }; userAssets?: { root: string }; jobAssets?: JobScopeLike; jobCode?: string },
+  value: string,
+  allowRoot: boolean,
+): { root: string; dir: string; display: string } {
+  if (isJobAssetRef(value)) {
+    const scope = requireJobAssets(ctx)
+    const rel = parseJobAssetRef(value)
+    const root = scope.root
+    let current = root
+    for (const segment of rel.split('/')) {
+      current = join(current, segment)
+      let st
+      try { st = lstatSync(current) } catch { throw new JobAssetError('job_asset_not_found', `job resource directory "${rel}" was not found`) }
+      if (st.isSymbolicLink()) throw new JobAssetError('invalid_asset_path', `job resource directory "${rel}" traverses a symbolic link`)
+      if (!st.isDirectory()) throw new JobAssetError('job_asset_not_found', `job resource path "${rel}" is not a directory`)
+    }
+    return { root, dir: current, display: value }
+  }
+  if (value === '' && allowRoot) {
+    const assets = (ctx.userAssets ?? ctx.assets) as { root: string }
+    return { root: assets.root, dir: assets.root, display: '' }
+  }
+  if (!isSafeAssetRelativePath(value)) throw new Error(`path 必须是个人资源目录下的安全相对路径: ${String(value)}`)
+  const assets = (ctx.userAssets ?? ctx.assets) as { root: string }
+  return { root: assets.root, dir: join(assets.root, value), display: value }
+}
+
+/** Job resources are read-only from nodes: any write attempt is rejected with a code-bearing error. */
+export function rejectJobAssetWrite(value: unknown): void {
+  if (isJobAssetRef(value)) {
+    throw new JobAssetError('job_resource_read_only', 'job:// resources are read-only for nodes; write to a personal path instead')
+  }
 }
 
 /** Read a regular file referenced by `module_path` through the host's assets service. */

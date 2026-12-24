@@ -105,14 +105,50 @@ in its own repository README (for example the sibling `EPScheduler_feishu`
 repository); its version and node documentation is not maintained in this
 repository.
 
+## Job-scoped resources upgrade
+
+Upgrading applies migration v4 idempotently: it creates `job_resources`,
+`job_resource_revisions` and `job_resource_archives`, and adds
+`job_revisions.resources_digest` plus `runs.resources_digest`/`resources_from`.
+Existing personal files and database rows are not rewritten; legacy revisions
+have `resources_digest: ""` and existing runs have `resources_from: "none"`.
+Job resources live in `EPS_JOB_RESOURCES_DIR` (default
+`<dataDir>/job-resources`, git-ignored) and must be included in backups and
+deployment copies together with `EPS_DATA_DIR`.
+
+Existing unprefixed references continue to resolve as personal shared
+resources. New editor uploads/picks default to the job scope
+(`job://jobs/<basename>` or `job://scripts/<basename>`), while legacy
+unprefixed refs show a compatibility badge. Migrate them explicitly per job
+with `POST /api/jobs/:code/resources/migrate` (or the Web preview/confirm flow
+or `eps job resource migrate --dry-run` then without `--dry-run`); migration
+copies personal files into the job draft and never deletes the personal
+originals. Publishing snapshots job resources and records `resourcesDigest`;
+rollback restores the target revision's draft resources; legacy revisions with
+no resources clear draft resources on rollback. Real runs and retries/reruns
+with `job://` references require a recorded snapshot and fail with
+`job_resource_missing` if it is absent or corrupt rather than falling back to
+the draft.
+
+Default YAML export/import remains unchanged. To move job resources together
+with a job, use `GET /api/jobs/:code/export?include=resources` (or
+`eps job resource export`), then `POST /api/transfer/import/preview|apply`
+(or `eps job resource import` with `--apply`) with the bundle; imports never
+overwrite an existing job. Deleting a job archives its draft/revision
+resources; `GET /api/jobs/resource-archives` and
+`POST /api/jobs/resource-archives/:id/restore` (or
+`eps job resource archive list|restore`) list and restore archives as a
+disabled job without a webhook token. See
+[job-resources.md](job-resources.md) for details.
+
 ## Run history schema compatibility
 
 Upgrading adds nullable `parent_job_code`, `parent_run_seq` and
 `parent_node_key` columns to the existing `runs` table at startup if they are
 missing, plus the `(parent_job_code, parent_run_seq)` index. This is an
-idempotent in-place compatibility step: `schema_migrations` stays `[1, 2, 3]`,
-legacy runs keep their data and read back with `null` parent fields, and no
-separate migration command is required. `RunSummary`/`RunDetail` always
+idempotent in-place compatibility step: `schema_migrations` includes
+`[1, 2, 3, 4]` (v4 adds job resources), legacy runs keep their data and read
+back with `null` parent fields, and no separate migration command is required. `RunSummary`/`RunDetail` always
 include the three fields (nullable), and `GET /api/runs` accepts
 `parentJobCode`+`parentRunSeq` (paired) or `rootOnly=1` to inspect the run
 tree.

@@ -9,6 +9,7 @@ import {
   authPlugin,
   dbPlugin,
   eventsPlugin,
+  jobResourcesPlugin,
   migrateLegacyAssets,
   pluginsPlugin,
   processPlugin,
@@ -41,6 +42,8 @@ export interface StartServerOptions {
   /** EPS_TRUST_PROXY: '1'/'true' trusts the reverse proxy; otherwise a Fastify/Express trustProxy value. */
   trustProxy?: boolean | string
   assetsDir?: string
+  /** EPS_JOB_RESOURCES_DIR; default `<dataDir>/job-resources`. */
+  jobResourcesDir?: string
   defaultTimezone?: string
   /** Load the built-in `@epscheduler/plugin-general` node pack (default true). */
   loadGeneral?: boolean
@@ -92,6 +95,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
 
   const dataDir = resolve(options.dataDir ?? env('EPS_DATA_DIR') ?? './data')
   const assetsDir = resolve(options.assetsDir ?? env('EPS_ASSETS_DIR') ?? join(dataDir, 'assets'))
+  const jobResourcesDir = resolve(options.jobResourcesDir ?? env('EPS_JOB_RESOURCES_DIR') ?? join(dataDir, 'job-resources'))
   const host = options.host ?? env('EPS_HOST') ?? '127.0.0.1'
   const port = options.port ?? (env('EPS_PORT') !== undefined ? Number(env('EPS_PORT')) : 9434)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid EPS_PORT: ${String(port)}`)
@@ -125,6 +129,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   // Minimal kernel services. All business services (secrets/process/assets/nodes/graph/jobs/
   // runner/scheduler) and business APIs are provided by the built-in workspace plugin below.
   await ctx.plugin(dbPlugin, { dataDir })
+  await ctx.plugin(jobResourcesPlugin, { root: jobResourcesDir })
   await ctx.plugin(eventsPlugin)
   await ctx.plugin(auditPlugin)
   await ctx.plugin(authPlugin)

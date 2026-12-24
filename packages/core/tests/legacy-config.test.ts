@@ -305,9 +305,9 @@ describe('legacy import config compatibility: general.script python -> runtime',
   it('does not rewrite legacy python fields outside import: new drafts with python fail node schema validation', async () => {
     const c = setup()
     try {
-      c.jobs.create({ code: 'direct-config', name: 'direct config' }, 'admin')
+      await c.jobs.create({ code: 'direct-config', name: 'direct config' }, 'admin')
       // PUT/saveDraft stores the draft verbatim (the legacy `python` key is NOT renamed outside import).
-      const saved = c.jobs.saveDraft(
+      const saved = await c.jobs.saveDraft(
         'direct-config',
         normalizeDraftStrict({
           name: 'direct config',
@@ -350,7 +350,7 @@ describe('legacy import config compatibility: general.script python -> runtime',
       await expect(c.jobs.publish('direct-config', 'nope', 'admin')).rejects.toMatchObject({ status: 422, code: 'validation_failed' })
 
       // A new-style draft using language/runtime (and omitting language → python default) validates and publishes.
-      const good = c.jobs.saveDraft(
+      const good = await c.jobs.saveDraft(
         'direct-config',
         sanitizeDraft({
           name: 'direct good',

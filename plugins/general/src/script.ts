@@ -16,7 +16,9 @@ import {
 import {
   ENV_KEY_IDENTIFIER_RE,
   errorMessage,
-  isSafeAssetRelativePath,
+  isSafeResourcePath,
+  resolveConfiguredFile,
+  resourceExtensionPath,
   parseLastLineJson,
   secondsToTimeoutMs,
   scriptEnv,
@@ -50,6 +52,8 @@ interface ScriptRunContext {
   assets: { resolve(relativePath: string): string }
   /** Per-run personal assets (NodeExecutionContext.userAssets); preferred over global assets. */
   userAssets?: { resolve(relativePath: string): string }
+  /** Job-scoped read-only resources (job://). */
+  jobAssets?: { root: string; resolve(relativePath: string): string }
   process: { run(options: any): Promise<any> }
   logger: { info(message: string): void }
   jobCode: string
@@ -60,10 +64,10 @@ interface ScriptRunContext {
 }
 
 function assertScriptPath(config: ScriptConfig, language: Language): void {
-  if (!isSafeAssetRelativePath(config.path)) {
-    throw new Error(`path 必须是个人资源目录下的安全相对路径: ${String(config.path)}`)
+  if (!isSafeResourcePath(config.path)) {
+    throw new Error(`path 必须是个人或 job:// 资源目录下的安全相对路径: ${String(config.path)} (invalid_asset_path)`)
   }
-  if (!extensionAllowed(config.path, language)) {
+  if (!extensionAllowed(resourceExtensionPath(config.path), language)) {
     throw new Error(
       `${languageLabel(language)} 脚本 path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.path}）`,
     )
@@ -90,7 +94,7 @@ async function runScript(
   const language = resolveLanguage(config.language)
   const label = languageLabel(language)
   assertScriptPath(config, language)
-  const scriptAbs = (ctx.userAssets ?? ctx.assets).resolve(config.path)
+  const scriptAbs = resolveConfiguredFile(ctx, config.path)
   const runtime = resolveRuntime(language, config.runtime)
   const args = Array.isArray(config.args) ? config.args.filter((item): item is string => typeof item === 'string') : []
   // Python scripts get an empty per-run bytecode cache prefix so stale
@@ -158,7 +162,7 @@ function checkResult(result: any): SyntaxCheckResult {
  *   into a temporary `.mjs`, then `<runtime> --check <temp.mjs>`.
  */
 async function syntaxCheck(config: ScriptConfig, language: Language, ctx: ScriptRunContext): Promise<SyntaxCheckResult> {
-  const scriptAbs = (ctx.userAssets ?? ctx.assets).resolve(config.path)
+  const scriptAbs = resolveConfiguredFile(ctx, config.path)
   const runtime = resolveRuntime(language, config.runtime)
   if (language === 'python') {
     const probe = ['import ast, sys', 'src = open(sys.argv[1], encoding="utf-8").read()', 'ast.parse(src, filename=sys.argv[1])'].join('\n')
@@ -327,9 +331,9 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
     } catch {
       language = 'python'
     }
-    if (!isSafeAssetRelativePath(config.path)) {
-      push('path 必须是个人资源目录下的安全相对路径（禁止绝对路径、.. 与反斜杠）', 'path')
-    } else if (!extensionAllowed(config.path, language)) {
+    if (!isSafeResourcePath(config.path)) {
+      push('path 必须是个人或 job:// 资源目录下的安全相对路径（禁止绝对路径、.. 与反斜杠）', 'path')
+    } else if (!extensionAllowed(resourceExtensionPath(config.path), language)) {
       push(`${languageLabel(language)} 脚本 path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.path}）`, 'path')
     }
     if (config.args !== undefined) {
@@ -361,10 +365,10 @@ export const scriptNode: NodeDefinition<ScriptConfig, ScriptOutput> = {
     }
     const label = languageLabel(language)
     const runtime = resolveRuntime(language, config.runtime)
-    if (!isSafeAssetRelativePath(config.path)) {
-      return { ok: false, message: `path 必须是个人资源目录下的安全相对路径: ${String(config.path)}`, logs }
+    if (!isSafeResourcePath(config.path)) {
+      return { ok: false, message: `path 必须是个人或 job:// 资源目录下的安全相对路径: ${String(config.path)} (invalid_asset_path)`, logs }
     }
-    if (!extensionAllowed(config.path, language)) {
+    if (!extensionAllowed(resourceExtensionPath(config.path), language)) {
       return {
         ok: false,
         message: `${label} 脚本 path 的扩展名必须为 ${allowedExtensionsText(language)}（当前: ${config.path}）`,

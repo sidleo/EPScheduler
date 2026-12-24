@@ -38,6 +38,7 @@ import type {
   ScheduleSpec,
   SystemStats,
   TriggerType,
+  JobResourceMigrateRequest,
   UiExtensionPage,
   UiExtensionSlot,
   User,
@@ -57,6 +58,16 @@ import {
   mockListCodeAssets,
   mockDeleteCodeAsset,
 } from './mockCodeAssets'
+import {
+  jobResourceBundleEntries,
+  mockDeleteJobResource,
+  mockListJobResources,
+  mockMigrateJobResources,
+  mockReadJobResource,
+  mockSaveJobResource,
+  validateJobResourceBundleEntries,
+} from './mockJobResources'
+import { jobResourceLogicalPath } from '../utils/jobResources'
 import { extensionRolesAllowed, invalidateUiExtensionPagesCache } from '../utils/extensionPages'
 import { invalidateUiExtensionSlotsCache, sortUiExtensionSlots } from '../utils/extensionSlots'
 import { BACKFILL_MAX_DATES, BACKFILL_MAX_SLOTS, buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, todayInTimezone } from '../utils/batchRuns'
@@ -1238,6 +1249,8 @@ interface MockRunRecord {
   parentJobCode: string | null
   parentRunSeq: number | null
   parentNodeKey: string | null
+  resourcesDigest: string
+  resourcesFrom: 'draft' | 'revision' | 'none'
   params: Record<string, unknown>
   nodes: NodeRun[]
   order: string[]
@@ -1289,6 +1302,8 @@ interface MockState {
   uploads: Record<string, { resolved: ResolvedMock; filename: string; size: number; createdAt: number }>
   /** 在线编辑的代码/脚本文件（演示模式仅保存在内存中；按 mock 用户名隔离，每个用户独立一份 store） */
   codeAssetsByUser: Record<string, MockCodeAssetStore>
+  /** 作业级资源（job://...；按 job code 隔离；演示模式仅内存） */
+  jobResourcesByJob: Record<string, MockCodeAssetStore>
   /** 插件贡献的 Web 页面（GET /api/ext/ui；演示模式默认空，测试辅助可设置） */
   extensionPages: UiExtensionPage[]
   /** 插件贡献的 slot（GET /api/ext/slots；演示模式默认空，测试辅助可设置） */
@@ -1315,6 +1330,11 @@ function ownCodeAssetStore(state: MockState, username: string): MockCodeAssetSto
   const key = username || 'anonymous'
   if (!state.codeAssetsByUser[key]) state.codeAssetsByUser[key] = {}
   return state.codeAssetsByUser[key]
+}
+
+function ownJobResourceStore(state: MockState, jobCode: string): MockCodeAssetStore {
+  if (!state.jobResourcesByJob[jobCode]) state.jobResourcesByJob[jobCode] = {}
+  return state.jobResourcesByJob[jobCode]
 }
 const minutesAgo = (n: number): string => iso(Date.now() - n * 60_000)
 const hoursAgo = (n: number): string => iso(Date.now() - n * 3_600_000)
@@ -1409,6 +1429,7 @@ function createSeedJobs(state: MockState): void {
         message: i === revCount ? '发布当前草稿' : `迭代修订 r${i}`,
         definition,
         hostVersion: HOST_VERSION,
+        resourcesDigest: '',
         pluginPins: computePluginPins(state, definition),
         createdAt: iso(now - (revCount - i + 1) * 86_400_000),
         createdBy: 'admin',
@@ -2258,6 +2279,8 @@ function seedRuns(state: MockState): void {
       parentJobCode: data.parentJobCode ?? null,
       parentRunSeq: data.parentRunSeq ?? null,
       parentNodeKey: data.parentNodeKey ?? null,
+      resourcesDigest: '',
+      resourcesFrom: data.mode === 'test' ? 'draft' : 'revision',
       params: data.params ?? clone(job.draft.defaultParams),
       nodes,
       order: nodes.map((n) => n.nodeKey),
@@ -2513,6 +2536,7 @@ function buildInitialState(): MockState {
     resolverCommit: 'e5f60718293a4b5c6d7e8f901234567890123456',
     uploads: {},
     codeAssetsByUser: {},
+    jobResourcesByJob: {},
     extensionPages: [],
     extensionSlots: [],
     extensionSettings: [],
@@ -2648,6 +2672,8 @@ function runSummary(rec: MockRunRecord): RunSummary {
     parentJobCode: rec.parentJobCode,
     parentRunSeq: rec.parentRunSeq,
     parentNodeKey: rec.parentNodeKey,
+    resourcesDigest: rec.resourcesDigest,
+    resourcesFrom: rec.resourcesFrom,
   }
 }
 
@@ -3411,6 +3437,8 @@ function createRunRecord(
     parentJobCode: null,
     parentRunSeq: null,
     parentNodeKey: null,
+    resourcesDigest: '',
+    resourcesFrom: mode === 'test' ? 'draft' : 'revision',
     params: clone(params),
     nodes,
     order: orderedSpecs.map((s) => s.nodeKey),
@@ -4251,6 +4279,48 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     return jsonResponse(200, { items: state.extensionSettings.map((item) => ({ ...item })) })
   }
 
+  // 迁移导入 bundle（mock 仅支持结构化 definition/resources，用于导出→导入往返单测；默认 YAML 流保持原样）
+  if (segments[1] === 'transfer' && segments[2] === 'import' && (segments[3] === 'preview' || segments[3] === 'apply') && segments.length === 4 && method === 'POST') {
+    // 与真实后端一致：transfer import preview 与 apply 都需要 edit 角色
+    requireRole(state, 'editor')
+    const bundle = (body.resources && typeof body.resources === 'object' && !Array.isArray(body.resources) ? body.resources : body) as Record<string, unknown>
+    const rawResources = Array.isArray(bundle.resources) ? bundle.resources : Array.isArray(body.resources) ? body.resources : undefined
+    const definition = bundle.definition && typeof bundle.definition === 'object' ? (bundle.definition as JobDraft) : undefined
+    if (!definition && !rawResources) {
+      throw new MockHttpError(400, 'invalid_request', 'mock 导入仅支持携带 definition/resources 的 job bundle')
+    }
+    const checked = await validateJobResourceBundleEntries(rawResources)
+    const issues = [...checked.issues]
+    const serialized = JSON.stringify(definition ?? {})
+    const refs = [...new Set([...serialized.matchAll(/"job:\/\/([^"]+)"/g)].map((m) => jobResourceLogicalPath(m[1])))]
+    for (const ref of refs) {
+      if (!checked.entries.some((entry) => entry.path === ref)) {
+        issues.push({ path: ref, code: 'job_resource_missing', message: `缺少作业资源 ${ref}` })
+      }
+    }
+    if (segments[3] === 'preview') {
+      return jsonResponse(200, { ok: issues.length === 0, issues, ...(definition ? { definition } : {}), resources: checked.entries })
+    }
+    if (issues.length > 0) throw new MockHttpError(422, 'validation_failed', '导入预览未通过', { issues })
+    if (!definition) throw new MockHttpError(400, 'invalid_request', '导入 apply 需要 definition')
+    const bundleCode = typeof body.code === 'string' ? body.code.trim() : typeof bundle.code === 'string' ? bundle.code.trim() : ''
+    const code = bundleCode || `imported-${Date.now()}`
+    if (state.jobs.some((item) => item.code === code)) throw new MockHttpError(409, 'conflict', `作业编码 ${code} 已存在，bundle 导入不会覆盖已有作业`)
+    const now = iso(Date.now())
+    const record: MockJobRecord = {
+      code, enabled: false, draft: ensureValidDraft(definition), revisions: [], updatedAt: now, createdAt: now,
+      webhookConfigured: false, lastSeq: 0, nextRevId: state.nextRevisionId,
+    }
+    const resStore: MockCodeAssetStore = {}
+    for (const entry of checked.entries) {
+      resStore[entry.path] = { content: entry.content, sha256: entry.sha256, bytes: entry.bytes, updatedAt: Date.now() }
+    }
+    state.jobs.push(record)
+    state.jobResourcesByJob[code] = resStore
+    addAudit(state, user.username, 'job.import', `作业 ${code}`, { summary: `导入作业 bundle（${checked.entries.length} 个资源）` })
+    return jsonResponse(201, jobDetail(state, record))
+  }
+
   // 代码/脚本文件（个人文件区；按当前登录用户隔离，所有已认证角色可管理自己的文件）
   if (segments[1] === 'assets' && segments[2] === 'code' && segments[3] === 'files' && segments.length === 4 && method === 'GET') {
     const store = ownCodeAssetStore(state, user.username)
@@ -4359,6 +4429,62 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
     const code = segments[2]
     const job = findJob(state, code)
+    // 作业级资源（job://）：草稿作用域；与个人 code assets 分开存储；返回/错误兼容
+    if (segments[3] === 'resources' && segments[4] === 'files' && segments.length === 5 && method === 'GET') {
+      return jsonResponse(200, await mockListJobResources(ownJobResourceStore(state, code)))
+    }
+    if (segments[3] === 'resources' && segments.length === 4) {
+      const store = ownJobResourceStore(state, code)
+      try {
+        if (method === 'GET') {
+          if (!url.searchParams.has('path')) throw new MockHttpError(400, 'invalid_request', '读取请求需要提供 path 参数')
+          return jsonResponse(200, await mockReadJobResource(store, url.searchParams.get('path') ?? ''))
+        }
+        if (method === 'PUT') {
+          requireRole(state, 'editor')
+          if (!['path', 'content', 'expectedSha256'].every((key) => Object.prototype.hasOwnProperty.call(body, key))) {
+            throw new MockHttpError(400, 'invalid_request', '保存请求必须包含 path、content 与 expectedSha256')
+          }
+          const saved = await mockSaveJobResource(store, body.path, body.content, body.expectedSha256)
+          addAudit(state, user.username, saved.created ? 'job.resource.create' : 'job.resource.update', `作业 ${code}`, { summary: `保存作业资源 ${saved.path}` })
+          return jsonResponse(200, saved)
+        }
+        if (method === 'DELETE') {
+          requireRole(state, 'editor')
+          if (!url.searchParams.has('path')) throw new MockHttpError(400, 'invalid_request', '删除请求需要提供 path 参数')
+          const deleted = await mockDeleteJobResource(store, url.searchParams.get('path') ?? '')
+          addAudit(state, user.username, 'job.resource.delete', `作业 ${code}`, { summary: `删除作业资源 ${deleted.path}` })
+          return new Response(null, { status: 204 })
+        }
+        throw new MockHttpError(405, 'method_not_allowed', '不支持的请求方法')
+      } catch (err) {
+        if (err instanceof MockCodeAssetError) throw new MockHttpError(err.status, err.code, err.message)
+        throw err
+      }
+    }
+    if (segments[3] === 'resources' && segments[4] === 'migrate' && segments.length === 5 && method === 'POST') {
+      requireRole(state, 'editor')
+      try {
+        const result = await mockMigrateJobResources(
+          ownJobResourceStore(state, code),
+          ownCodeAssetStore(state, user.username),
+          job.draft,
+          { items: Array.isArray(body.items) ? (body.items as JobResourceMigrateRequest['items']) : [], rewriteConfig: body.rewriteConfig === true, dryRun: body.dryRun === true },
+        )
+        if (body.dryRun !== true && result.items.some((item) => item.ok)) {
+          if (body.rewriteConfig === true) {
+            job.draft = result.draft
+            job.updatedAt = iso(Date.now())
+          }
+          addAudit(state, user.username, 'job.resource.migrate', `作业 ${code}`, { summary: '迁入个人共享文件到作业资源' })
+        }
+        const { draft: _draft, ...response } = result
+        return jsonResponse(200, response)
+      } catch (err) {
+        if (err instanceof MockCodeAssetError) throw new MockHttpError(err.status, err.code, err.message)
+        throw err
+      }
+    }
     if (segments[3] === 'backfill' && segments[4] === 'plan' && segments.length === 5 && method === 'POST') {
       requireRole(state, 'operator')
       const req = parseBackfillRequest(body)
@@ -4410,6 +4536,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         message: String(body.message ?? '').trim() || `发布第 ${revNo} 版`,
         definition: clone(job.draft),
         hostVersion: HOST_VERSION,
+        resourcesDigest: '',
         pluginPins: computePluginPins(state, job.draft),
         createdAt: iso(Date.now()),
         createdBy: user.username,
@@ -4456,6 +4583,11 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
     if (segments[3] === 'export' && segments.length === 4 && method === 'GET') {
       requireRole(state, 'operator')
+      if (url.searchParams.get('include') === 'resources') {
+        const store = ownJobResourceStore(state, code)
+        const resources = jobResourceBundleEntries(store)
+        return jsonResponse(200, { format: 'eps-job-bundle', version: 1, definition: clone(job.draft), resources })
+      }
       const yaml = [
         'format: epscheduler/v1',
         `code: ${code}`,

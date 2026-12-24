@@ -1,5 +1,6 @@
 import type { Component, Context } from 'cordis'
-import type { JobsService, PluginHostRouteContext, RunnerService } from '@epscheduler/sdk'
+import { join } from 'node:path'
+import type { JobDraft, JobsService, PluginHostRouteContext, RunnerService } from '@epscheduler/sdk'
 import {
   AppError,
   BuiltinHttpResult,
@@ -14,6 +15,9 @@ import {
   parsePagination,
   requireBuiltinOwner,
   type BuiltinFeatureConfig,
+  type Assets,
+  type JobResources,
+  type Jobs,
 } from '@epscheduler/core'
 
 /** Built-in jobs plugin (`@epscheduler/plugin-jobs`, id jobs, requires nodes+assets): graph/jobs services + jobs/transfer/webhooks routes. */
@@ -29,7 +33,9 @@ export const jobsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       ['/webhook/:token', '/api/webhooks/:token', '/api/hooks/:token'].includes(url) ? 'api:webhooks' : undefined,
     )
     const { register } = runtime
-    const jobs = runtime.getService<JobsService>('jobs')
+    const jobs = runtime.getService<Jobs>('jobs')
+    const jobResources = runtime.getService<JobResources>('jobResources')
+    const assets = runtime.getService<Assets>('assets')
     const getJobOr404 = (code: string) => {
       const job = jobs.get(code)
       if (!job) throw ERR.notFound(`Job "${code}" not found`)
@@ -54,10 +60,18 @@ export const jobsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       if (body.group !== undefined) input.group = body.group
       return jobs.create(input as { code: string; name: string }, c.user!.username)
     })
+    // Static archive routes MUST precede `/api/jobs/:code`.
+    register('GET', '/api/jobs/resource-archives', 'read', 200, () => ({ items: jobResources.listArchives() }))
+    register('POST', '/api/jobs/resource-archives/:id/restore', 'edit', 200, async (c) => {
+      const result = await jobResources.restoreArchive(c.params.id!, c.user!.username)
+      const job = jobs.get(result.jobCode)
+      c.audit(c.user!.username, 'job.resource.restore', result.jobCode, { archiveId: result.archiveId, jobCode: result.jobCode, resourcesDigest: result.resourcesDigest, restoredFiles: result.restoredFiles, restoredRevisions: result.restoredRevisions }, c.ip)
+      return { ...result, job: job ?? null }
+    })
     register('GET', '/api/jobs/:code', 'read', 200, (c) => getJobOr404(c.params.code!))
     register('PUT', '/api/jobs/:code', 'edit', 200, (c) => jobs.saveDraft(c.params.code!, c.body as never, c.user!.username))
-    register('DELETE', '/api/jobs/:code', 'edit', 204, (c) => {
-      jobs.remove(c.params.code!, c.user!.username)
+    register('DELETE', '/api/jobs/:code', 'edit', 204, async (c) => {
+      await jobs.remove(c.params.code!, c.user!.username)
       return undefined
     })
     register('POST', '/api/jobs/:code/validate', 'edit', 200, async (c) => {
@@ -92,19 +106,82 @@ export const jobsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       const webhookToken = jobs.rotateWebhookToken(c.params.code!, c.user!.username)
       return { webhookToken }
     })
-    register('GET', '/api/jobs/:code/export', 'run', 200, (c) => jobs.exportYaml(c.params.code!))
+    register('GET', '/api/jobs/:code/export', 'run', 200, (c) => {
+      getJobOr404(c.params.code!)
+      const include = c.query.include
+      if (include === 'resources') return jobs.exportBundle(c.params.code!)
+      return jobs.exportYaml(c.params.code!)
+    })
+    const importInput = (body: Record<string, unknown>): { yaml: string; resources: unknown } => {
+      let yaml = body.yaml
+      const directBundle = body.format === 'eps-job-bundle' && isPlainObject(body.definition) ? body : undefined
+      const bundle = isPlainObject(body.bundle) ? body.bundle : directBundle
+      const resources = body.resources !== undefined ? body.resources : bundle
+      if (typeof yaml !== 'string' && bundle && isPlainObject(bundle.definition)) {
+        const definition = { ...bundle.definition }
+        if (typeof body.code === 'string' && body.code !== '') definition.code = body.code
+        yaml = JSON.stringify(definition)
+      }
+      if (typeof yaml !== 'string') throw ERR.invalidRequest('yaml must be a string')
+      return { yaml, resources }
+    }
     register('POST', '/api/transfer/import/preview', 'edit', 200, async (c) => {
-      const body = asObject(c.body)
-      if (typeof body.yaml !== 'string') throw ERR.invalidRequest('yaml must be a string')
-      return jobs.previewImport(body.yaml, c.user!.username)
+      const { yaml, resources } = importInput(asObject(c.body))
+      return jobs.previewImport(yaml, c.user!.username, resources)
     })
     register('POST', '/api/transfer/import/apply', 'edit', 201, async (c) => {
       const body = asObject(c.body)
-      if (typeof body.yaml !== 'string') throw ERR.invalidRequest('yaml must be a string')
+      const { yaml, resources } = importInput(body)
       if (body.apply !== undefined && typeof body.apply !== 'boolean') throw ERR.invalidRequest('apply must be a boolean')
       const apply = body.apply !== false
-      if (!apply) return new BuiltinHttpResult(200, await jobs.previewImport(body.yaml, c.user!.username))
-      return jobs.applyImport(body.yaml, c.user!.username, true)
+      if (!apply) return new BuiltinHttpResult(200, await jobs.previewImport(yaml, c.user!.username, resources))
+      return jobs.applyImport(yaml, c.user!.username, true, resources)
+    })
+
+    // --- job-scoped resources ---------------------------------------------
+    register('GET', '/api/jobs/:code/resources/files', 'read', 200, (c) => {
+      getJobOr404(c.params.code!)
+      return jobResources.listFiles(c.params.code!)
+    })
+    register('GET', '/api/jobs/:code/resources', 'read', 200, (c) => {
+      getJobOr404(c.params.code!)
+      if (typeof c.query.path !== 'string' || c.query.path === '') throw ERR.invalidRequest('path is required')
+      return jobResources.readFile(c.params.code!, c.query.path)
+    })
+    register('PUT', '/api/jobs/:code/resources', 'edit', 200, async (c) => {
+      getJobOr404(c.params.code!)
+      const body = asObject(c.body)
+      if (typeof body.path !== 'string') throw ERR.invalidRequest('path is required')
+      const expected = body.expectedSha256 === undefined ? null : body.expectedSha256
+      if (expected !== null && typeof expected !== 'string') throw ERR.invalidRequest('expectedSha256 must be null or a SHA-256 string')
+      const result = await jobs.putResource(c.params.code!, body.path, body.content as string, expected, c.user!.username)
+      c.audit(c.user!.username, result.created ? 'job.resource.create' : 'job.resource.update', c.params.code!, { path: result.path, sha256: result.sha256, bytes: result.bytes }, c.ip)
+      return result
+    })
+    register('DELETE', '/api/jobs/:code/resources', 'edit', 204, async (c) => {
+      getJobOr404(c.params.code!)
+      if (typeof c.query.path !== 'string' || c.query.path === '') throw ERR.invalidRequest('path is required')
+      await jobs.deleteResource(c.params.code!, c.query.path, c.user!.username)
+      c.audit(c.user!.username, 'job.resource.delete', c.params.code!, { path: c.query.path }, c.ip)
+      return undefined
+    })
+    register('POST', '/api/jobs/:code/resources/migrate', 'edit', 200, (c) => {
+      getJobOr404(c.params.code!)
+      const body = asObject(c.body)
+      if (!Array.isArray(body.items)) throw new AppError(400, 'invalid_request', 'items must be a non-empty array')
+      if (body.rewriteConfig !== undefined && typeof body.rewriteConfig !== 'boolean') throw ERR.invalidRequest('rewriteConfig must be a boolean')
+      if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') throw ERR.invalidRequest('dryRun must be a boolean')
+      const userId = c.user!.id
+      const scoped = typeof assets.forUser === 'function' ? assets.forUser(userId) : undefined
+      const personalRoot = scoped ? scoped.root : join(assets.root, 'users', String(userId))
+      return jobs.migrateResources(c.params.code!, c.user!.username, userId, personalRoot, body.items as Array<{ fromPath: string; toPath?: string; expectedSha256?: string | null }>, body.rewriteConfig === true, body.dryRun === true)
+    })
+    register('POST', '/api/jobs/:code/copy', 'edit', 201, (c) => {
+      getJobOr404(c.params.code!)
+      const body = asObject(c.body)
+      if (typeof body.code !== 'string' || body.code.trim() === '') throw ERR.invalidRequest('code is required')
+      if (body.name !== undefined && typeof body.name !== 'string') throw ERR.invalidRequest('name must be a string')
+      return jobs.copy(c.params.code!, body.code, body.name as string | undefined, c.user!.username)
     })
 
     // --- webhooks (public, original URLs) ----------------------------------

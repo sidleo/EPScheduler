@@ -165,7 +165,58 @@ CREATE TABLE IF NOT EXISTS plugin_component_state (
 );
 `,
   },
+  {
+    version: 4,
+    name: 'job resources',
+    sql: `
+CREATE TABLE IF NOT EXISTS job_resources (
+  job_code TEXT NOT NULL REFERENCES jobs(code) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  modified_at TEXT NOT NULL,
+  modified_by TEXT,
+  PRIMARY KEY (job_code, path)
+);
+CREATE TABLE IF NOT EXISTS job_resource_revisions (
+  job_code TEXT NOT NULL,
+  rev_no INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  PRIMARY KEY (job_code, rev_no, path),
+  FOREIGN KEY (job_code, rev_no) REFERENCES job_revisions(job_code, rev_no) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS job_resource_archives (
+  id TEXT PRIMARY KEY,
+  job_code TEXT NOT NULL,
+  archived_at TEXT NOT NULL,
+  archived_by TEXT,
+  manifest_json TEXT NOT NULL,
+  relative_dir TEXT NOT NULL
+);
+`,
+  },
 ]
+
+/** Idempotent job-resource columns for new and legacy databases (migration v4). */
+export function ensureJobResourceColumns(db: DatabaseSync): void {
+  const revisionTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'job_revisions'").get()
+  if (revisionTable) {
+    const columns = new Set(
+      (db.prepare('PRAGMA table_info(job_revisions)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+    )
+    if (!columns.has('resources_digest')) db.exec("ALTER TABLE job_revisions ADD COLUMN resources_digest TEXT NOT NULL DEFAULT ''")
+  }
+  const runsTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get()
+  if (runsTable) {
+    const columns = new Set(
+      (db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+    )
+    if (!columns.has('resources_digest')) db.exec("ALTER TABLE runs ADD COLUMN resources_digest TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('resources_from')) db.exec("ALTER TABLE runs ADD COLUMN resources_from TEXT NOT NULL DEFAULT 'none'")
+  }
+}
 
 /**
  * Idempotent ALTER for subjob parent provenance on `runs`. Applied on every open (outside the
@@ -275,6 +326,7 @@ export function runMigrations(db: DatabaseSync): void {
   }
   ensureRunParentColumns(db)
   ensureRunProvenanceColumns(db)
+  ensureJobResourceColumns(db)
   ensureBackfillTables(db)
 }
 

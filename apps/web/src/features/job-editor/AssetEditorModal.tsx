@@ -16,6 +16,7 @@ import {
   codeAssetBytes,
   codeAssetDirectory,
   codeAssetFileName,
+  codeLanguageFromPath,
   createSingleFlightGuard,
   describeCodeAssetError,
   formatAssetByteCounter,
@@ -23,6 +24,12 @@ import {
   normalizeCodeLanguage,
   suggestCodeAssetPath,
 } from '../../utils/codeAsset'
+import {
+  describeJobResourceError,
+  isJobResourceRef,
+  jobResourceLogicalPath,
+  toJobResourceRef,
+} from '../../utils/jobResources'
 
 const PATH_INPUT_ID = 'asset-editor-path-input'
 const CONTENT_TEXTAREA_ID = 'asset-editor-content-input'
@@ -41,6 +48,10 @@ export interface AssetEditorModalProps {
   onSaved: (path: string) => void
   /** 固定路径的现有文件模式（/files 文件管理页）：只读显示完整路径，不显示可编辑文件名/打开或创建按钮 */
   pathLocked?: boolean
+  /** 当前作业编码（传入后，空路径/新建默认使用该作业的 job:// 作用域；无前缀旧路径仍读写个人共享） */
+  jobCode?: string
+  /** 发起在线编辑时的作用域选择；legacy 无前缀配置始终保持个人共享 */
+  initialScope?: 'job' | 'personal'
 }
 
 /**
@@ -56,22 +67,40 @@ export function AssetEditorModal({
   onClose,
   onSaved,
   pathLocked = false,
+  jobCode,
+  initialScope,
 }: AssetEditorModalProps) {
   const { modal, message } = App.useApp()
   const lang = normalizeCodeLanguage(language)
-  const langLabel = CODE_LANGUAGE_LABEL[lang]
   const allowedExtensions = CODE_LANGUAGE_EXTENSIONS[lang]
   const isScript = nodeTypeCode === 'general.script'
   const dirPrefix = `${codeAssetDirectory(nodeTypeCode)}/`
-  const suggestedName = codeAssetFileName(suggestCodeAssetPath(nodeTypeCode, nodeKey, lang))
-  const toDisplayName = (fullPath: string): string => (fullPath.startsWith(dirPrefix) ? fullPath.slice(dirPrefix.length) : fullPath)
+  const suggestedLogical = suggestCodeAssetPath(nodeTypeCode, nodeKey, lang)
+  const suggestedPath = Boolean(jobCode) && initialScope !== 'personal' ? toJobResourceRef(suggestedLogical) : suggestedLogical
+  const suggestedName = codeAssetFileName(suggestedLogical)
+  const useJobScope =
+    Boolean(jobCode) &&
+    (isJobResourceRef(initialPath) ||
+      (!initialPath.trim() && initialScope !== 'personal'))
+  // 文件管理页固定路径的作业资源：允许任意扩展名的 UTF-8 文本（配置/数据文件）；节点代码编辑器仍强制语言扩展名
+  const freeFormText = pathLocked && useJobScope
+  const logicalForValidation = (value: string): string =>
+    isJobResourceRef(value) ? jobResourceLogicalPath(value) : value
+  const toDisplayName = (fullPath: string): string => {
+    const raw = isJobResourceRef(fullPath) ? jobResourceLogicalPath(fullPath) : fullPath
+    return raw.startsWith(dirPrefix) ? raw.slice(dirPrefix.length) : raw
+  }
   const toFullPath = (input: string): string => {
     const value = input.trim()
     if (!value) return ''
-    return value.startsWith(dirPrefix) ? value : `${dirPrefix}${value}`
+    if (isJobResourceRef(value)) return toJobResourceRef(value)
+    const logical = value.startsWith(dirPrefix) ? value : `${dirPrefix}${value}`
+    return useJobScope ? toJobResourceRef(logical) : logical
   }
 
   const [pathInput, setPathInput] = useState('')
+  const detectedLanguage = freeFormText ? codeLanguageFromPath(jobResourceLogicalPath(pathInput)) : lang
+  const langLabel = detectedLanguage ? CODE_LANGUAGE_LABEL[detectedLanguage] : freeFormText ? '纯文本' : CODE_LANGUAGE_LABEL[lang]
   const [loadedPath, setLoadedPath] = useState<string | null>(null)
   const [loadedSha, setLoadedSha] = useState<string | null>(null)
   const [isNew, setIsNew] = useState(false)
@@ -90,7 +119,10 @@ export function AssetEditorModal({
   const dirty = content !== baseline
   const bytes = useMemo(() => codeAssetBytes(content), [content])
   const tooLarge = bytes > MAX_CODE_ASSET_BYTES
-  const pathIssue = useMemo(() => languageExtensionIssue(pathInput, lang), [pathInput, lang])
+  const pathIssue = useMemo(
+    () => (freeFormText ? null : languageExtensionIssue(logicalForValidation(pathInput), lang)),
+    [pathInput, lang, freeFormText],
+  )
   const trimmedPath = pathInput.trim()
   const pathChanged = loadedPath === null || trimmedPath !== loadedPath
   const editorDisabled = loading || saving || loadedPath === null || loadError !== null
@@ -104,8 +136,20 @@ export function AssetEditorModal({
     (isNew || dirty) &&
     !tooLarge
 
-  const errorInfo = saveError !== null ? describeCodeAssetError(saveError, 'save') : null
-  const loadErrorInfo = saveError === null && loadError !== null ? describeCodeAssetError(loadError, 'load') : null
+  const describeEditorError = (err: unknown, operation: 'load' | 'save') => {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : ''
+    const jobError = code.startsWith('job_resource_') || (useJobScope && code === 'invalid_asset_path')
+    if (!jobError) return describeCodeAssetError(err, operation)
+    const jobInfo = describeJobResourceError(err, operation)
+    return {
+      ...jobInfo,
+      code,
+      raw: err instanceof Error && err.message && err.message !== code ? err.message : undefined,
+      canReload: Boolean(jobInfo.conflict) || code === 'job_resource_not_found',
+    }
+  }
+  const errorInfo = saveError !== null ? describeEditorError(saveError, 'save') : null
+  const loadErrorInfo = saveError === null && loadError !== null ? describeEditorError(loadError, 'load') : null
   const errorToShow = errorInfo ?? loadErrorInfo
   const displayPathIssue = pathError ?? (trimmedPath ? pathIssue : null)
 
@@ -116,6 +160,25 @@ export function AssetEditorModal({
     setSaveError(null)
     setPathError(null)
     try {
+      const jobScoped = isJobResourceRef(targetPath)
+      if (jobScoped) {
+        if (!jobCode) {
+          setLoadedPath(null)
+          setLoadedSha(null)
+          setIsNew(false)
+          setLoadError(new Error('作业尚未保存，无法读取作业资源'))
+          return
+        }
+        const res = await api.getJobResource(jobCode, jobResourceLogicalPath(targetPath))
+        if (seq !== loadSeqRef.current) return
+        setLoadedPath(targetPath)
+        setPathInput(targetPath)
+        setLoadedSha(res.sha256)
+        setContent(res.content)
+        setBaseline(res.content)
+        setIsNew(false)
+        return
+      }
       const res = await api.getCodeAsset(targetPath)
       if (seq !== loadSeqRef.current) return
       setLoadedPath(res.path)
@@ -126,7 +189,12 @@ export function AssetEditorModal({
       setIsNew(false)
     } catch (err) {
       if (seq !== loadSeqRef.current) return
-      if (isApiError(err) && (err.code === 'asset_not_found' || err.status === 404)) {
+      const notFound = isApiError(err) && (
+        err.code === 'asset_not_found' ||
+        err.code === 'job_resource_not_found' ||
+        err.status === 404
+      )
+      if (notFound) {
         // 文件还不存在：空白新建；保存时以 expectedSha256 = null 创建（若期间被别人创建会收到冲突）
         setLoadedPath(targetPath)
         setPathInput(targetPath)
@@ -144,12 +212,12 @@ export function AssetEditorModal({
     } finally {
       if (seq === loadSeqRef.current) setLoading(false)
     }
-  }, [])
+  }, [jobCode])
 
   // 打开时重置，并自动读取当前配置路径（为空则用建议路径）
   useEffect(() => {
     if (!open) return undefined
-    const startPath = initialPath.trim() || suggestCodeAssetPath(nodeTypeCode, nodeKey, lang)
+    const startPath = initialPath.trim() || suggestedPath
     loadSeqRef.current += 1
     saveGuardRef.current.exit()
     setPathInput(startPath)
@@ -163,14 +231,14 @@ export function AssetEditorModal({
     setLoadError(null)
     setSaveError(null)
     setPathError(null)
-    const issue = languageExtensionIssue(startPath, lang)
+    const issue = freeFormText ? null : languageExtensionIssue(logicalForValidation(startPath), lang)
     if (issue) {
       setPathError(issue)
       return undefined
     }
     void loadAsset(startPath)
     return undefined
-  }, [open, initialPath, nodeTypeCode, nodeKey, lang, loadAsset])
+  }, [open, initialPath, nodeTypeCode, nodeKey, lang, loadAsset, suggestedPath, freeFormText])
 
   // 打开后把初始焦点放到路径输入框（弹窗内；用户已操作时不抢焦点）
   useEffect(() => {
@@ -257,7 +325,7 @@ export function AssetEditorModal({
   /** 点击「创建并打开 / 打开或创建」：文件名与扩展名校验通过后才读取；有未保存修改时先确认 */
   const handleLoadClick = (): void => {
     if (loading || saving) return
-    const issue = languageExtensionIssue(trimmedPath, lang)
+    const issue = freeFormText ? null : languageExtensionIssue(logicalForValidation(trimmedPath), lang)
     if (issue) {
       setPathError(issue)
       setLoadError(null)
@@ -276,7 +344,7 @@ export function AssetEditorModal({
   const handleReloadFromError = (): void => {
     if (loading || saving) return
     const target = loadedPath ?? trimmedPath
-    const issue = languageExtensionIssue(target, lang)
+    const issue = freeFormText ? null : languageExtensionIssue(logicalForValidation(target), lang)
     if (issue) {
       setPathError(issue)
       return
@@ -293,7 +361,7 @@ export function AssetEditorModal({
     if (!saveGuardRef.current.enter()) return
     try {
       if (!canSave || saving || !loadedPath) return
-      const issue = languageExtensionIssue(loadedPath, lang)
+      const issue = freeFormText ? null : languageExtensionIssue(logicalForValidation(loadedPath), lang)
       if (issue) {
         setPathError(issue)
         return
@@ -302,22 +370,32 @@ export function AssetEditorModal({
       setSaving(true)
       setSaveError(null)
       try {
-        const res = await api.saveCodeAsset({
-          path: loadedPath,
-          content,
-          expectedSha256: isNew ? null : loadedSha,
-        })
-        setLoadedPath(res.path)
+        const jobScoped = isJobResourceRef(loadedPath)
+        if (jobScoped && !jobCode) throw new Error('作业尚未保存，无法保存作业资源')
+        const res = jobScoped && jobCode
+          ? await api.saveJobResource(jobCode, {
+              path: jobResourceLogicalPath(loadedPath),
+              content,
+              expectedSha256: isNew ? null : loadedSha,
+            })
+          : await api.saveCodeAsset({
+              path: loadedPath,
+              content,
+              expectedSha256: isNew ? null : loadedSha,
+            })
+        const savedPath = jobScoped ? toJobResourceRef(loadedPath) : res.path
+        setLoadedPath(savedPath)
+        setPathInput(savedPath)
         setLoadedSha(res.sha256)
         setIsNew(false)
         setBaseline(content)
         setSaveError(null)
         message.success(
           res.created
-            ? `已创建并保存「${codeAssetFileName(res.path)}」`
-            : `已保存「${codeAssetFileName(res.path)}」`,
+            ? `已创建并保存「${codeAssetFileName(logicalForValidation(savedPath))}」`
+            : `已保存「${codeAssetFileName(logicalForValidation(savedPath))}」`,
         )
-        onSaved(res.path)
+        onSaved(savedPath)
       } catch (err) {
         // 冲突/失败时保留本地编辑内容，绝不静默覆盖
         setSaveError(err)
@@ -397,11 +475,13 @@ export function AssetEditorModal({
         <Alert
           type="info"
           showIcon
-          title="保存后立即生效"
+          title={useJobScope ? '保存到作业草稿' : '保存后立即生效'}
           description={
-            pathLocked
-              ? '已发布的作业和之后的运行都会使用新文件。'
-              : '已发布的作业再次运行时也会使用新文件。'
+            useJobScope
+              ? '测试运行读取最新草稿；正式运行读取已发布修订的资源快照，重新发布后生效。'
+              : pathLocked
+                ? '已发布的作业和之后的运行都会使用新文件。'
+                : '已发布的作业再次运行时也会使用新文件。'
           }
         />
 
@@ -412,7 +492,7 @@ export function AssetEditorModal({
               <InfoTip
                 label="当前文件"
                 testId="asset-editor-path-help"
-                help={`保存在服务器；作业运行时自动读取。支持 ${allowedExtensions.join('、')}。`}
+                help={freeFormText ? '保存在当前作业草稿；支持任意 UTF-8 文本文件（≤512 KB）。' : `保存在服务器；作业运行时自动读取。支持 ${allowedExtensions.join('、')}。`}
               />
             </div>
             <div className="asset-editor__locked-path" data-testid="asset-editor-locked-path">

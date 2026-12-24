@@ -250,7 +250,7 @@ describe('generic execution identity propagation (validate/publish/test/real use
     }
     expect((server.ctx as any).accounts).toBeUndefined()
     expect(server.ctx.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name='user_accounts'")).toEqual([])
-    expect(server.ctx.db.all('SELECT version FROM schema_migrations')).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }])
+    expect(server.ctx.db.all('SELECT version FROM schema_migrations')).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }])
     const me = await api(server.url, admin.token, 'GET', '/api/auth/me')
     expect(me.status).toBe(200)
     expect(me.body.user.username).toBe('admin')

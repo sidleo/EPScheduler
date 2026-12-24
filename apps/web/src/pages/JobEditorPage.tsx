@@ -1010,6 +1010,7 @@ export function JobEditorPage() {
       selectedNodeKey={selectedNodeKey}
       selectedEdgeId={selectedEdgeId}
       nodeTypes={nodeTypes}
+      jobCode={serverJob.code}
       onSelectNode={handleSelectNode}
       onUpdateNode={handleUpdateNode}
       onRenameNode={handleRenameNode}

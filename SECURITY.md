@@ -95,7 +95,7 @@ includes `componentDependents`; `plugin.dependency_unavailable` includes
 `componentMissing` and rolls back failed enables). `canDisable: false`
 components (for example `web:plugins`) remain enabled. Disabled components
 make their routes, pages, CLI commands and node types unavailable immediately
-while the parent plugin stays active. No migration beyond v3 is added.
+while the parent plugin stays active. Migration v4 adds job resources; component gating itself remains on v3.
 Dependency validation also runs on activation during `install`,
 `install-bundle` and `install-upload`, on `rollback`, and at startup (`init`):
 failed installs are rolled back to an inactive failed record (no
@@ -171,20 +171,51 @@ successful DELETE (204) audits `asset.delete` with target path and details
 `{path}`; failures are not audited and content never enters audit records or
 logs. Existing audit redaction rules and job-editing RBAC are unchanged.
 The 文件管理 page (`/files`, `web:files` component requiring
-`api:assets`, all authenticated roles) lets every role upload/edit fixed
-paths/delete only its own files; deletion warns that jobs using the file may
-fail next run while historical runs are unaffected. Read-only job roles in
-the node inspector see only the current file and no actions; file-management
-permission does not grant job editing rights. Disabling `web:files`,
-`api:assets` or the assets plugin hides `nav-files` and APIs return 404.
+`api:assets`, all authenticated roles) has two scopes: **作业资源**
+(job-scoped resources; any safe UTF-8 text file; write actions require
+`edit`, are audited and are hidden from roles without edit permission, while
+the server still rejects unauthorized writes) and **我的共享** (personal
+files; every role may upload/edit fixed paths/delete only its own files).
+Personal deletion warns that jobs using the file may fail next run while
+historical runs are unaffected. Job resource writes require the job `edit`
+capability and follow the job-resource rules below rather than personal ownership. Read-only job roles in the node inspector see only the
+current file and no actions; file-management permission does not grant job
+editing rights. Disabling `web:files`, `api:assets` or the assets plugin hides
+`nav-files` and APIs return 404.
+
+Job resources (`job://`, `EPS_JOB_RESOURCES_DIR`, default
+`<dataDir>/job-resources`) are trusted data, not a sandbox. Job resource
+routes require an authenticated session with job `read`/`edit` capabilities
+(admin does not bypass the job scope); GET uses `read`, while resource
+mutations, copy, migrate and archive restore use `edit`; export keeps `run`
+and import uses `edit`. Paths are validated safe relative POSIX paths (no
+absolute/drive/`..`/backslash/control characters/unsafe Windows names; at most
+12 segments and 240 characters); symlink traversal and file/directory
+collisions are rejected; content is strict UTF-8 text without NUL and limited
+to 512 KiB per file, 2,000 files and 32 MiB per job. Draft edits, publish,
+rollback, delete, copy, migrate and import are serialized by a per-job async
+mutex; publish re-reads the draft under the lock and writes revision/resource
+rows atomically, removing failed snapshots/staging. Published snapshots are
+read-only to nodes: `general.file_write` rejects `job://` with
+`job_resource_read_only`, and real runs with a missing/corrupt referenced
+snapshot fail with 409 `job_resource_missing` and never fall back to draft or
+personal files. Delete archives draft/revision resources before removing the
+DB row (rolling back on failure); restore is disabled, has no webhook token
+and refuses an existing code. Audit actions (`job.resource.create/update/
+delete/migrate`, `job.copy`, `job.resource.archive/restore`, plus publish/
+rollback digests) contain paths, hashes and counts, never content. Do not
+store secrets in job resources; include `EPS_JOB_RESOURCES_DIR` in backups
+with `EPS_DATA_DIR` (it is git-ignored).
 
 Execution identity uses optional `NodeExecutionContext.userAssets`: test runs
 and retries use the initiating user, while real runs and retries (manual,
 scheduler, webhook, retry-failed) use the latest published revision's
 publisher (`created_by`) regardless of trigger; hooks use the same identity.
-`general.code` and `general.script` resolve through
+`general.code` and `general.script` resolve personal paths through
 `ctx.userAssets ?? ctx.assets` and never fall back to the shared/legacy root when `userAssets` is
-present but the file is missing or the scope unavailable. Deleted or invalid
+present but the file is missing or the scope unavailable; `job://` references use the run's
+read-only `jobAssets` resolver (draft for tests, published snapshot for real runs) and
+`job_asset_unavailable` when no job context exists. Deleted or invalid
 publishers/identities yield an unavailable scope: resolve/read/write/delete
 throw 403 `asset_owner_unavailable`, lists are empty, and execution fails
 safely. Test runs cannot see other users' files. Other nodes (for example
@@ -193,7 +224,7 @@ remain on the shared legacy base root; only code/script personal assets and
 the code-asset APIs are isolated.
 
 Legacy migration runs once at startup after the administrator seed using
-filesystem marker `.legacy-assets-migrated-v1` (no new database migration).
+filesystem marker `.legacy-assets-migrated-v1` (this legacy-copy step adds no database migration; migration v4 is for job resources).
 It copies (never moves or overwrites) every regular safe legacy file under
 the base root — excluding top-level `users/`, the marker, stale
 `.eps-asset-write-*.tmp` files, symlinks, non-regular, unsafe or unreadable
@@ -217,7 +248,7 @@ is technical API documentation and is not rendered by the Web form.
 
 Plugins that implement account or credential features own their storage,
 encryption keys, backups and any environment configuration; the core stores no
-accounts and current migrations (v1–v3) create no account tables.
+accounts and current migrations (v1–v4) create no account tables.
 
 ## Credentials
 

@@ -231,10 +231,10 @@ describe('job variableDefs: normalization and legacy compatibility', () => {
       expect((await c.jobs.validate('legacy-job')).ok).toBe(true)
 
       // Saving the normalized legacy draft keeps it clean; adding defs makes the draft dirty until published.
-      c.jobs.saveDraft('legacy-job', detail.draft, 'admin')
+      await c.jobs.saveDraft('legacy-job', detail.draft, 'admin')
       expect(c.jobs.get('legacy-job')!.draft.variableDefs).toEqual([])
       expect(c.jobs.get('legacy-job')!.revisionDirty).toBe(false)
-      c.jobs.saveDraft(
+      await c.jobs.saveDraft(
         'legacy-job',
         { ...detail.draft, variableDefs: [{ key: 'region', type: 'string', required: false, secret: false }] },
         'admin',

@@ -80,6 +80,8 @@ Capability matrix (anything not listed is denied):
 | Read jobs, revisions, node types, runs, logs, events, system info/stats | ✓ | ✓ | ✓ | ✓ |
 | Read extension catalog/UI/slots/settings/commands and static extension assets (`/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`) | ✓ | ✓ | ✓ | ✓ |
 | Create/read/update/delete own personal code assets (`/api/assets/code*`, own scope only) | ✓ | ✓ | ✓ | ✓ |
+| Read job resources and resource archives (`GET /api/jobs/:code/resources*`, `GET /api/jobs/resource-archives`) | ✓ | ✓ | ✓ | ✓ |
+| Create/update/delete/migrate job resources, copy jobs and restore archives (`PUT`/`DELETE /api/jobs/:code/resources*`, `POST /api/jobs/:code/resources/migrate`, `POST /api/jobs/:code/copy`, `POST /api/jobs/resource-archives/:id/restore`) | | | ✓ | ✓ |
 | Call extension API/CLI routes (each enforces its declared capability) | ✓ | ✓ | ✓ | ✓ |
 | Start test/real runs, stop runs, retry failed runs | | ✓ | ✓ | ✓ |
 | Export jobs | | ✓ | ✓ | ✓ |
@@ -114,6 +116,7 @@ they are available only while the owning built-in plugin is enabled.
 | `/api/system/info`, `/api/system/stats`, `GET /api/events` | Kernel (`ctx.api`) | Always |
 | `/api/assets/code` (`GET`/`PUT`/`DELETE`, `read`), `/api/assets/code/files` (`GET`, `read`) | Built-in `@epscheduler/plugin-assets` (id `assets`) | Disableable and `api:assets`-gated; 404 for every caller while disabled; each user accesses only their own personal scope |
 | `/api/jobs*`, `/api/transfer/import/*`, `/webhook/:token`, `/api/webhooks/:token`, `/api/hooks/:token` | Built-in `@epscheduler/plugin-jobs` (id `jobs`, requires `nodes`, `assets`) | Disableable; 404 while disabled; public webhooks return 409 `plugin.dependency_unavailable` while `runs` is disabled |
+| `/api/jobs/resource-archives*`, `/api/jobs/:code/resources*`, `POST /api/jobs/:code/copy` | Built-in `@epscheduler/plugin-jobs` (`ctx.jobs` / `ctx.jobResources`) | Disableable and `api:jobs`-gated; 404 while disabled; static archive routes precede `/api/jobs/:code` |
 | `POST /api/jobs/:code/runs`, `/api/runs*` | Built-in `@epscheduler/plugin-runs` (id `runs`, requires `nodes`, `assets`, `jobs`) | Disableable; 404 for every caller while disabled |
 | `/api/jobs/:code/backfill*`, `/api/backfills*` | Built-in `@epscheduler/plugin-backfill` (id `backfill`, requires `jobs`, `runs`) | Disableable; 404 while disabled; 503 `backfill_unavailable` after manager shutdown |
 | `/api/alerts*` | Built-in `@epscheduler/plugin-alerts` (id `alerts`, requires none) | Disableable; 404 for every caller while disabled |
@@ -267,6 +270,8 @@ interface JobRevision {
   message: string
   definition: JobDraft
   hostVersion: string
+  /** Digest of the job-resource snapshot captured at publish time; "" for legacy revisions. */
+  resourcesDigest: string
   /** Provider name -> exact version; installed providers also carry the tarball SHA-256. */
   pluginPins: Record<string, { version: string; sha256?: string }>
   createdAt: string
@@ -295,15 +300,22 @@ Endpoints:
   New jobs start disabled with an empty graph and manual schedule.
 - `GET /api/jobs/:code` → `JobDetail`.
 - `PUT /api/jobs/:code` body `JobDraft` → `JobDetail` (saves draft only).
-- `DELETE /api/jobs/:code` → 204. Enabled jobs must be disabled first.
+- `DELETE /api/jobs/:code` → 204. Enabled jobs must be disabled first. Requires no active run; the job draft/revision resources are archived before the DB delete (`job.resource.archive` plus `job.delete` audits).
 - `POST /api/jobs/:code/validate` body optional `JobDraft`; validates the
   supplied draft or the saved draft → `{ok: boolean, issues: Issue[]}`.
 - `POST /api/jobs/:code/publish` body `{message?: string}` → `JobRevision`.
-  Validates, creates the next immutable revision, pins the host and providers
-  actually used by the graph/hooks, and clears dirty state.
+  Validates (including `job://` references), snapshots the draft job resources
+  and computes `resourcesDigest`, creates the next immutable revision and
+  resource rows atomically, pins the host and providers actually used by the
+  graph/hooks, and clears dirty state. Missing/invalid job resources return
+  422 `job_resource_validation_failed`; a draft changed during publish returns
+  409 `job_resource_conflict`.
 - `GET /api/jobs/:code/revisions` → `{items: JobRevision[]}`.
 - `POST /api/jobs/:code/rollback` body `{revNo}` → `JobDetail`; restores that
-  revision into the draft (the caller publishes to make it effective).
+  revision definition and its draft job-resource tree into the draft (the
+  caller publishes to make it effective). The latest published revision and
+  other snapshots are unchanged; a legacy revision with no resources clears
+  draft resources. `job.rollback` audit includes `resourcesDigest`.
 - `POST /api/jobs/:code/enable` / `disable` → `JobDetail`. Enabling
   re-validates the current draft schedule and returns 422 `validation_failed`
   with `details.issues` (for example `invalid_cron`) without enabling or
@@ -319,18 +331,76 @@ Endpoints:
   high-entropy random values stored hashed and compared in constant time.
   They are capability secrets: do not log URLs containing them. The
   enable/disable schedule switch does not disable webhook or manual runs.
-- `GET /api/jobs/:code/export` → `{format: "yaml", yaml, definition}`.
-- `POST /api/transfer/import/preview` body `{yaml, apply?: boolean}` →
-  `{ok, issues, definition?}`. For a multi-job legacy export `definition` is
-  omitted and `jobs` is returned as `{code, ok, issues, definition?}[]`;
-  `ok` is true only when every job is valid and the preview is non-mutating.
-- `POST /api/transfer/import/apply` body `{yaml, apply?: boolean}` → `JobDetail`
-  for a single-job document; for a multi-job legacy export it returns
-  `{jobs: JobDetail[]}`. `apply: false` behaves as preview for legacy clients.
+- `GET /api/jobs/:code/export` → default `{format: "yaml", yaml, definition}`
+  unchanged. `?include=resources` returns a self-contained bundle
+  `{format: "eps-job-bundle", version: 1, definition, resources: [{path,
+  sha256, bytes, content}]}` where `definition` omits `code`; missing/invalid
+  draft `job://` references return 409 `job_resource_missing`. Export keeps
+  the existing `run` capability.
+- `POST /api/transfer/import/preview` accepts `{yaml, apply?: boolean}`,
+  `{yaml, resources}` (array or bundle), `{bundle}`, or a direct bundle object
+  plus an optional `code` override → `{ok, issues, definition?}`. For a
+  multi-job legacy export `definition` is omitted and `jobs` is returned as
+  `{code, ok, issues, definition?}[]`; `ok` is true only when every job is
+  valid, all `job://` references resolve in the supplied resources, and the
+  preview is non-mutating. Resource validation issues use
+  `job_resource_missing` / `invalid_asset_path` / resource error codes.
+- `POST /api/transfer/import/apply` accepts the same bodies → 201 `JobDetail`
+  for a single-job document, or `{jobs: JobDetail[]}` for a multi-job legacy
+  export. When resources are supplied it creates draft resources and an
+  imported revision-1 snapshot with the matching digest; new jobs are
+  disabled and imports never overwrite an existing job (409 `conflict`).
+  `apply: false` returns 200 and behaves as preview for legacy clients.
 
 Draft comparisons used for `revisionDirty` are against normalized definitions:
 missing optional fields equal their defaults. Adding a new optional field
 must not mark existing published revisions dirty.
+
+### Job-scoped resources
+
+Job resources use explicit `job://<relative-path>` references in node/hook
+configs (for example `job://jobs/etl.py`, `job://scripts/task.py`,
+`job://files/config.json`); unprefixed paths remain personal shared resources.
+`general.code`, `general.script`, `general.file_list` and `general.file_read`
+accept `job://`; `general.file_write` rejects it (`job_resource_read_only`),
+and `general.command` keeps shared `ctx.assets` for `cwd`. Test runs read the
+draft tree; real/scheduler/webhook/retry/rerun/backfill read the latest
+published revision snapshot; legacy revisions with no resources and no
+`job://` refs record `resourcesFrom: "none"`. A missing/corrupt snapshot for
+a real run fails with 409 `job_resource_missing` and never falls back to the
+draft. `JobRevision.resourcesDigest`, `RunSummary.resourcesDigest` and
+`RunSummary.resourcesFrom` expose the provenance; rerun reuse additionally
+requires equal `resourcesDigest`. See [job-resources.md](job-resources.md)
+for storage, limits, lifecycle, Web/CLI and full error semantics.
+
+All routes require an authenticated session, use CSRF for cookie writes and
+are owned by the built-in `jobs` plugin. Static archive routes precede
+`/api/jobs/:code`.
+
+| Method and path | Request / response |
+|---|---|
+| `GET /api/jobs/resource-archives` (`read`) | 200 `{items: [{id, jobCode, archivedAt, archivedBy, relativeDir, manifest}]}` |
+| `POST /api/jobs/resource-archives/:id/restore` (`edit`) | 200 `{archiveId, jobCode, resourcesDigest, restoredFiles, restoredRevisions, job}`; restored job is disabled with no webhook token; 404 `job_resource_archive_not_found`; 409 `job_resource_archive_exists` / `job_resource_missing` |
+| `GET /api/jobs/:code/resources/files` (`read`) | 200 `{items: [{path, bytes, sha256, modifiedAt}], resourcesDigest}`; flat recursive draft list sorted by path |
+| `GET /api/jobs/:code/resources?path=<path>` (`read`) | 200 `{path, content, sha256, bytes, modifiedAt}`; required `path`; 404 `job_resource_not_found`, 400 `invalid_asset_path`, 422 `job_resource_not_text` |
+| `PUT /api/jobs/:code/resources` (`edit`) | Body `{path, content, expectedSha256}` (`null` creates only; lowercase 64-hex updates when current); 200 `{path, sha256, bytes, created}`; 409 `job_resource_conflict`, 400 `invalid_asset_path` / `invalid_request`, 413 `job_resource_too_large` / `job_resource_quota_exceeded`, 422 `job_resource_not_text`; audits `job.resource.create` / `job.resource.update` |
+| `DELETE /api/jobs/:code/resources?path=<path>` (`edit`) | 204; required `path`; 404 `job_resource_not_found`; audit `job.resource.delete` |
+| `POST /api/jobs/:code/resources/migrate` (`edit`) | Body `{items: [{fromPath, toPath?, expectedSha256?}], rewriteConfig?, dryRun?}`; 200 `{dryRun, items: [{fromPath, toPath, action, sha256, bytes}], draft?, resourcesDigest}`; actions `create`/`update`/`unchanged`/`would_create`/`would_update`/`unchanged_dry_run`; returns `draft` for dry runs or `rewriteConfig`; copies from caller personal scope without deleting source files; audit `job.resource.migrate` |
+| `POST /api/jobs/:code/copy` (`edit`) | Body `{code, name?}`; 201 `JobDetail`; copies draft definition + draft resources into a disabled job without revisions/history/webhook token; 409 `job_exists`; audit `job.copy` |
+| `GET /api/jobs/:code/export?include=resources` (`run`) | 200 `eps-job-bundle` `{format, version: 1, definition, resources: [{path, sha256, bytes, content}]}`; 409 `job_resource_missing` for missing/invalid draft refs |
+| `POST /api/transfer/import/preview` / `apply` (`edit`) | Accepts `{yaml}`, `{yaml, resources}`, `{bundle}`, or direct bundle plus optional `code`; preview 200, apply 201 `JobDetail` (`{jobs}` for multi); resources create draft files and imported revision-1 snapshot; 409 `conflict` if the job exists; `apply: false` behaves as preview |
+
+Resource errors: `invalid_asset_path` (400), `job_resource_not_found` (404),
+`job_resource_conflict` (409), `job_resource_too_large` and
+`job_resource_quota_exceeded` (413), `job_resource_not_text` (422),
+`job_resource_validation_failed` (422 on validate/publish),
+`job_resource_missing` (409 on real runs/export/archive),
+`job_asset_not_found`, `job_asset_unavailable`, `job_resource_read_only`
+(runtime/issue codes), `job_resource_archive_not_found` (404),
+`job_resource_archive_exists` (409), `job_exists` (409 on copy), and
+`invalid_request` (400). Audits: `job.resource.create`, `job.resource.update`,
+`job.resource.delete`, `job.resource.migrate`, `job.copy`,
+`job.resource.archive`, `job.resource.restore`; none contain file content.
 
 ### Job variables
 
@@ -497,7 +567,7 @@ type RerunScope = "node" | "downstream"
   other terminal node rows (success outputs, or terminal failure/skip/cancel
   outcome, copied as-is with `reused: true` and `reusedFromRunSeq`) requires
   all of: normalized effective definition equal to the prior run definition,
-  equal plugin pins, and equal `hostVersion`. If any override param affects a
+  equal plugin pins, equal `hostVersion`, and equal `resourcesDigest`. If any override param affects a
   top-level param referenced by a node that would be reused (conservative
   `${params.x}` / `${x}` / `${params}` template scan of node config), the
   whole graph runs fresh instead; an unused override keeps reuse. On fresh
@@ -543,6 +613,14 @@ Run definition rules:
 - Run start, retry and rerun validate merged params against the job's
   `variableDefs` before creating a run (see [Job variables](#job-variables));
   failures return 422 `variable_validation_failed` with `details.variables`.
+- Job resource provenance: test runs and test retries use the draft
+  (`resourcesFrom: "draft"`, digest of `job_resources`); real runs and their
+  retries/reruns/backfills use the latest published revision snapshot
+  (`resourcesFrom: "revision"`; retry/rerun follow the existing latest
+  published revision rule, not the prior run revision); legacy revisions with
+  no resources and no `job://` refs use `resourcesFrom: "none"` and digest
+  `""`. A referenced snapshot missing or corrupt for a real run fails with 409
+  `job_resource_missing` and never falls back to draft/personal files.
 - New runs are rejected while the runner is shutting down (`closed`) with 503
   `runner_shutdown`; existing active runs are aborted with a shutdown reason.
 - Cancellation is cooperative for in-process node code via `AbortSignal` and
@@ -566,7 +644,13 @@ interface RunSummary {
   parentJobCode: string | null
   parentRunSeq: number | null
   parentNodeKey: string | null
+  /** Digest of the job resource tree used by this run; "" when it had none. */
+  resourcesDigest: string
+  /** Where run resources came from: draft (test), revision snapshot (real), or none. */
+  resourcesFrom: RunResourcesFrom
 }
+
+type RunResourcesFrom = "draft" | "revision" | "none"
 
 interface NodeRun {
   nodeKey: string
@@ -627,8 +711,8 @@ and the plugin/service/trigger identifiers remain `backfill`) are managed by
 the built-in `@epscheduler/plugin-backfill` plugin (`ctx.backfill`; `GET`
 routes use `read`, plan/create/cancel use `run`). Records and items are
 persisted in SQLite tables `backfill_records` and `backfill_items` (created
-idempotently at startup; no new migration version — `schema_migrations`
-remains `[1, 2, 3]`). `params_json` stores only the masked public params
+idempotently at startup; backfill itself adds no migration version, so
+`schema_migrations` includes `[1, 2, 3, 4]` after migration v4 adds job resources). `params_json` stores only the masked public params
 snapshot (`secretRef`/secret values are `'***'` or absent; no plaintext secret
 is persisted). The DB keeps all records within its retention window policy
 (no 50-row deletion), while `Backfill.list()` / `GET /api/backfills` return
@@ -1264,7 +1348,7 @@ API group).
   is an availability gate, not a sandbox: the parent plugin remains loaded.
   Disabling a node component is blocked by the in-use check above, while other
   components can be disabled independently once their dependents are disabled.
-  No new migration is added beyond v1–v3.
+  Migration v4 adds the job-resource tables/columns; component state itself stays on v3.
 
 Plugin-level enable/disable also respects component dependencies. Disabling a
 plugin returns 409 `plugin.required_by` with details
@@ -1669,7 +1753,7 @@ Legacy files directly under the base root are copied once on startup, after
 the administrator seed, into personal roots of eligible existing users:
 users whose current role is `admin` or `editor`, plus any existing user whose
 username appears in `job_revisions.created_by`. The copy is filesystem-only
-(no database migration): all regular safe files under the base root except
+(this legacy-copy step adds no database migration; migration v4 is for job resources): all regular safe files under the base root except
 top-level `users/`, the marker `.legacy-assets-migrated-v1` and stale
 `.eps-asset-write-*.tmp` files are copied preserving relative paths; symlinks,
 non-regular files, unsafe/unreadable entries are skipped; existing destination
@@ -1910,6 +1994,16 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   /api/ext/settings` exposes settings section metadata to every authenticated
   role (anonymous 401) for active plugins whose referenced Web page component
   is enabled; only install trusted plugins.
+- **Job resources.** Job resource routes follow job `read`/`edit`
+  capabilities rather than personal file ownership; admin does not bypass the
+  job scope. Reads of published snapshots are read-only; `general.file_write`
+  rejects `job://` (`job_resource_read_only`) and real runs never fall back to
+  the live draft when a referenced snapshot is missing (`job_resource_missing`).
+  Path traversal, symlink escapes, file/directory collisions, quotas (2,000
+  files, 512 KiB/file, 32 MiB/job, 12 segments, 240 characters) and unsafe
+  names fail closed; audit records/logs contain paths, hashes and counts,
+  never content. Archived/restored jobs are disabled and do not regain a
+  webhook token; restoring over an existing code is refused.
 - **Plugin catalog visibility.** `GET /api/plugins` is readable by every
   authenticated role and includes `source`, `error`, permissions and node
   metadata plus `components` (ids, labels and state). Do not store secrets
@@ -1957,7 +2051,7 @@ URLs:
 |---|---|
 | Legacy YAML export (`jobs:[{schema_version,job,graph}]`) | accepted by the import preview/apply endpoints; snake_case maps to camelCase, node codes and `nodeKey` names are preserved |
 | `POST /api/hooks/:token` and `POST /webhook/:token` | kept (same token semantics; token stored hashed) |
-| `POST /api/transfer/import/preview` / `apply` | kept, body accepts `{yaml, apply?}`; `apply:false` is treated as preview |
+| `POST /api/transfer/import/preview` / `apply` | kept; `{yaml}` remains accepted unchanged, plus `{yaml, resources}`, `{bundle}` or a direct `eps-job-bundle` object with optional `code`; `apply:false` is treated as preview |
 | `POST /api/transfer/export`, job diff/params/duplicate/lock, code-asset editor, WebSocket `/ws/events`, `/api/agent-guide`, `/llms.txt`, `/api/system/settings` | not part of v1; inventory any caller and migrate it to the CLI/REST contract before cutover |
 | Cookie/CSRF header names, snake_case fields and FastAPI error shape | changed; clients must use this contract |
 

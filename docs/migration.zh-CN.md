@@ -95,12 +95,36 @@ v1 图校验器检查类型、schema、变量来源、
 外置插件在各自的独立仓库中开发和发布。外置飞书插件（含配置与节点说明）文档位于其独立仓库的
 README（例如兄弟目录 `EPScheduler_feishu` 仓库），其版本与节点文档不在本仓库维护。
 
+## 作业级资源升级
+
+升级会幂等应用 migration v4：创建 `job_resources`、`job_resource_revisions` 与
+`job_resource_archives`，并新增 `job_revisions.resources_digest` 与
+`runs.resources_digest`/`resources_from`。已有个人文件与数据库行不会被改写；旧修订的
+`resources_digest` 为 `""`，已有运行的 `resources_from` 为 `"none"`。作业资源位于
+`EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`，被 `.gitignore` 忽略），必须与
+`EPS_DATA_DIR` 一起备份与部署。
+
+既有无前缀引用继续解析为个人共享资源。新的编辑器上传/选择默认使用作业作用域
+（`job://jobs/<basename>` 或 `job://scripts/<basename>`），旧无前缀引用显示兼容徽标。按作业
+显式执行 `POST /api/jobs/:code/resources/migrate`（或 Web 预览/确认流程，或先
+`eps job resource migrate --dry-run` 再去掉 `--dry-run`）进行迁移；迁移把个人文件复制进作业
+草稿，绝不删除个人源文件。发布快照作业资源并记录 `resourcesDigest`；回滚恢复目标修订的草稿
+资源；没有资源的旧修订回滚时清空草稿资源。带有 `job://` 引用的正式运行及其重试/重跑必须
+有已记录快照，快照缺失或损坏返回 `job_resource_missing`，绝不回退到草稿。
+
+默认 YAML 导出/导入不变。若要把作业资源随作业一起迁移，使用
+`GET /api/jobs/:code/export?include=resources`（或 `eps job resource export`），再以 bundle 调用
+`POST /api/transfer/import/preview|apply`（或 `eps job resource import --apply`）；导入绝不覆盖
+已有作业。删除作业会归档其草稿/修订资源；`GET /api/jobs/resource-archives` 与
+`POST /api/jobs/resource-archives/:id/restore`（或 `eps job resource archive list|restore`）列出
+并恢复归档为停用且无 webhook token 的作业。详见 [job-resources.zh-CN.md](job-resources.zh-CN.md)。
+
 ## 运行历史模式兼容
 
 升级时会在启动阶段为现有 `runs` 表幂等补上可为空的 `parent_job_code`、
 `parent_run_seq` 与 `parent_node_key` 列，并创建 `(parent_job_code, parent_run_seq)`
-索引。这是原地兼容步骤：`schema_migrations` 仍为 `[1, 2, 3]`，历史运行数据保留且
-父字段读回为 `null`，不需要单独执行迁移命令。`RunSummary`/`RunDetail` 始终包含这
+索引。这是原地兼容步骤：`schema_migrations` 包含 `[1, 2, 3, 4]`（v4 新增作业资源），
+历史运行数据保留且父字段读回为 `null`，不需要单独执行迁移命令。`RunSummary`/`RunDetail` 始终包含这
 三个可空字段；`GET /api/runs` 支持成对使用 `parentJobCode`+`parentRunSeq` 或使用
 `rootOnly=1` 查看运行树。
 

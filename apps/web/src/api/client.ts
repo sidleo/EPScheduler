@@ -41,6 +41,15 @@ import type {
   RunStatus,
   TriggerType,
   CodeAssetFileListResponse,
+  JobResourceFileListResponse,
+  JobResourceResponse,
+  JobResourceSaveInput,
+  JobResourceSaveResult,
+  JobResourceMigrateRequest,
+  JobResourceMigrateResponse,
+  JobBundleResponse,
+  TransferImportRequest,
+  TransferImportPreviewResponse,
 } from './types'
 import { uploadArchiveContentType } from '../utils/upload'
 
@@ -314,6 +323,49 @@ export const api = {
   },
   exportJob(code: string): Promise<ExportResponse> {
     return request<ExportResponse>('GET', `/api/jobs/${encodeURIComponent(code)}/export`)
+  },
+  exportJobBundle(code: string, signal?: AbortSignal): Promise<JobBundleResponse> {
+    return request<JobBundleResponse>('GET', `/api/jobs/${encodeURIComponent(code)}/export`, {
+      query: { include: 'resources' },
+      signal,
+    })
+  },
+  /** 作业级资源（job://<path>）；未加前缀的路径仍属于当前用户的个人共享资源。 */
+  listJobResources(code: string, signal?: AbortSignal): Promise<JobResourceFileListResponse> {
+    return request<JobResourceFileListResponse>(
+      'GET',
+      `/api/jobs/${encodeURIComponent(code)}/resources/files`,
+      { signal },
+    )
+  },
+  getJobResource(code: string, path: string, signal?: AbortSignal): Promise<JobResourceResponse> {
+    return request<JobResourceResponse>('GET', `/api/jobs/${encodeURIComponent(code)}/resources`, {
+      query: { path },
+      signal,
+    })
+  },
+  saveJobResource(code: string, body: JobResourceSaveInput): Promise<JobResourceSaveResult> {
+    return request<JobResourceSaveResult>('PUT', `/api/jobs/${encodeURIComponent(code)}/resources`, {
+      body,
+    })
+  },
+  deleteJobResource(code: string, path: string): Promise<void> {
+    return request<void>('DELETE', `/api/jobs/${encodeURIComponent(code)}/resources`, {
+      query: { path },
+    })
+  },
+  migrateJobResources(code: string, body: JobResourceMigrateRequest): Promise<JobResourceMigrateResponse> {
+    return request<JobResourceMigrateResponse>(
+      'POST',
+      `/api/jobs/${encodeURIComponent(code)}/resources/migrate`,
+      { body },
+    )
+  },
+  previewTransferImport(body: TransferImportRequest): Promise<TransferImportPreviewResponse> {
+    return request<TransferImportPreviewResponse>('POST', '/api/transfer/import/preview', { body })
+  },
+  applyTransferImport(body: TransferImportRequest): Promise<JobDetail | { jobs: JobDetail[] }> {
+    return request<JobDetail | { jobs: JobDetail[] }>('POST', '/api/transfer/import/apply', { body })
   },
 
   /* ------------------------------- 运行 ------------------------------- */

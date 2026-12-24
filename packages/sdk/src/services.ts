@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { JobResourcesService } from './job-assets.js'
 import type {
   PluginComponentDeclaration,
   AuditRecord,
@@ -184,23 +185,23 @@ export interface ImportApplyMultiResult {
 export interface JobsService {
   list(query?: JobListQuery): Paginated<JobSummary>
   get(code: string): JobDetail | undefined
-  create(input: CreateJobInput, actor: string): JobDetail
-  saveDraft(code: string, draft: JobDraft, actor?: string | null): JobDetail
-  remove(code: string, actor?: string | null): void
+  create(input: CreateJobInput, actor: string): Promise<JobDetail>
+  saveDraft(code: string, draft: JobDraft, actor?: string | null): Promise<JobDetail>
+  remove(code: string, actor?: string | null): Promise<void>
   validate(code: string, draft?: JobDraft, actor?: string | null): Promise<GraphValidationResult>
   publish(code: string, message: string | undefined, actor: string): Promise<JobRevision>
   revisions(code: string): JobRevision[]
   getRevision(code: string, revNo: number): JobRevision | undefined
   latestRevision(code: string): JobRevision | undefined
-  rollback(code: string, revNo: number, actor?: string | null): JobDetail
+  rollback(code: string, revNo: number, actor?: string | null): Promise<JobDetail>
   setEnabled(code: string, enabled: boolean, actor?: string | null): JobDetail
   /** Create/rotate the webhook token. Returns the plaintext token once; only its hash is stored. */
   rotateWebhookToken(code: string, actor?: string | null): string
   getWebhookConfigured(code: string): boolean
   findJobByWebhookToken(token: string): { code: string } | undefined
   exportYaml(code: string): { format: 'yaml'; yaml: string; definition: JobDraft }
-  previewImport(yaml: string, actor?: string | null): Promise<ImportPreviewResult>
-  applyImport(yaml: string, actor: string, apply?: boolean): Promise<JobDetail | ImportApplyMultiResult | ImportPreviewResult>
+  previewImport(yaml: string, actor?: string | null, resourcesInput?: unknown): Promise<ImportPreviewResult>
+  applyImport(yaml: string, actor: string, apply?: boolean, resourcesInput?: unknown): Promise<JobDetail | ImportApplyMultiResult | ImportPreviewResult>
 }
 
 export interface StartRunInput {
@@ -483,6 +484,7 @@ export interface CoreServices {
   process: ProcessService
   secrets: SecretsService
   assets: AssetsService
+  jobResources?: JobResourcesService
   extensions: PluginExtensionsService
   /** Optional in-memory backfill manager (provided by the built-in runs plugin). */
   backfill?: BackfillService

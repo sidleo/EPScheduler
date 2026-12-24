@@ -307,6 +307,109 @@ export interface CodeAssetFileListResponse {
   items: CodeAssetFile[]
 }
 
+/* ------------------------------- 作业级资源（v1，UTF-8 文本） ------------------------------- */
+export interface JobResourceFile {
+  path: string
+  bytes: number
+  sha256: string
+  modifiedAt: string
+}
+
+export interface JobResourceFileListResponse {
+  items: JobResourceFile[]
+  resourcesDigest: string
+}
+
+export interface JobResourceResponse {
+  path: string
+  content: string
+  sha256: string
+  bytes: number
+  modifiedAt: string
+}
+
+export interface JobResourceSaveInput {
+  path: string
+  content: string
+  expectedSha256: string | null
+}
+
+export interface JobResourceSaveResult {
+  path: string
+  sha256: string
+  bytes: number
+  created: boolean
+}
+
+export interface JobResourceMigrateItem {
+  fromPath: string
+  toPath?: string
+}
+
+export interface JobResourceMigrateRequest {
+  items: JobResourceMigrateItem[]
+  rewriteConfig?: boolean
+  dryRun?: boolean
+}
+
+export interface JobResourceMigrateItemResult {
+  fromPath: string
+  toPath?: string | null
+  ok?: boolean
+  status?: string
+  action?: string
+  reason?: string
+  message?: string
+  error?: string
+  existingSha256?: string | null
+}
+
+export interface JobResourceMigrateResponse {
+  items: JobResourceMigrateItemResult[]
+  dryRun?: boolean
+  resourcesDigest?: string
+  definition?: JobDraft
+  rewritten?: number
+  rewrittenPaths?: string[]
+}
+
+export interface JobResourceBundleEntry {
+  path: string
+  sha256: string
+  bytes: number
+  content: string
+}
+
+export interface JobBundleResponse {
+  format: 'eps-job-bundle' | string
+  version: number
+  definition: JobDraft
+  resources: JobResourceBundleEntry[]
+}
+
+export interface TransferImportRequest {
+  yaml?: string
+  resources?: JobResourceBundleEntry[] | JobBundleResponse
+  apply?: boolean
+  [key: string]: unknown
+}
+
+export interface TransferImportPreviewIssue {
+  path?: string
+  code?: string
+  message?: string
+  [key: string]: unknown
+}
+
+export interface TransferImportPreviewResponse {
+  ok: boolean
+  issues: TransferImportPreviewIssue[]
+  definition?: JobDraft
+  jobs?: Array<{ code: string; ok: boolean; issues: TransferImportPreviewIssue[]; definition?: JobDraft }>
+  resources?: unknown
+  [key: string]: unknown
+}
+
 /* ----------------------- 插件 Web 贡献（宿主视图类型） ----------------------- */
 
 export type ExtensionSlotKind = SdkPluginSlotKind

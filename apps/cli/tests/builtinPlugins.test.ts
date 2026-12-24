@@ -238,7 +238,7 @@ describe('eps built-in CLI plugin registry', () => {
     builtinCliPluginRegistry.registerCommands(program)
     const topLevel = Object.fromEntries(program.commands.map((command) => [command.name(), command]))
     expect(Object.keys(topLevel).sort()).toEqual(['job', 'nodetypes', 'plugin', 'run'])
-    expect(subcommands(topLevel.job!)).toEqual(['list', 'get', 'create', 'validate', 'publish', 'enable', 'disable', 'run', 'delete'])
+    expect(subcommands(topLevel.job!)).toEqual(['list', 'get', 'create', 'validate', 'publish', 'enable', 'disable', 'run', 'delete', 'resource'])
     expect(subcommands(topLevel.run!)).toEqual(['list', 'get', 'log', 'stop', 'retry'])
     expect(subcommands(topLevel.plugin!)).toEqual([
       'list',

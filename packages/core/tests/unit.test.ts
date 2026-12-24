@@ -296,7 +296,7 @@ describe('audit redaction', () => {
 describe('sqlite migrations, audit & auth', () => {
   it('migrates idempotently, supports nested transactions and audit pagination', () => {
     const db = new Db(':memory:')
-    expect(db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(3)
+    expect(db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(4)
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='user_accounts'")).toBeUndefined()
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='builtin_plugin_state'")).toBeTruthy()
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='plugin_component_state'")).toBeTruthy()
@@ -611,7 +611,7 @@ describe('migration v2 compatibility with legacy removed v2 rows', () => {
       expect(raw.prepare('SELECT name FROM schema_migrations WHERE version = 2').get()).toEqual({ name: 'builtin plugin state' })
       // Idempotent second run.
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
       expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='plugin_component_state'").get()).toBeTruthy()
     } finally {
       raw.close()
@@ -637,7 +637,7 @@ describe('migration v3 compatibility with legacy account-provider rows', () => {
       expect(raw.prepare('SELECT name FROM schema_migrations WHERE version = 3').get()).toEqual({ name: 'plugin component state' })
       // Idempotent second run.
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
     } finally {
       raw.close()
     }
@@ -661,11 +661,11 @@ describe('run parent provenance schema ensure', () => {
         { job_code: 'legacy-job', run_seq: 7, status: 'success', parent_job_code: null, parent_run_seq: null, parent_node_key: null },
       ])
       // The idempotent ALTER is not a versioned migration: existing migration rows stay unchanged.
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
       expect(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_runs_parent'").get()).toBeTruthy()
       // Second run is a no-op (no duplicate-column errors, same row count).
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
       expect(raw.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 1 })
     } finally {
       raw.close()

@@ -3,7 +3,7 @@ import { Alert, App, Button, Input, Modal } from 'antd'
 import { EditOutlined, FolderOpenOutlined, UploadOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { api, errorMessage, isApiError } from '../../api/client'
-import type { CodeAsset, CodeAssetFile } from '../../api/types'
+import type { CodeAssetFile, JobResourceFile, JobResourceMigrateResponse } from '../../api/types'
 import { InfoTip } from '../../components/InfoTip'
 import { EmptyState, LoadingBlock } from '../../components/StateBlocks'
 import {
@@ -21,6 +21,14 @@ import {
   validateCodeAssetUpload,
 } from '../../utils/codeAsset'
 import { formatDateTime } from '../../utils/format'
+import {
+  describeJobResourceError,
+  displayResourcePath,
+  isJobResourceRef,
+  isLegacyPersonalRef,
+  jobResourceLogicalPath,
+  toJobResourceRef,
+} from '../../utils/jobResources'
 
 export interface NodeAssetSectionProps {
   nodeTypeCode: 'general.code' | 'general.script'
@@ -31,7 +39,10 @@ export interface NodeAssetSectionProps {
   /** 隐藏的路径字段（module_path / path）上的校验错误（仍要在文件区可见） */
   pathIssues: readonly string[]
   onPathChange: (path: string) => void
-  onOpenEditor: () => void
+  /** 当前作业编码；传入后 code/script 的编辑器默认使用 job:// 作业资源，无前缀旧路径仍为个人共享 */
+  jobCode?: string
+  /** 传入当前选择的作用域，供 Inspector 打开编辑器时保持默认作用域 */
+  onOpenEditor: (scope: 'job' | 'personal') => void
 }
 
 interface PendingOverwrite {
@@ -58,6 +69,7 @@ export function NodeAssetSection({
   readOnly,
   pathIssues,
   onPathChange,
+  jobCode,
   onOpenEditor,
 }: NodeAssetSectionProps) {
   const { message } = App.useApp()
@@ -79,32 +91,113 @@ export function NodeAssetSection({
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerError, setPickerError] = useState<unknown>(null)
   const [query, setQuery] = useState('')
+  const [scope, setScope] = useState<'job' | 'personal'>(jobCode ? 'job' : 'personal')
+  const [pickerScope, setPickerScope] = useState<'job' | 'personal'>(jobCode ? 'job' : 'personal')
+  const [migrateOpen, setMigrateOpen] = useState(false)
+  const [migratePreview, setMigratePreview] = useState<JobResourceMigrateResponse | null>(null)
+  const [migrateLoading, setMigrateLoading] = useState(false)
+  const [migrateError, setMigrateError] = useState<unknown>(null)
+  const [migrating, setMigrating] = useState(false)
+  const legacyPersonal = isLegacyPersonalRef(configPath)
 
   useEffect(() => {
     setUploadError(null)
     setNotice(null)
   }, [nodeKey, nodeTypeCode])
 
-  const loadFileList = useCallback(async (): Promise<void> => {
+  useEffect(() => {
+    setScope(jobCode ? 'job' : 'personal')
+  }, [jobCode, nodeKey, nodeTypeCode])
+
+  const loadFileList = useCallback(async (targetScope: 'job' | 'personal'): Promise<void> => {
     setPickerLoading(true)
     setPickerError(null)
     try {
-      const res = await api.listCodeAssets()
-      setPickerFiles(normalizeCodeAssetFileList(res?.items))
+      if (targetScope === 'job' && jobCode) {
+        const res = await api.listJobResources(jobCode)
+        const files: CodeAssetFile[] = (res?.items ?? []).map((item: JobResourceFile) => ({
+          path: item.path,
+          bytes: item.bytes,
+          modifiedAt: item.modifiedAt,
+        }))
+        setPickerFiles(normalizeCodeAssetFileList(files))
+      } else {
+        const res = await api.listCodeAssets()
+        setPickerFiles(normalizeCodeAssetFileList(res?.items))
+      }
     } catch (err) {
       setPickerError(err)
     } finally {
       setPickerLoading(false)
     }
-  }, [])
+  }, [jobCode])
 
   const openPicker = (): void => {
     if (readOnly) return
+    const initialScope: 'job' | 'personal' = jobCode ? scope : 'personal'
     setQuery('')
     setPickerFiles(null)
     setPickerError(null)
+    setPickerScope(initialScope)
     setPickerOpen(true)
-    void loadFileList()
+    void loadFileList(initialScope)
+  }
+
+  const switchPickerScope = (next: 'job' | 'personal'): void => {
+    if (next === pickerScope) return
+    setPickerScope(next)
+    setPickerFiles(null)
+    setPickerError(null)
+    setQuery('')
+    void loadFileList(next)
+  }
+
+  const openMigrate = async (): Promise<void> => {
+    if (!jobCode || !legacyPersonal || readOnly) return
+    setMigrateOpen(true)
+    setMigrateLoading(true)
+    setMigrateError(null)
+    setMigratePreview(null)
+    try {
+      const res = await api.migrateJobResources(jobCode, {
+        items: [{ fromPath: configPath }],
+        rewriteConfig: true,
+        dryRun: true,
+      })
+      setMigratePreview(res)
+    } catch (err) {
+      setMigrateError(err)
+    } finally {
+      setMigrateLoading(false)
+    }
+  }
+
+  const confirmMigrate = async (): Promise<void> => {
+    if (!jobCode || !legacyPersonal || migrating) return
+    setMigrating(true)
+    setMigrateError(null)
+    try {
+      const res = await api.migrateJobResources(jobCode, {
+        items: [{ fromPath: configPath }],
+        rewriteConfig: true,
+        dryRun: false,
+      })
+      const applied = res.items?.find((item) => item.fromPath === configPath)
+      if (applied && applied.ok === false) {
+        setMigratePreview(res)
+        setMigrateError(new Error(applied.reason || applied.message || '迁入失败'))
+        return
+      }
+      const target = toJobResourceRef(String(applied?.toPath || migratePreview?.items?.find((item) => item.fromPath === configPath)?.toPath || configPath))
+      setMigrateOpen(false)
+      setMigratePreview(null)
+      setScope('job')
+      finishSuccess(`已迁入当前作业「${codeAssetFileName(jobResourceLogicalPath(target))}」`, target)
+    } catch (err) {
+      setMigrateError(err)
+    } finally {
+      setMigrating(false)
+    }
   }
 
   const restoreFocusTo = (testId: string): void => {
@@ -193,12 +286,20 @@ export function NodeAssetSection({
         setUploadError(fullCheck.message)
         return
       }
+      const jobScoped = scope === 'job' && Boolean(jobCode)
+      const targetPath = jobScoped ? toJobResourceRef(fullCheck.path) : fullCheck.path
       // 先探测目标是否已存在：存在则必须显式确认覆盖（默认取消/Esc），不存在直接新建
-      let existing: CodeAsset | null = null
+      let existing: { sha256: string; bytes: number } | null = null
       try {
-        existing = await api.getCodeAsset(fullCheck.path)
+        if (jobScoped && jobCode) {
+          const res = await api.getJobResource(jobCode, fullCheck.path)
+          existing = { sha256: res.sha256, bytes: res.bytes }
+        } else {
+          const res = await api.getCodeAsset(fullCheck.path)
+          existing = { sha256: res.sha256, bytes: res.bytes }
+        }
       } catch (err) {
-        if (isApiError(err) && (err.code === 'asset_not_found' || err.status === 404)) {
+        if (isApiError(err) && (err.code === 'asset_not_found' || err.code === 'job_resource_not_found' || err.status === 404)) {
           existing = null
         } else {
           throw err
@@ -206,7 +307,7 @@ export function NodeAssetSection({
       }
       if (existing) {
         setPendingOverwrite({
-          targetPath: fullCheck.path,
+          targetPath,
           fileName: fullCheck.fileName,
           content: decoded.content,
           existingSha: existing.sha256,
@@ -214,10 +315,15 @@ export function NodeAssetSection({
         })
         return
       }
-      await api.saveCodeAsset({ path: fullCheck.path, content: decoded.content, expectedSha256: null })
-      finishSuccess(`已上传并选用「${fullCheck.fileName}」`, fullCheck.path)
+      if (jobScoped && jobCode) {
+        await api.saveJobResource(jobCode, { path: fullCheck.path, content: decoded.content, expectedSha256: null })
+      } else {
+        await api.saveCodeAsset({ path: fullCheck.path, content: decoded.content, expectedSha256: null })
+      }
+      finishSuccess(`已上传并选用「${fullCheck.fileName}」`, targetPath)
     } catch (err) {
-      setUploadError(describeCodeAssetUploadError(err))
+      const jobScoped = scope === 'job' && Boolean(jobCode)
+      setUploadError(jobScoped ? describeJobResourceError(err, 'save').description : describeCodeAssetUploadError(err))
     } finally {
       setUploading(false)
     }
@@ -234,24 +340,35 @@ export function NodeAssetSection({
     setOverwriteBusy(true)
     try {
       const pending = pendingOverwrite
-      await api.saveCodeAsset({
-        path: pending.targetPath,
-        content: pending.content,
-        expectedSha256: pending.existingSha,
-      })
+      if (isJobResourceRef(pending.targetPath) && jobCode) {
+        await api.saveJobResource(jobCode, {
+          path: jobResourceLogicalPath(pending.targetPath),
+          content: pending.content,
+          expectedSha256: pending.existingSha,
+        })
+      } else {
+        await api.saveCodeAsset({
+          path: pending.targetPath,
+          content: pending.content,
+          expectedSha256: pending.existingSha,
+        })
+      }
       setPendingOverwrite(null)
       finishSuccess(`已上传并选用「${pending.fileName}」`, pending.targetPath)
       restoreFocusTo('node-asset-upload')
     } catch (err) {
+      const jobScoped = pendingOverwrite ? isJobResourceRef(pendingOverwrite.targetPath) : false
       setPendingOverwrite(null)
-      setUploadError(describeCodeAssetUploadError(err))
+      setUploadError(jobScoped ? describeJobResourceError(err, 'save').description : describeCodeAssetUploadError(err))
     } finally {
       setOverwriteBusy(false)
     }
   }
 
   const handlePick = (file: CodeAssetFile): void => {
-    finishSuccess(`已选择「${codeAssetFileName(file.path)}」`, file.path)
+    const targetPath = pickerScope === 'job' ? toJobResourceRef(file.path) : file.path
+    finishSuccess(`已选择「${codeAssetFileName(file.path)}」`, targetPath)
+    if (pickerScope === 'job') setScope('job')
     setPickerOpen(false)
   }
 
@@ -264,11 +381,38 @@ export function NodeAssetSection({
         <InfoTip
           label={kindTitle}
           testId="node-asset-help"
-          help="文件保存在你的个人文件区，只有你能看到和使用。测试运行用你的文件；正式运行（含定时、外部触发）用作业发布人的文件。"
+          help="默认保存到当前作业的作业资源（job://）；可切换到「我的共享」使用个人文件。无前缀的旧配置仍是个人共享文件；测试运行用你的文件，正式运行（含定时、外部触发）用作业发布人的文件。"
         />
       </div>
       {!isScript && (
         <p className="node-asset-hint">上传的代码文件需要指定入口函数；只运行整个文件请改用「脚本」节点。</p>
+      )}
+      {!readOnly && (
+        <div className="node-asset-scope" role="group" aria-label="文件作用域">
+          <span className="node-asset-scope__label">文件位置</span>
+          {jobCode ? (
+            <>
+              <Button
+                size="small"
+                type={scope === 'job' ? 'primary' : 'default'}
+                onClick={() => setScope('job')}
+                data-testid="node-asset-scope-job"
+              >
+                当前作业
+              </Button>
+              <Button
+                size="small"
+                type={scope === 'personal' ? 'primary' : 'default'}
+                onClick={() => setScope('personal')}
+                data-testid="node-asset-scope-personal"
+              >
+                我的共享
+              </Button>
+            </>
+          ) : (
+            <span className="node-asset-scope__hint">保存作业后默认使用当前作业资源；当前使用我的共享。</span>
+          )}
+        </div>
       )}
 
       <div className="node-asset-card">
@@ -280,10 +424,15 @@ export function NodeAssetSection({
               title="保存在服务器；作业运行时自动读取。"
             >
               <span className="node-asset-file__filename mono" data-testid="node-asset-current-filename">
-                {codeAssetFileName(configPath)}
+                {codeAssetFileName(jobResourceLogicalPath(configPath))}
+                {legacyPersonal && (
+                  <span className="node-asset-legacy-badge" data-testid="node-asset-legacy-badge">
+                    个人共享文件
+                  </span>
+                )}
               </span>
               <span className="node-asset-file__path mono muted" data-testid="node-asset-current-full-path">
-                {configPath}
+                {displayResourcePath(configPath)}
               </span>
             </div>
           ) : (
@@ -330,11 +479,21 @@ export function NodeAssetSection({
             >
               选择已有文件
             </Button>
-            <Button icon={<EditOutlined />} onClick={onOpenEditor} disabled={uploading} data-testid="node-open-asset-editor">
+            <Button icon={<EditOutlined />} onClick={() => onOpenEditor(scope)} disabled={uploading} data-testid="node-open-asset-editor">
               在线编辑
             </Button>
+            {jobCode && legacyPersonal && (
+              <Button
+                size="small"
+                onClick={() => void openMigrate()}
+                disabled={uploading}
+                data-testid="node-asset-migrate"
+              >
+                迁入当前作业
+              </Button>
+            )}
             <Link to="/files" className="node-asset-manage-link" data-testid="node-asset-manage-files">
-              管理我的文件
+              {jobCode && scope === 'job' ? '管理作业文件' : '管理我的文件'}
             </Link>
           </div>
         )}
@@ -373,7 +532,30 @@ export function NodeAssetSection({
           {!isScript && (
             <p className="code-asset-picker__hint">代码文件需要一个入口函数名（稍后填写，如 main）。</p>
           )}
-          <p className="code-asset-picker__hint">只列出你自己的文件。</p>
+          {jobCode && (
+            <div className="code-asset-picker__scope" role="group" aria-label="选择文件作用域">
+              <span className="node-asset-scope__label">文件位置</span>
+              <Button
+                size="small"
+                type={pickerScope === 'job' ? 'primary' : 'default'}
+                onClick={() => switchPickerScope('job')}
+                data-testid="code-asset-picker-scope-job"
+              >
+                当前作业
+              </Button>
+              <Button
+                size="small"
+                type={pickerScope === 'personal' ? 'primary' : 'default'}
+                onClick={() => switchPickerScope('personal')}
+                data-testid="code-asset-picker-scope-personal"
+              >
+                我的共享
+              </Button>
+            </div>
+          )}
+          <p className="code-asset-picker__hint">
+            {pickerScope === 'job' && jobCode ? '只列出当前作业的资源文件。' : '只列出你自己的共享文件。'}
+          </p>
           <Input
             allowClear
             value={query}
@@ -383,7 +565,7 @@ export function NodeAssetSection({
             data-testid="code-asset-picker-search"
           />
           <p className="code-asset-picker__compat">
-            仅显示你自己的文件 · 仅 {allowedExtensions.join('、')} 文件（当前语言：{langLabel}）
+            {pickerScope === 'job' && jobCode ? '仅显示当前作业资源' : '仅显示你自己的文件'} · 仅 {allowedExtensions.join('、')} 文件（当前语言：{langLabel}）
           </p>
           {pickerLoading ? (
             <div data-testid="code-asset-picker-loading" role="status">
@@ -405,7 +587,7 @@ export function NodeAssetSection({
                   </div>
                 }
                 action={
-                  <Button size="small" onClick={() => void loadFileList()} data-testid="code-asset-picker-retry">
+                  <Button size="small" onClick={() => void loadFileList(pickerScope)} data-testid="code-asset-picker-retry">
                     重试
                   </Button>
                 }
@@ -456,7 +638,7 @@ export function NodeAssetSection({
               data-testid="node-asset-picker-manage-files"
               onClick={closePicker}
             >
-              管理我的文件
+              {pickerScope === 'job' && jobCode ? '管理作业文件' : '管理我的文件'}
             </Link>
           </div>
         </div>
@@ -503,6 +685,75 @@ export function NodeAssetSection({
             )}
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={migrateOpen}
+        title="迁入当前作业？"
+        onCancel={() => {
+          if (!migrating) {
+            setMigrateOpen(false)
+            setMigratePreview(null)
+          }
+        }}
+        footer={
+          <div className="modal-footer">
+            <Button
+              onClick={() => {
+                if (migrating) return
+                setMigrateOpen(false)
+                setMigratePreview(null)
+              }}
+              disabled={migrating}
+              data-testid="node-asset-migrate-cancel"
+            >
+              取消
+            </Button>
+            <Button
+              type="primary"
+              loading={migrating}
+              disabled={migrateLoading || Boolean(migratePreview?.items?.every((item) => item.ok === false))}
+              onClick={() => void confirmMigrate()}
+              data-testid="node-asset-migrate-confirm"
+            >
+              确认迁入并改写引用
+            </Button>
+          </div>
+        }
+        width={560}
+        rootClassName="node-asset-migrate-modal"
+        destroyOnHidden
+      >
+        <div data-testid="node-asset-migrate-preview" className="files-confirm">
+          <p>
+            将个人共享文件 <span className="mono">{configPath}</span> 复制到当前作业资源，并把当前节点的文件引用改写为作业资源路径。原个人共享文件不会删除，其他未选中的引用不会自动改写。
+          </p>
+          {migrateLoading ? (
+            <LoadingBlock label="正在预览迁移…" rows={3} />
+          ) : migrateError !== null && migrateError !== undefined ? (
+            <Alert
+              type="error"
+              showIcon
+              title="无法迁入当前作业"
+              description={errorMessage(migrateError)}
+              data-testid="node-asset-migrate-error"
+            />
+          ) : migratePreview ? (
+            <div className="node-asset-migrate-result">
+              <p>
+                受影响路径：<span className="mono" data-testid="node-asset-migrate-from">{configPath}</span>
+                <span aria-hidden> → </span>
+                <span className="mono" data-testid="node-asset-migrate-to">
+                  {toJobResourceRef(migratePreview.items?.find((item) => item.fromPath === configPath)?.toPath || configPath)}
+                </span>
+              </p>
+              <p className="muted">
+                预览结果：{(migratePreview.items ?? []).map((item) => `${item.fromPath}: ${item.action || item.status || item.reason || (item.ok === false ? '不可迁移' : '可迁移')}`).join('；') || '无变更'}
+              </p>
+              <p className="muted">rewriteConfig 仅改写当前选中的草稿节点引用为 job:// 路径。</p>
+            </div>
+          ) : null}
+        </div>
       </Modal>
     </section>
   )
