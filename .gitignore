@@ -6,7 +6,7 @@ reports/
 .env.*
 !.env.example
 .llm-wiki/
-/AGENTS.md
+*.local.md
 data/
 *.log
 *.tgz
