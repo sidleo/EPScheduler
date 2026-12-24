@@ -25,6 +25,16 @@ Browser end-to-end tests live in the standalone `tests/` package:
 cd tests && npm ci && npm run e2e
 ```
 
+## Architecture: everything is a plugin
+
+Business capabilities are plugins, not code added to the kernel. Keep this boundary even when a shortcut through `core` would be faster:
+
+- Built-in plugins live in `plugins/builtin/<name>`; external/installable plugins live in `plugins/external/<name>`. Never mix built-in and external packages in the same directory.
+- `packages/` is limited to `core`, `sdk` and `plugin-tooling`. Do not add `plugin-*` packages or feature modules there, and do not add `feature-*`/`builtin-features` business implementations back to `core`.
+- `core` keeps only the minimal kernel and base services that cannot be plugins. New routes, pages, schedulers, alert/secret/trigger providers and other business capabilities belong in a plugin package. `apps/server` is only the composition root; `apps/web` is the console shell and extension host; `apps/cli/src/commands` contains CLI command groups, not plugin packages.
+- Built-in versus external is a loading/distribution distinction, not a second plugin contract. Compatibility aliases for public APIs, old URLs and package names are allowed only in an explicit compatibility layer; do not reuse retired internal names in new code (`packages/plugin-*`, `plugin-kit`, flat `plugins/<name>`, `apps/cli/src/plugins`, `src/plugins`, `BackfillPage`, `SystemPage`).
+- Before adding a feature, decide which plugin owns it, update its manifest/components/slots, and cover tests and both language docs. See `docs/architecture.md` and `docs/plugin-spec.md`.
+
 ## Ground rules
 
 - Read `docs/architecture.md`, `docs/api-contract.md` and

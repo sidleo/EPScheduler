@@ -22,6 +22,16 @@ pnpm test
 cd tests && npm ci && npm run e2e
 ```
 
+## 架构原则：一切皆插件
+
+业务能力一律作为插件交付，不向内核堆业务代码；不能因为把代码放进 `core` 更快就绕过边界：
+
+- 内置插件放 `plugins/builtin/<name>`；外置/可安装插件放 `plugins/external/<name>`。内置与外置绝不放同一目录。
+- `packages/` 只放 `core`、`sdk` 与 `plugin-tooling`；不得在 `packages/` 新增 `plugin-*` 包或业务功能模块，也不得向 `core` 重新加入 `feature-*`/`builtin-features` 业务实现。
+- `core` 只保留最小内核与无法插件化的基础服务；新增路由、页面、调度、告警、密钥/触发 provider 等业务能力一律放进插件包。`apps/server` 只做组合根；`apps/web` 只做控制台壳与扩展宿主；`apps/cli/src/commands` 只放 CLI 命令组，不是插件包。
+- 内置与外置只按加载/发行方式区分，共用同一插件契约；对外 API、旧 URL、包名与 testid 的兼容别名只能放在明确的兼容层，新代码不得沿用已淘汰的内部名字（`packages/plugin-*`、`plugin-kit`、平铺 `plugins/<name>`、`apps/cli/src/plugins`、`src/plugins`、`BackfillPage`、`SystemPage`）。
+- 新增功能前先确定归属插件，更新 manifest/组件/slot，并补齐测试与中英文文档；参见 `docs/architecture.zh-CN.md` 与 `docs/plugin-spec.zh-CN.md`。
+
 ## 基本规则
 
 - 修改公开接口前，请先阅读 `docs/architecture.zh-CN.md`、`docs/api-contract.zh-CN.md` 与 `docs/plugin-spec.zh-CN.md`。
