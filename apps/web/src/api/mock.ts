@@ -56,6 +56,12 @@ import {
 } from './mockCodeAssets'
 import { invalidateUiExtensionPagesCache } from '../utils/extensionPages'
 import { buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, localDateString } from '../utils/backfill'
+import {
+  BUILTIN_VARIABLE_NAMES,
+  isValueOfVariableType,
+  isValidVariableKey,
+  maskSecretParams,
+} from '../utils/jobVariables'
 
 const API_PREFIX = '/api'
 const MOCK_PASSWORD = 'eps-demo-2026'
@@ -1323,6 +1329,7 @@ function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
     schedule: partial.schedule ?? baseSchedule('manual'),
     concurrency: partial.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams: partial.defaultParams ?? {},
+    variableDefs: partial.variableDefs ?? [],
     retryNum: partial.retryNum ?? 0,
     nodeTimeoutSeconds: partial.nodeTimeoutSeconds ?? 300,
     runTimeoutSeconds: partial.runTimeoutSeconds ?? 3600,
@@ -2603,7 +2610,7 @@ function runDetail(rec: MockRunRecord): RunDetail {
   const summary = runSummary(rec)
   return {
     ...summary,
-    params: clone(rec.params),
+    params: maskSecretParams(clone(rec.params), rec.def?.variableDefs),
     nodes: rec.nodes.map((n) => ({
       ...n,
       durationMs:
@@ -2668,6 +2675,153 @@ function findRun(state: MockState, jobCode: string, runSeq: number): MockRunReco
 }
 
 /* ------------------------------- 作业校验 ------------------------------- */
+
+function isValidVariableTypeValue(value: unknown): value is 'string' | 'number' | 'boolean' | 'json' {
+  return value === 'string' || value === 'number' || value === 'boolean' || value === 'json'
+}
+
+function validateDraftVariables(draft: JobDraft): Issue[] {
+  const issues: Issue[] = []
+  const rawDefs = draft.variableDefs
+  if (rawDefs !== undefined && !Array.isArray(rawDefs)) {
+    issues.push({
+      level: 'error',
+      code: 'invalid_variable_defs',
+      message: 'variableDefs must be an array',
+      field: 'variableDefs',
+      scope: 'graph',
+    })
+    return issues
+  }
+  const defs = Array.isArray(rawDefs) ? rawDefs : []
+  const defaults =
+    draft.defaultParams && typeof draft.defaultParams === 'object' && !Array.isArray(draft.defaultParams)
+      ? (draft.defaultParams as Record<string, unknown>)
+      : {}
+  const nodeKeys = new Set((draft.graph?.nodes ?? []).map((node) => node.nodeKey))
+  const reserved = new Set<string>([...BUILTIN_VARIABLE_NAMES, 'params', 'run', '_eps'])
+  const seen = new Set<string>()
+  defs.forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_def',
+        message: `variableDefs[${index}] must be an object`,
+        field: `variableDefs[${index}]`,
+        scope: 'graph',
+      })
+      return
+    }
+    const def = raw as unknown as Record<string, unknown>
+    const key = def.key
+    let validKey = false
+    if (typeof key !== 'string' || !isValidVariableKey(key)) {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_key',
+        message: `变量名「${String(key ?? '')}」格式无效：需以字母或下划线开头，仅包含字母、数字、下划线`,
+        field: `variableDefs[${index}].key`,
+        scope: 'graph',
+      })
+    } else {
+      validKey = true
+      if (seen.has(key)) {
+        issues.push({
+          level: 'error',
+          code: 'duplicate_variable_key',
+          message: `变量名「${key}」重复`,
+          field: `variableDefs[${index}].key`,
+          scope: 'graph',
+        })
+      }
+      seen.add(key)
+      if (reserved.has(key) || nodeKeys.has(key)) {
+        issues.push({
+          level: 'error',
+          code: 'reserved_variable_key',
+          message: `变量名「${key}」与内置变量、保留名或节点键冲突`,
+          field: `variableDefs[${index}].key`,
+          scope: 'graph',
+        })
+      }
+    }
+    const type = def.type
+    const validType = isValidVariableTypeValue(type)
+    if (!validType) {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_type',
+        message: `变量「${String(key ?? '')}」的类型无效：仅支持 string/number/boolean/json`,
+        field: `variableDefs[${index}].type`,
+        scope: 'graph',
+      })
+    }
+    if (def.required !== undefined && typeof def.required !== 'boolean') {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_required',
+        message: `变量「${String(key ?? '')}」的 required 必须是布尔值`,
+        field: `variableDefs[${index}].required`,
+        scope: 'graph',
+      })
+    }
+    if (def.secret !== undefined && typeof def.secret !== 'boolean') {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_secret',
+        message: `变量「${String(key ?? '')}」的 secret 必须是布尔值`,
+        field: `variableDefs[${index}].secret`,
+        scope: 'graph',
+      })
+    }
+    if (def.description !== undefined && typeof def.description !== 'string') {
+      issues.push({
+        level: 'error',
+        code: 'invalid_variable_description',
+        message: `变量「${String(key ?? '')}」的 description 必须是字符串`,
+        field: `variableDefs[${index}].description`,
+        scope: 'graph',
+      })
+    }
+    if (validKey && validType && typeof key === 'string' && Object.prototype.hasOwnProperty.call(defaults, key)) {
+      if (!isValueOfVariableType(type, defaults[key])) {
+        issues.push({
+          level: 'error',
+          code: 'invalid_variable_default',
+          message: `变量「${key}」的默认值与类型 ${type} 不匹配`,
+          field: `defaultParams.${key}`,
+          scope: 'graph',
+        })
+      }
+    }
+  })
+  return issues
+}
+
+interface RuntimeVariableIssue {
+  key: string
+  reason: 'missing' | 'invalid_type'
+}
+
+function validateRuntimeVariables(definition: JobDraft, params: Record<string, unknown>): RuntimeVariableIssue[] {
+  const issues: RuntimeVariableIssue[] = []
+  const defs = Array.isArray(definition.variableDefs) ? definition.variableDefs : []
+  for (const raw of defs) {
+    if (!raw || typeof raw !== 'object') continue
+    const def = raw as unknown as Record<string, unknown>
+    const key = def.key
+    if (typeof key !== 'string' || key === '') continue
+    const value = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined
+    if (value === undefined) {
+      if (def.required === true) issues.push({ key, reason: 'missing' })
+      continue
+    }
+    if (isValidVariableTypeValue(def.type) && !isValueOfVariableType(def.type, value)) {
+      issues.push({ key, reason: 'invalid_type' })
+    }
+  }
+  return issues
+}
 
 function validateDraft(state: MockState, draft: JobDraft): Issue[] {
   const issues: Issue[] = []
@@ -2818,6 +2972,7 @@ function validateDraft(state: MockState, draft: JobDraft): Issue[] {
       issues.push({ level: 'error', code: 'hook_type_unknown', message: `完成后动作的类型「${hook.typeCode}」不存在`, field: 'graph.hooks', scope: 'hook' })
     }
   }
+  issues.push(...validateDraftVariables(draft))
   // 警告
   if (draft.name && draft.name.trim() && nodes.length > 1 && edges.length === 0) {
     issues.push({ level: 'warning', code: 'graph_no_edges', message: '画布中有多个节点但没有任何连线，所有节点将并行执行', scope: 'graph' })
@@ -2837,7 +2992,11 @@ function ensureValidDraft(body: Partial<JobDraft>): JobDraft {
     owner: typeof body.owner === 'string' ? body.owner : '',
     schedule: body.schedule ?? baseSchedule('manual'),
     concurrency: body.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
-    defaultParams: body.defaultParams && typeof body.defaultParams === 'object' ? body.defaultParams : {},
+    defaultParams:
+      body.defaultParams && typeof body.defaultParams === 'object' && !Array.isArray(body.defaultParams)
+        ? body.defaultParams
+        : {},
+    variableDefs: Array.isArray(body.variableDefs) ? clone(body.variableDefs) : [],
     retryNum: typeof body.retryNum === 'number' ? body.retryNum : 0,
     nodeTimeoutSeconds: typeof body.nodeTimeoutSeconds === 'number' ? body.nodeTimeoutSeconds : 300,
     runTimeoutSeconds: typeof body.runTimeoutSeconds === 'number' ? body.runTimeoutSeconds : 3600,
@@ -3449,6 +3608,7 @@ function findMockBackfill(state: MockState, id: string): MockBackfillRecord {
 }
 
 function backfillView(rec: MockBackfillRecord): Backfill {
+  const job = stateRef.jobs.find((item) => item.code === rec.jobCode)
   return {
     id: rec.id,
     jobCode: rec.jobCode,
@@ -3456,7 +3616,7 @@ function backfillView(rec: MockBackfillRecord): Backfill {
     actor: rec.actor,
     dates: [...rec.dates],
     slots: [...rec.slots],
-    params: clone(rec.params),
+    params: maskSecretParams(clone(rec.params), job?.draft.variableDefs),
     skipExisting: rec.skipExisting,
     items: rec.items.map((item) => ({ ...item })),
     createdAt: rec.createdAt,
@@ -4087,7 +4247,26 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         revisionNo = rev.revNo
         triggerType = 'manual_real'
       }
-      const rec = createRunRecord(state, job, mode, triggerType, params, { definition, revisionNo })
+      const mergedParams = {
+        ...clone(
+          definition.defaultParams && typeof definition.defaultParams === 'object' && !Array.isArray(definition.defaultParams)
+            ? definition.defaultParams
+            : {},
+        ),
+        ...params,
+      }
+      const variableIssues = validateRuntimeVariables(definition, mergedParams)
+      if (variableIssues.length > 0) {
+        const message = `运行参数校验失败：${variableIssues
+          .map((issue) =>
+            issue.reason === 'missing'
+              ? `变量「${issue.key}」缺少必填值`
+              : `变量「${issue.key}」类型不匹配`,
+          )
+          .join('；')}`
+        throw new MockHttpError(422, 'variable_validation_failed', message, { variables: variableIssues })
+      }
+      const rec = createRunRecord(state, job, mode, triggerType, mergedParams, { definition, revisionNo })
       advanceRun(rec, Date.now())
       emitRunUpdated(rec)
       addAudit(state, user.username, 'run.start', `作业 ${code}`, { summary: `${mode === 'test' ? '测试' : '真实'}运行 #${rec.runSeq}` })
@@ -4530,6 +4709,71 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
 }
 
 /* ------------------------------- 安装拦截器 ------------------------------- */
+
+/** 仅供单元测试：读取作业详情（含归一化后的 variableDefs）。 */
+export function getMockJobDetailForTesting(jobCode: string): JobDetail {
+  return jobDetail(stateRef, findJob(stateRef, jobCode))
+}
+
+/** 仅供单元测试：保存草稿（等价 PUT /api/jobs/:code，仅更新草稿不改修订）。 */
+export function updateMockJobDraftForTesting(jobCode: string, patch: Partial<JobDraft>): JobDetail {
+  const job = findJob(stateRef, jobCode)
+  job.draft = ensureValidDraft({ ...job.draft, ...patch })
+  job.updatedAt = iso(Date.now())
+  return jobDetail(stateRef, job)
+}
+
+/** 仅供单元测试：校验草稿（等价 POST /api/jobs/:code/validate，返回 issues）。 */
+export function validateMockJobForTesting(jobCode: string, patch: Partial<JobDraft> = {}): Issue[] {
+  const job = findJob(stateRef, jobCode)
+  const draft = ensureValidDraft({ ...job.draft, ...patch })
+  return validateDraft(stateRef, draft)
+}
+
+/** 仅供单元测试：启动运行（等价 POST /api/jobs/:code/runs，含 defaultParams 合并与变量运行时校验）。 */
+export function startMockRunForTesting(
+  jobCode: string,
+  input: { mode?: RunMode; params?: Record<string, unknown> } = {},
+): RunDetail {
+  const job = findJob(stateRef, jobCode)
+  const mode: RunMode = input.mode === 'real' ? 'real' : 'test'
+  const params =
+    input.params && typeof input.params === 'object' && !Array.isArray(input.params)
+      ? input.params
+      : {}
+  let definition = job.draft
+  let revisionNo: number | null = null
+  let triggerType: TriggerType = 'manual_test'
+  if (mode === 'real') {
+    const rev = latestRevision(job)
+    if (!rev) throw new MockHttpError(409, 'revision_missing', '还没有发布过，暂时不能正式运行。请先在编辑器中发布。')
+    definition = rev.definition
+    revisionNo = rev.revNo
+    triggerType = 'manual_real'
+  }
+  const mergedParams = {
+    ...clone(
+      definition.defaultParams && typeof definition.defaultParams === 'object' && !Array.isArray(definition.defaultParams)
+        ? definition.defaultParams
+        : {},
+    ),
+    ...params,
+  }
+  const variableIssues = validateRuntimeVariables(definition, mergedParams)
+  if (variableIssues.length > 0) {
+    const message = `运行参数校验失败：${variableIssues
+      .map((issue) =>
+        issue.reason === 'missing'
+          ? `变量「${issue.key}」缺少必填值`
+          : `变量「${issue.key}」类型不匹配`,
+      )
+      .join('；')}`
+    throw new MockHttpError(422, 'variable_validation_failed', message, { variables: variableIssues })
+  }
+  const rec = createRunRecord(stateRef, job, mode, triggerType, mergedParams, { definition, revisionNo })
+  advanceRun(rec, Date.now())
+  return runDetail(rec)
+}
 
 /** 仅供单元测试/审查读取当前演示插件列表（内置 + 外部，深拷贝）；mock 模块不进入生产构建。 */
 export function getMockPluginsForTesting(): PluginInfo[] {

@@ -51,6 +51,12 @@ import {
   safeJsonParse,
   stableStringify,
 } from './util.js'
+import {
+  assertVariableValues,
+  maskSecretParams,
+  maskSecretsInText,
+  secretLogValues,
+} from './variable-defs.js'
 
 interface RunRow {
   job_code: string
@@ -445,6 +451,11 @@ export class Runner implements RunnerService {
       'SELECT * FROM node_runs WHERE job_code = ? AND run_seq = ? ORDER BY ordinal ASC',
       [row.job_code, row.run_seq],
     )
+    const rawParams = safeJsonParse<Record<string, unknown>>(row.params_json, {})
+    const variableDefs = safeJsonParse<{ variableDefs?: unknown }>(row.definition_json, {}).variableDefs
+    // External reads never expose secret variable values; execution uses the raw params_json row.
+    const params =
+      Array.isArray(variableDefs) && variableDefs.length > 0 ? maskSecretParams(variableDefs, rawParams) : rawParams
     return {
       jobCode: row.job_code,
       runSeq: Number(row.run_seq),
@@ -460,7 +471,7 @@ export class Runner implements RunnerService {
       parentJobCode: row.parent_job_code ?? null,
       parentRunSeq: row.parent_run_seq === null || row.parent_run_seq === undefined ? null : Number(row.parent_run_seq),
       parentNodeKey: row.parent_node_key ?? null,
-      params: safeJsonParse<Record<string, unknown>>(row.params_json, {}),
+      params,
       nodes: nodeRows.map((n) => this.nodeRunFromRow(n)),
     }
   }
@@ -897,6 +908,7 @@ export class Runner implements RunnerService {
     }
 
     const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...(input.params ?? {}) }
+    assertVariableValues(definition.variableDefs, mergedParams)
     if (input.signal?.aborted) {
       throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
     }
@@ -922,7 +934,15 @@ export class Runner implements RunnerService {
       actor: input.actor ?? null,
       action: 'run.start',
       target: `${jobCode}/${runSeq}`,
-      details: { jobCode, runSeq, mode, triggerType, revisionNo, params: mergedParams, ...this.parentDetails(origin) },
+      details: {
+        jobCode,
+        runSeq,
+        mode,
+        triggerType,
+        revisionNo,
+        params: maskSecretParams(definition.variableDefs, mergedParams),
+        ...this.parentDetails(origin),
+      },
     })
     this.publishRunUpdated(jobCode, runSeq)
     if (startNow) this.launch(jobCode, runSeq)
@@ -1072,6 +1092,7 @@ export class Runner implements RunnerService {
 
     const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
     const params = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
+    const logSecrets = secretLogValues(definition.variableDefs, params)
     const mode: RunMode = runRow.mode
     const nodesByKey = new Map<string, NodeSpec>(definition.graph.nodes.map((n) => [n.nodeKey, n]))
     const nodeKeys = new Set<string>(nodesByKey.keys())
@@ -1155,7 +1176,8 @@ export class Runner implements RunnerService {
     }
 
     const appendLog = (state: NodeState, line: string): void => {
-      const text = line.length > 8000 ? `${line.slice(0, 8000)}…` : line
+      const masked = logSecrets.length > 0 ? maskSecretsInText(line, logSecrets) : line
+      const text = masked.length > 8000 ? `${masked.slice(0, 8000)}…` : masked
       state.logs.push(text)
       if (state.logs.length > this.logLineLimit) state.logs.splice(0, state.logs.length - this.logLineLimit)
       this.db.run('UPDATE node_runs SET logs_json = ? WHERE job_code = ? AND run_seq = ? AND node_key = ?', [
@@ -1604,7 +1626,8 @@ export class Runner implements RunnerService {
               startedMs: Date.now(),
             }
             const hookAppend = (line: string): void => {
-              const text = line.length > 8000 ? `${line.slice(0, 8000)}…` : line
+              const masked = logSecrets.length > 0 ? maskSecretsInText(line, logSecrets) : line
+              const text = masked.length > 8000 ? `${masked.slice(0, 8000)}…` : masked
               hookState.logs.push(text)
               this.deps.events.publish('log', { jobCode, runSeq, nodeKey: hookKey, line: text })
             }
@@ -1844,6 +1867,7 @@ export class Runner implements RunnerService {
     const reuse = stableStringify(priorDefinition) === stableStringify(definition)
     const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
     const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams }
+    assertVariableValues(definition.variableDefs, mergedParams)
     const startNow = this.checkConcurrency(jobCode, definition)
     const created = this.insertRun('retry', {
       jobCode,
@@ -1959,6 +1983,7 @@ export class Runner implements RunnerService {
     const reuse = stableStringify(priorDefinition) === stableStringify(definition)
     const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
     const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams, ...overrideParams }
+    assertVariableValues(definition.variableDefs, mergedParams)
     const overrideKeys = Object.keys(overrideParams)
     const startNow = this.checkConcurrency(jobCode, definition)
     const created = this.insertRun('retry', {

@@ -24,7 +24,7 @@
 
 ## 测试文件索引
 
-最近验证计数：**26 个契约文件 + 6 个插件文件 + 3 个迁移文件 + 1 个工具文件 = 36 个独立测试文件**；**12 个 E2E spec = 36 条用例**（全部公开用例通过、无跳过）。带尾斜杠的独立命令报告 **35 passed / 1 skipped 文件（36）**、**207 passed / 1 skipped 用例（208）**；唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 总计 **108 passed / 2 skipped 文件（110）**、**847 passed / 2 skipped 用例（849）**——第二个跳过文件是 env-gated 的 `plugins/feishu/tests/live.test.ts`（`EPS_FEISHU_LIVE_TEST=1`）。包测试包含 `packages/core/tests`（9 文件 / 80 用例）与 `apps/web/tests` Web 单测（20 文件 / 190 用例；以 `apps/web/DESIGN.md` 为准）。
+最近验证计数：**26 个契约文件 + 6 个插件文件 + 3 个迁移文件 + 1 个工具文件 = 36 个独立测试文件**；**12 个 E2E spec = 36 条用例**（全部公开用例通过、无跳过）。带尾斜杠的独立命令报告 **35 passed / 1 skipped 文件（36）**、**207 passed / 1 skipped 用例（208）**；唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 总计 **110 passed / 2 skipped 文件（112）**、**869 passed / 2 skipped 用例（871）**——第二个跳过文件是 env-gated 的 `plugins/feishu/tests/live.test.ts`（`EPS_FEISHU_LIVE_TEST=1`）。包测试包含 `packages/core/tests`（10 文件 / 89 用例）与 `apps/web/tests` Web 单测（21 文件 / 201 用例；以 `apps/web/DESIGN.md` 为准）。
 
 **契约（`tests/contract/`，26 个文件）**
 
@@ -88,7 +88,7 @@ pnpm exec vitest run tests/contract/ tests/plugins/ tests/migration/ tests/tools
 
 说明：
 
-- 最近验证计数：**35 passed / 1 skipped 文件（36），207 passed / 1 skipped 用例（208）**。只跑 `tests/` 请用带斜杠的路径（`tests/contract/ tests/plugins/ tests/migration/ tests/tools/`）；不带斜杠时 `tests/plugins` 子串还会命中 `apps/web/tests/plugins.test.ts`（24 条 web 单测）。唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 还包含各包与插件测试，报告 **108 passed / 2 skipped 文件（110）、847 passed / 2 skipped 用例（849）**，其中 `plugins/feishu/tests/live.test.ts` 由 `EPS_FEISHU_LIVE_TEST=1` 门控，默认跳过。
+- 最近验证计数：**35 passed / 1 skipped 文件（36），207 passed / 1 skipped 用例（208）**。只跑 `tests/` 请用带斜杠的路径（`tests/contract/ tests/plugins/ tests/migration/ tests/tools/`）；不带斜杠时 `tests/plugins` 子串还会命中 `apps/web/tests/plugins.test.ts`（24 条 web 单测）。唯一跳过为未设置 `EPS_MIGRATION_EXPORT_DIR` 时的 `tests/migration/private-rehearsal.test.ts`。根 `vitest run` 还包含各包与插件测试，报告 **110 passed / 2 skipped 文件（112）、869 passed / 2 skipped 用例（871）**，其中 `plugins/feishu/tests/live.test.ts` 由 `EPS_FEISHU_LIVE_TEST=1` 门控，默认跳过。
 - 输出计数包含被跳过的私有迁移演练（未设置环境变量时 `skipped`）以及由环境变量门控的真实飞书测试（未设置 `EPS_FEISHU_LIVE_TEST=1` 时跳过）。
 - 测试失败信息会带实际 HTTP 状态/响应体或子进程日志；`waitFor` 超时会打印最后观察值。
 - 运行期使用短轮询（80–120ms）与短间隔（1s interval），单个测试通常 < 10s；超时上限 30–90s。

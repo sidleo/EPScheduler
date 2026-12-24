@@ -99,6 +99,8 @@ export interface JobDraft {
   schedule: ScheduleSpec
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
+  /** Optional job-level variable metadata describing entries in defaultParams / runtime params. */
+  variableDefs?: JobVariableDef[]
   retryNum: number
   nodeTimeoutSeconds: number
   runTimeoutSeconds: number
@@ -107,6 +109,17 @@ export interface JobDraft {
     edges: EdgeSpec[]
     hooks: HookSpec[]
   }
+}
+
+export type JobVariableType = 'string' | 'number' | 'boolean' | 'json'
+
+/** Metadata for one job-level variable; actual values still live in defaultParams / run params. */
+export interface JobVariableDef {
+  key: string
+  type: JobVariableType
+  required?: boolean
+  secret?: boolean
+  description?: string
 }
 
 export interface JobSummary {

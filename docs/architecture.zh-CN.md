@@ -46,6 +46,29 @@
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
 节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；scheduler 无路由，plugins 仅元数据）。
 
+### 作业变量与敏感值掩码
+
+`JobDraft.variableDefs?: JobVariableDef[]` 声明作业级变量（`key`、`type`
+`string|number|boolean|json`，可选 `required`、`secret`、`description`），值仍保存在
+`defaultParams` 与运行时参数中；声明变量可以不设默认值。`normalizeForComparison`
+把缺失的 `variableDefs` 归一化为 `[]`，因此旧草稿与旧修订不会变为 dirty；该字段保存在
+现有草稿/修订 JSON 与 YAML 导出中（无数据库迁移）。`Graph.validate` 校验定义结构、
+key 格式（`^[A-Za-z_][A-Za-z0-9_]*$`）、重复、保留名（内置变量、`params`/`run`/`_eps`
+与节点键）、支持类型、布尔/字符串元数据，以及严格的默认值类型，报告
+`invalid_variable_*`、`duplicate_variable_key` 与 `reserved_variable_key`；发布时以 422
+`validation_failed` 拒绝。已声明的 key 即使没有默认值也算已定义，可被
+`${params.key}` / `${key}` 引用；未声明引用仍报告 `unknown_variable`。运行时
+`startRun`、`retryFailed` 与 `rerunFromNode` 按有效定义校验合并后的参数，失败时在创建
+运行或审计前返回 422 `variable_validation_failed`，`details.variables` 为
+`[{key, reason: "missing" | "invalid_type"}]`。
+
+敏感变量（`secret: true`）的存在值在读取面上替换为 `'***'`：`RunDetail`/`getRun`
+params、`run.updated` SSE params、节点日志文本（`getNodeLog` 与 log SSE 行擦除敏感字符串/
+数字值）、`run.start` 审计 params，以及 API 返回的批量运行记录。执行与内部重试/重跑/
+批量运行状态保留原始值。这不是通用防泄漏机制：作业草稿、修订与 YAML 导出中的
+`defaultParams` 仍为明文，节点 `output` 也不会自动掩码——不要把真实凭据设为默认值或写入
+输出，应在运行时传入。
+
 ## 内置插件
 
 组装根通过 `ctx.plugins.registerBuiltin(input)` 在内存中注册内置插件：`input` 为
@@ -172,7 +195,9 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 批量运行记录丢失。API 路径与标识仍为 `/api/backfills*` 与 `backfill.*`。告警数据也位于外部：`GET /api/alerts` 读取 watchdog 状态文件
 （`EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`）及同目录
 `acks.json`，确认记录通过同目录临时文件与原子重命名合并写入。API 绝不修改 watchdog
-状态文件，也不新增数据库迁移。
+状态文件，也不新增数据库迁移。作业变量同样不新增表或迁移：`variableDefs` 保存在现有
+草稿/修订 JSON 与 YAML 中，旧数据归一化为 `[]`；`defaultParams` 的值（包括 `secret`
+变量的默认值）在这些位置仍为明文。
 
 扩展是作为 `ctx.extensions` 提供的内存态注册表：活动插件以其运行时身份
 （`config.epsPlugin`）注册 Web 页面、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
@@ -267,6 +292,13 @@ failed/disabled；
 - plugins：`/plugins`（导航，order 40，仅 admin，只读内置）；
 - admin：`/settings`（导航「设置」，order 50，所有已登录角色可用，可停用；内部页面 id 仍为
   `system`，组件 `web:system`，SPA 路径 `/settings`；页内系统分区仍仅 admin 可见）。
+
+作业编辑器的作业设置把**作业变量**以行式管理（变量名、类型、默认值或不设默认值、必填、
+敏感、说明），覆盖 `variableDefs` 中声明的变量；没有定义的旧 `defaultParams` 按值推断类型
+显示为行，并在未编辑时原样保留。变量选择器列出全部已声明变量（含无默认值的声明），并
+标注类型/必填/敏感/说明（不预览敏感默认值）。运行弹窗仍以 JSON 编辑本次运行参数
+（本次运行参数（高级）），对已声明的敏感变量默认预填 `***`，未修改的 `***` 在提交时省略，
+由后端使用已保存默认值或旧值。
 
 导航顺序为作业 10、运行历史 20、批量运行 22、告警中心 24、节点目录 30、文件管理 35、
 插件 40、设置 50，其后是外部 iframe 页面（1000+）。导航可见性与路由守卫依据 `GET /api/plugins` 中内置插件的 `enabled`/`status`

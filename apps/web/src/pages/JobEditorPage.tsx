@@ -42,6 +42,7 @@ import {
   validateNewEdge,
 } from '../utils/graph'
 import { cloneJson } from '../utils/schema'
+import { withJobVariableDefaults } from '../utils/jobVariables'
 import { FlowCanvas } from './editor/FlowCanvas'
 import { NodePalette } from './editor/NodePalette'
 import { Inspector } from './editor/Inspector'
@@ -160,8 +161,9 @@ export function JobEditorPage() {
     if (loadedCodeRef.current === code) return
     loadedCodeRef.current = code
     setServerJob(data)
-    setDraft(cloneJson(data.draft))
-    setBaseline(JSON.stringify(data.draft))
+    const nextDraft = withJobVariableDefaults(cloneJson(data.draft))
+    setDraft(nextDraft)
+    setBaseline(JSON.stringify(nextDraft))
   }, [jobRes.data, code])
 
   // 新建作业模式（/jobs/new）：不请求后端，初始化一份本地空白草稿；保存时创建作业并跳转到 /jobs/:code
@@ -180,6 +182,7 @@ export function JobEditorPage() {
       schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
       concurrency: { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
       defaultParams: {},
+      variableDefs: [],
       retryNum: 0,
       nodeTimeoutSeconds: 300,
       runTimeoutSeconds: 3600,
@@ -235,7 +238,7 @@ export function JobEditorPage() {
 
   const handleSettingsInvalid = useCallback((invalid: boolean) => {
     setSettingsError(
-      invalid ? '运行参数、动作或运行时间格式有误，请先修正。' : null,
+      invalid ? '作业变量、动作或运行时间格式有误，请先修正。' : null,
     )
   }, [])
 
@@ -269,8 +272,9 @@ export function JobEditorPage() {
           })
           const resp = await api.updateJob(newCode, finalDraft)
           setServerJob(resp)
-          setDraft(cloneJson(resp.draft))
-          setBaseline(JSON.stringify(resp.draft))
+          const nextDraft = withJobVariableDefaults(cloneJson(resp.draft))
+          setDraft(nextDraft)
+          setBaseline(JSON.stringify(nextDraft))
           allowLeaveRef.current = true
           if (!opts.silent) message.success('草稿已保存')
           navigate(`/jobs/${encodeURIComponent(newCode)}`, { replace: true })
@@ -278,8 +282,9 @@ export function JobEditorPage() {
         }
         const resp = await api.updateJob(code, currentDraft)
         setServerJob(resp)
-        setDraft(cloneJson(resp.draft))
-        setBaseline(JSON.stringify(resp.draft))
+        const nextDraft = withJobVariableDefaults(cloneJson(resp.draft))
+        setDraft(nextDraft)
+        setBaseline(JSON.stringify(nextDraft))
         if (!opts.silent) message.success('草稿已保存')
         return resp
       } catch (err) {
@@ -806,6 +811,7 @@ export function JobEditorPage() {
       const settingsFields = [
         'name',
         'defaultParams',
+        'variableDefs',
         'schedule',
         'concurrency',
         'retryNum',
@@ -816,7 +822,9 @@ export function JobEditorPage() {
       if (
         issue.scope === 'schedule' ||
         issue.scope === 'hook' ||
-        settingsFields.some((p) => field === p || field.startsWith(`${p}.`))
+        settingsFields.some(
+          (p) => field === p || field.startsWith(`${p}.`) || field.startsWith(`${p}[`),
+        )
       ) {
         setInspectorTab('settings')
         if (!wide) setInspectorOpen(true)
@@ -845,8 +853,9 @@ export function JobEditorPage() {
           try {
             const resp = await api.rollbackJob(code, revNo)
             setServerJob(resp)
-            setDraft(cloneJson(resp.draft))
-            setBaseline(JSON.stringify(resp.draft))
+            const nextDraft = withJobVariableDefaults(cloneJson(resp.draft))
+            setDraft(nextDraft)
+            setBaseline(JSON.stringify(nextDraft))
             setIssues(null)
             setSelectedNodeKey(null)
             setSelectedEdgeId(null)
@@ -1013,6 +1022,7 @@ export function JobEditorPage() {
       onIssueClick={handleIssueClick}
       settingsContent={
         <JobSettingsForm
+          key={serverJob.code}
           draft={draft}
           nodeTypes={nodeTypes}
           readOnly={!canEdit}
@@ -1281,6 +1291,7 @@ export function JobEditorPage() {
         jobName={draft.name || code}
         mode={runModal ?? 'test'}
         initialParams={draft.defaultParams}
+        initialVariableDefs={draft.variableDefs}
         beforeRun={runModal === 'test' ? beforeRun : undefined}
         returnFocusTestId={runModal === 'real' ? 'editor-run-real' : 'editor-run-test'}
         onClose={() => setRunModal(null)}

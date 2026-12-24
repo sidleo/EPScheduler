@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef } from 'react'
-import { AutoComplete, Button, DatePicker, Input, InputNumber, Select, Segmented, Switch } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AutoComplete, Button, Checkbox, DatePicker, Input, InputNumber, Select, Segmented, Switch } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import type { HookEvent, HookSpec, JobDraft, NodeTypeInfo, ScheduleKind, ScheduleSpec } from '../../api/types'
+import type { HookEvent, HookSpec, JobDraft, JobVariableType, NodeTypeInfo, ScheduleKind, ScheduleSpec } from '../../api/types'
 import { InfoTip } from '../../components/InfoTip'
 import { JsonField } from '../../components/JsonField'
 import { isPlainObject, formatInterval, scheduleSummary } from '../../utils/format'
@@ -13,6 +13,15 @@ import {
   previewCronRuns,
   validateCronExpression,
 } from '../../utils/cron'
+import {
+  buildVariableRows,
+  defaultValueForType,
+  newVariableRow,
+  serializeJobVariables,
+  validateVariableRows,
+  VARIABLE_TYPE_OPTIONS,
+  type JobVariableRow,
+} from '../../utils/jobVariables'
 
 export interface JobSettingsFormProps {
   draft: JobDraft
@@ -130,6 +139,64 @@ export function JobSettingsForm({
   const updateHook = (index: number, partial: Partial<HookSpec>): void => {
     const next = hooks.map((hook, i) => (i === index ? { ...hook, ...partial } : hook))
     updateHooks(next)
+  }
+
+  /* ------------------------------ 作业变量 ------------------------------ */
+  const [variableRows, setVariableRows] = useState<JobVariableRow[]>(() => buildVariableRows(draft))
+  const lastCommittedVariablesRef = useRef(
+    JSON.stringify({
+      defaultParams: draft.defaultParams ?? {},
+      variableDefs: draft.variableDefs ?? [],
+    }),
+  )
+  const variableErrors = useMemo(
+    () => validateVariableRows(variableRows, { reservedKeys: draft.graph.nodes.map((n) => n.nodeKey) }),
+    [variableRows, draft.graph.nodes],
+  )
+  const variablesInvalid = Object.keys(variableErrors).length > 0
+
+  useEffect(() => {
+    reportInvalid('jobVariables', variablesInvalid)
+    return () => reportInvalid('jobVariables', false)
+  }, [variablesInvalid, reportInvalid])
+
+  // 外部草稿变化（保存返回/回滚修订/切换作业）时同步变量行；自身提交的回写不重置本地行。
+  useEffect(() => {
+    const incoming = JSON.stringify({
+      defaultParams: draft.defaultParams ?? {},
+      variableDefs: draft.variableDefs ?? [],
+    })
+    if (incoming === lastCommittedVariablesRef.current) return
+    lastCommittedVariablesRef.current = incoming
+    setVariableRows(buildVariableRows(draft))
+  }, [draft.defaultParams, draft.variableDefs])
+
+  const commitVariableRows = (next: JobVariableRow[]): void => {
+    setVariableRows(next)
+    const serialized = serializeJobVariables(next)
+    const commit = {
+      defaultParams: serialized.defaultParams,
+      variableDefs: serialized.variableDefs,
+    }
+    lastCommittedVariablesRef.current = JSON.stringify(commit)
+    patch(commit)
+  }
+  const updateVariableRow = (index: number, partial: Partial<JobVariableRow>): void => {
+    const next = variableRows.map((row, i) =>
+      i === index ? { ...row, ...partial, declared: true } : row,
+    )
+    commitVariableRows(next)
+  }
+  const addVariableRow = (): void => {
+    setVariableRows([...variableRows, newVariableRow()])
+  }
+  const removeVariableRow = (index: number): void => {
+    // 索引会前移，清掉 JSON 校验状态后由仍挂载的 JsonField 重新上报
+    invalidKeysRef.current = new Set(
+      [...invalidKeysRef.current].filter((key) => !key.startsWith('variable-json-')),
+    )
+    onInvalidRef.current(invalidKeysRef.current.size > 0)
+    commitVariableRows(variableRows.filter((_, i) => i !== index))
   }
 
   const hookTypeOptions = nodeTypes.map((t) => ({
@@ -586,26 +653,233 @@ export function JobSettingsForm({
         </div>
       </section>
 
-      <section className="settings-section" aria-label="运行参数">
+      <section className="settings-section" aria-label="作业变量" data-testid="settings-variables-section">
         <div className="settings-section__head">
-          <h2 className="settings-section__title">运行参数（高级）</h2>
+          <h2 className="settings-section__title">作业变量</h2>
           <InfoTip
-            label="运行参数"
-            help="键值对 JSON；可在启动运行时的弹窗中临时修改。"
+            label="作业变量"
+            testId="settings-variables-help"
+            help="声明作业变量（名称、类型、必填/敏感、说明）并设置默认值；在节点配置中用 ${params.变量名} 引用。没有默认值的变量在运行前传入；敏感变量在运行弹窗中默认以 *** 显示，不修改时不会提交明文。"
           />
         </div>
-        <JsonField
-          id="settings-default-params"
-          value={draft.defaultParams}
-          onChange={(value) => patch({ defaultParams: isPlainObject(value) ? value : {} })}
-          onInvalidChange={(invalid) => reportInvalid('defaultParams', invalid)}
-          requireObject
-          rows={5}
-          disabled={readOnly}
-          testId="settings-default-params"
-          ariaLabel="运行参数（高级）"
-          placeholder='例如 {"bizDate": "2026-12-21", "region": "全部"}'
-        />
+        <p className="settings-section__desc">
+          旧的运行参数会自动显示为变量并按值推断类型；可用 ${'${params.变量名}'} 或 ${'${变量名}'} 引用。
+          敏感变量的默认值仍明文保存在作业草稿与修订中，真实密钥建议不设默认值、在运行时输入。
+        </p>
+        {variableRows.length === 0 ? (
+          <p className="hint-text variables-empty" data-testid="settings-variables-empty">
+            尚未声明变量。旧的运行参数会自动显示在这里。
+          </p>
+        ) : (
+          <div className="variable-list" data-testid="settings-variables">
+            {variableRows.map((row, index) => {
+              const error = variableErrors[index]
+              const keyErrorId = `settings-variable-key-error-${index}`
+              const valueErrorId = `settings-variable-value-error-${index}`
+              return (
+                <div className="variable-row" key={index} data-testid={`settings-variable-row-${index}`}>
+                  <div className="variable-row__head">
+                    <div className="variable-row__title">
+                      <span>变量 {index + 1}</span>
+                      {!row.declared && <span className="variable-picker__tag">旧参数</span>}
+                    </div>
+                    {!readOnly && (
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        onClick={() => removeVariableRow(index)}
+                        aria-label={`删除变量 ${row.key || index + 1}`}
+                        data-testid={`settings-variable-remove-${index}`}
+                      >
+                        删除
+                      </Button>
+                    )}
+                  </div>
+                  <div className="variable-row__grid">
+                    <div className="variable-row__field">
+                      <label className="variable-row__field-label" htmlFor={`settings-variable-key-${index}`}>
+                        变量名
+                      </label>
+                      <Input
+                        id={`settings-variable-key-${index}`}
+                        value={row.key}
+                        onChange={(e) => updateVariableRow(index, { key: e.target.value })}
+                        disabled={readOnly}
+                        placeholder="例如 api_key"
+                        spellCheck={false}
+                        className="mono-input"
+                        status={error?.key ? 'error' : undefined}
+                        aria-invalid={error?.key ? true : undefined}
+                        aria-describedby={error?.key ? keyErrorId : undefined}
+                        data-testid={`settings-variable-key-${index}`}
+                      />
+                    </div>
+                    <div className="variable-row__field">
+                      <label className="variable-row__field-label" htmlFor={`settings-variable-type-${index}`}>
+                        类型
+                      </label>
+                      <Select<JobVariableType>
+                        id={`settings-variable-type-${index}`}
+                        className="full-width"
+                        value={row.type}
+                        onChange={(type) =>
+                          updateVariableRow(index, {
+                            type,
+                            value: row.hasDefault ? defaultValueForType(type) : undefined,
+                          })
+                        }
+                        disabled={readOnly}
+                        options={VARIABLE_TYPE_OPTIONS}
+                        data-testid={`settings-variable-type-${index}`}
+                      />
+                    </div>
+                    <div className="variable-row__field variable-row__field--wide">
+                      <label className="variable-row__field-label" htmlFor={`settings-variable-default-${index}`}>
+                        默认值
+                      </label>
+                      <div className="variable-row__default">
+                        {row.hasDefault ? (
+                          row.type === 'string' ? (
+                            row.secret ? (
+                              <Input.Password
+                                id={`settings-variable-default-${index}`}
+                                value={typeof row.value === 'string' ? row.value : ''}
+                                onChange={(e) => updateVariableRow(index, { value: e.target.value })}
+                                disabled={readOnly}
+                                placeholder="敏感默认值"
+                                autoComplete="new-password"
+                                visibilityToggle={false}
+                                data-testid={`settings-variable-default-${index}`}
+                              />
+                            ) : (
+                              <Input
+                                id={`settings-variable-default-${index}`}
+                                value={typeof row.value === 'string' ? row.value : ''}
+                                onChange={(e) => updateVariableRow(index, { value: e.target.value })}
+                                disabled={readOnly}
+                                placeholder="默认字符串"
+                                data-testid={`settings-variable-default-${index}`}
+                              />
+                            )
+                          ) : row.type === 'number' ? (
+                            <InputNumber<number>
+                              id={`settings-variable-default-${index}`}
+                              className="full-width"
+                              value={typeof row.value === 'number' ? row.value : null}
+                              onChange={(value) =>
+                                updateVariableRow(index, { value: typeof value === 'number' ? value : null })
+                              }
+                              disabled={readOnly}
+                              placeholder="默认数字"
+                              data-testid={`settings-variable-default-${index}`}
+                            />
+                          ) : row.type === 'boolean' ? (
+                            <Switch
+                              id={`settings-variable-default-${index}`}
+                              checked={row.value === true}
+                              onChange={(checked) => updateVariableRow(index, { value: checked })}
+                              disabled={readOnly}
+                              data-testid={`settings-variable-default-${index}`}
+                            />
+                          ) : (
+                            <JsonField
+                              id={`settings-variable-default-${index}`}
+                              value={row.value}
+                              onChange={(value) => updateVariableRow(index, { value })}
+                              onInvalidChange={(invalid) => reportInvalid(`variable-json-${index}`, invalid)}
+                              rows={3}
+                              disabled={readOnly}
+                              testId={`settings-variable-default-${index}`}
+                              ariaLabel={`变量 ${row.key || index + 1} 的默认值（JSON）`}
+                              placeholder='例如 {"region": "全部"} 或 ["a", "b"]'
+                              ariaInvalid={error?.value ? true : undefined}
+                              ariaDescribedBy={error?.value ? valueErrorId : undefined}
+                            />
+                          )
+                        ) : (
+                          <span className="hint-text" data-testid={`settings-variable-no-default-hint-${index}`}>
+                            不设默认值，运行时传入；必填时未传会校验失败。
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="variable-row__field variable-row__field--wide">
+                      <label className="variable-row__field-label" htmlFor={`settings-variable-description-${index}`}>
+                        说明
+                      </label>
+                      <Input
+                        id={`settings-variable-description-${index}`}
+                        value={row.description}
+                        onChange={(e) => updateVariableRow(index, { description: e.target.value })}
+                        disabled={readOnly}
+                        placeholder="可选：这个变量的用途或取值说明"
+                        maxLength={200}
+                        data-testid={`settings-variable-description-${index}`}
+                      />
+                    </div>
+                  </div>
+                  {error?.key && (
+                    <p className="field-error" id={keyErrorId} role="alert" data-testid={`settings-variable-key-error-${index}`}>
+                      {error.key}
+                    </p>
+                  )}
+                  {error?.value && (
+                    <p className="field-error" id={valueErrorId} role="alert" data-testid={`settings-variable-value-error-${index}`}>
+                      {error.value}
+                    </p>
+                  )}
+                  <div className="variable-row__toggles">
+                    <Checkbox
+                      checked={!row.hasDefault}
+                      onChange={(e) =>
+                        updateVariableRow(
+                          index,
+                          e.target.checked
+                            ? { hasDefault: false, value: undefined }
+                            : { hasDefault: true, value: defaultValueForType(row.type) },
+                        )
+                      }
+                      disabled={readOnly}
+                      data-testid={`settings-variable-no-default-${index}`}
+                    >
+                      不设默认值
+                    </Checkbox>
+                    <Checkbox
+                      checked={row.required}
+                      onChange={(e) => updateVariableRow(index, { required: e.target.checked })}
+                      disabled={readOnly}
+                      data-testid={`settings-variable-required-${index}`}
+                    >
+                      必填
+                    </Checkbox>
+                    <Checkbox
+                      checked={row.secret}
+                      onChange={(e) => updateVariableRow(index, { secret: e.target.checked })}
+                      disabled={readOnly}
+                      data-testid={`settings-variable-secret-${index}`}
+                    >
+                      敏感（运行弹窗掩码显示）
+                    </Checkbox>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {!readOnly && (
+          <div className="variable-actions">
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={addVariableRow}
+              data-testid="settings-add-variable"
+            >
+              添加变量
+            </Button>
+          </div>
+        )}
       </section>
 
       <section className="settings-section" aria-label="完成后动作">

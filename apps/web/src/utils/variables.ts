@@ -1,15 +1,23 @@
-import type { EdgeSpec, JobDraft, NodeSpec, NodeTypeInfo } from '../api/types'
+import type { EdgeSpec, JobDraft, JobVariableType, NodeSpec, NodeTypeInfo } from '../api/types'
+import { inferVariableType, isValidVariableKey, previewVariableDefault } from './jobVariables'
 
 export interface VariableOption {
   /** Reference without the surrounding `${...}`, e.g. `p0.data.date`. */
   ref: string
   label: string
   hint?: string
+  /** 作业变量元数据（仅 params.* 选项携带；敏感变量不携带默认值预览） */
+  type?: JobVariableType
+  description?: string
+  required?: boolean
+  secret?: boolean
+  hasDefault?: boolean
 }
 
 export interface VariableGroup {
   id: string
   label: string
+  tag?: string
   options: VariableOption[]
 }
 
@@ -111,15 +119,67 @@ export function buildVariableGroups(
     groups.push({ id: `node:${key}`, label: `上游节点 · ${title}（${key}）`, options })
   }
 
-  const paramKeys = Object.keys(draft.defaultParams ?? {}).filter((key) => SAFE_SEGMENT.test(key))
-  if (paramKeys.length > 0) {
+  const defaults =
+    draft.defaultParams && typeof draft.defaultParams === 'object' ? draft.defaultParams : {}
+  const defs = Array.isArray(draft.variableDefs) ? draft.variableDefs : []
+  const seenParamKeys = new Set<string>()
+  const paramOptions: VariableOption[] = [{ ref: 'params', label: '全部作业参数' }]
+
+  // 先按 variableDefs 声明顺序：声明但无默认值的变量也要出现在选择器中。
+  for (const def of defs) {
+    if (!def || typeof def.key !== 'string') continue
+    const key = def.key
+    if (!isValidVariableKey(key) || !SAFE_SEGMENT.test(key) || seenParamKeys.has(key)) continue
+    seenParamKeys.add(key)
+    const hasDefault = Object.prototype.hasOwnProperty.call(defaults, key) && defaults[key] !== undefined
+    const value = defaults[key]
+    const type: JobVariableType =
+      def.type === 'string' || def.type === 'number' || def.type === 'boolean' || def.type === 'json'
+        ? def.type
+        : hasDefault
+          ? inferVariableType(value)
+          : 'string'
+    const secret = def.secret === true
+    const description = typeof def.description === 'string' && def.description.trim() ? def.description.trim() : undefined
+    paramOptions.push({
+      ref: `params.${key}`,
+      label: key,
+      type,
+      ...(description ? { description } : {}),
+      required: def.required === true,
+      secret,
+      hasDefault,
+      hint: hasDefault
+        ? secret
+          ? '已设置默认值（敏感值不显示）'
+          : `默认值：${previewVariableDefault(value)}`
+        : '无默认值，运行时传入',
+    })
+  }
+
+  // 再补旧 defaultParams 中未声明的 key（按值推断类型）；不丢失嵌套 JSON 值。
+  for (const key of Object.keys(defaults)) {
+    if (!SAFE_SEGMENT.test(key) || seenParamKeys.has(key)) continue
+    seenParamKeys.add(key)
+    const value = defaults[key]
+    if (value === undefined) continue
+    paramOptions.push({
+      ref: `params.${key}`,
+      label: key,
+      type: inferVariableType(value),
+      required: false,
+      secret: false,
+      hasDefault: true,
+      hint: `默认值：${previewVariableDefault(value)}`,
+    })
+  }
+
+  if (paramOptions.length > 1) {
     groups.push({
       id: 'params',
-      label: '作业参数',
-      options: [
-        { ref: 'params', label: '全部作业参数' },
-        ...paramKeys.map((key) => ({ ref: `params.${key}`, label: key })),
-      ],
+      label: '作业变量',
+      tag: '作业变量',
+      options: paramOptions,
     })
   }
 

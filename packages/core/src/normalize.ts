@@ -3,6 +3,7 @@ import type {
   EdgeSpec,
   HookSpec,
   JobDraft,
+  JobVariableDef,
   NodeSpec,
   ScheduleSpec,
 } from '@epscheduler/sdk'
@@ -150,6 +151,27 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
   if (src.defaultParams !== undefined) {
     if (!isPlainObject(src.defaultParams)) err('defaultParams', 'defaultParams must be an object')
     else defaultParams = JSON.parse(JSON.stringify(src.defaultParams)) as Record<string, unknown>
+  }
+  // Old drafts/revisions have no variableDefs: default to [] so comparisons stay symmetric and
+  // revisionDirty is never triggered by the field's introduction. Semantic problems (wrong key,
+  // type, duplicates, conflicts, default value mismatch) are reported by graph.validate; entries
+  // are only cleaned to their known fields so invalid values remain visible to validation.
+  let variableDefs: JobVariableDef[] = []
+  if (src.variableDefs !== undefined) {
+    if (!Array.isArray(src.variableDefs)) {
+      variableDefs = src.variableDefs as unknown as JobVariableDef[]
+    } else {
+      variableDefs = src.variableDefs.map((raw) => {
+        if (!isPlainObject(raw)) return raw as unknown as JobVariableDef
+        const cleaned: Record<string, unknown> = {}
+        if (raw.key !== undefined) cleaned.key = raw.key
+        if (raw.type !== undefined) cleaned.type = raw.type
+        cleaned.required = raw.required === undefined ? false : raw.required
+        cleaned.secret = raw.secret === undefined ? false : raw.secret
+        if (raw.description !== undefined) cleaned.description = raw.description
+        return cleaned as unknown as JobVariableDef
+      })
+    }
   }
   const scalar = (field: 'retryNum' | 'nodeTimeoutSeconds' | 'runTimeoutSeconds', fallback: number): number => {
     const v = src[field]
@@ -301,6 +323,7 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
       schedule,
       concurrency,
       defaultParams,
+      variableDefs,
       retryNum,
       nodeTimeoutSeconds,
       runTimeoutSeconds,

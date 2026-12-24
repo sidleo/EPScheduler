@@ -97,10 +97,21 @@ export interface JobDraft {
   schedule: ScheduleSpec
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
+  variableDefs?: JobVariableDef[]
   retryNum: number
   nodeTimeoutSeconds: number
   runTimeoutSeconds: number
   graph: { nodes: NodeSpec[]; edges: EdgeSpec[]; hooks: HookSpec[] }
+}
+
+export type JobVariableType = 'string' | 'number' | 'boolean' | 'json'
+
+export interface JobVariableDef {
+  key: string
+  type: JobVariableType
+  required?: boolean
+  secret?: boolean
+  description?: string
 }
 
 export interface JobSummary {

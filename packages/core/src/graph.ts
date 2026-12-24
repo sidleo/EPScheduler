@@ -18,6 +18,12 @@ import {
   conditionReferences,
   scanTemplates,
 } from './variables.js'
+import {
+  JOB_VARIABLE_TYPE_SET,
+  RESERVED_VARIABLE_NAMES,
+  VARIABLE_KEY_RE,
+  variableValueMatchesType,
+} from './variable-defs.js'
 import { isPlainObject } from './util.js'
 
 const NODE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
@@ -239,6 +245,89 @@ export class Graph implements GraphService {
       outDegree.set(n.nodeKey, 0)
     }
 
+    // --- job-level variable definitions -----------------------------------
+    const declaredParams = new Set<string>()
+    const rawVariableDefs: unknown = (draft as { variableDefs?: unknown }).variableDefs
+    if (rawVariableDefs !== undefined) {
+      if (!Array.isArray(rawVariableDefs)) {
+        add('error', 'invalid_variable_defs', 'variableDefs must be an array', { scope: 'graph', field: 'variableDefs' })
+      } else {
+        const allGraphNodeKeys = new Set<string>()
+        for (const n of graphNodes) if (n && typeof n.nodeKey === 'string') allGraphNodeKeys.add(n.nodeKey)
+        const seenVariableKeys = new Set<string>()
+        rawVariableDefs.forEach((raw, index) => {
+          const prefix = `variableDefs[${index}]`
+          if (!isPlainObject(raw)) {
+            add('error', 'invalid_variable_def', `${prefix} must be an object`, { scope: 'graph', field: prefix })
+            return
+          }
+          const key = raw.key
+          let keyValid = false
+          if (typeof key !== 'string' || !VARIABLE_KEY_RE.test(key)) {
+            add('error', 'invalid_variable_key', `${prefix}.key must match ${VARIABLE_KEY_RE.source} (got ${JSON.stringify(key)})`, {
+              scope: 'graph',
+              field: `${prefix}.key`,
+            })
+          } else {
+            keyValid = true
+            declaredParams.add(key)
+            if (seenVariableKeys.has(key)) {
+              add('error', 'duplicate_variable_key', `Duplicate variable key "${key}"`, { scope: 'graph', field: `${prefix}.key` })
+            } else {
+              seenVariableKeys.add(key)
+            }
+            if (BUILTIN_NAMES_SET.has(key) || RESERVED_VARIABLE_NAMES.has(key) || allGraphNodeKeys.has(key)) {
+              const conflict = BUILTIN_NAMES_SET.has(key)
+                ? 'a built-in variable'
+                : RESERVED_VARIABLE_NAMES.has(key)
+                  ? 'a reserved name'
+                  : `node key "${key}"`
+              add('error', 'reserved_variable_key', `Variable key "${key}" conflicts with ${conflict}`, {
+                scope: 'graph',
+                field: `${prefix}.key`,
+              })
+            }
+          }
+          const type = raw.type
+          let typeValid = false
+          if (typeof type !== 'string' || !JOB_VARIABLE_TYPE_SET.has(type)) {
+            add('error', 'invalid_variable_type', `${prefix}.type must be one of string, number, boolean, json`, {
+              scope: 'graph',
+              field: `${prefix}.type`,
+            })
+          } else {
+            typeValid = true
+          }
+          if (raw.required !== undefined && typeof raw.required !== 'boolean') {
+            add('error', 'invalid_variable_required', `${prefix}.required must be a boolean`, {
+              scope: 'graph',
+              field: `${prefix}.required`,
+            })
+          }
+          if (raw.secret !== undefined && typeof raw.secret !== 'boolean') {
+            add('error', 'invalid_variable_secret', `${prefix}.secret must be a boolean`, {
+              scope: 'graph',
+              field: `${prefix}.secret`,
+            })
+          }
+          if (raw.description !== undefined && typeof raw.description !== 'string') {
+            add('error', 'invalid_variable_description', `${prefix}.description must be a string`, {
+              scope: 'graph',
+              field: `${prefix}.description`,
+            })
+          }
+          if (keyValid && typeValid && Object.prototype.hasOwnProperty.call(defaultParams, key as string)) {
+            if (!variableValueMatchesType(type as string, defaultParams[key as string])) {
+              add('error', 'invalid_variable_default', `Default value for variable "${key as string}" must match type "${type as string}"`, {
+                scope: 'graph',
+                field: `defaultParams.${key as string}`,
+              })
+            }
+          }
+        })
+      }
+    }
+
     const providerChecked = new Set<string>()
     for (const n of graphNodes) {
       const def = n && typeof n.typeCode === 'string' ? this.nodes.get(n.typeCode) : undefined
@@ -406,7 +495,7 @@ export class Graph implements GraphService {
       const allowed = new Set<string>(ancestors.get(e.fromNodeKey) ?? [])
       allowed.add(e.fromNodeKey)
       for (const ref of info.refs) {
-        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: allowed, selfKey: null, defaultParams })
+        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: allowed, selfKey: null, defaultParams, declaredParams })
         if (!check.ok) {
           add(
             'error',
@@ -432,7 +521,7 @@ export class Graph implements GraphService {
       }
       const allowed = ancestors.get(n.nodeKey) ?? new Set<string>()
       for (const ref of scan.refs) {
-        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: allowed, selfKey: n.nodeKey, defaultParams })
+        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: allowed, selfKey: n.nodeKey, defaultParams, declaredParams })
         if (!check.ok) {
           const code =
             check.problem === 'self' ? 'self_reference' : check.problem === 'not_upstream' ? 'variable_not_upstream' : 'unknown_variable'
@@ -503,7 +592,7 @@ export class Graph implements GraphService {
         add('error', 'template_syntax_error', `Hook ${field} config: ${e}`, { scope: 'hook', field: `${field}.config` })
       }
       for (const ref of scan.refs) {
-        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: null, selfKey: null, defaultParams })
+        const check = checkReference(ref, { allNodeKeys: nodeKeys, allowedNodes: null, selfKey: null, defaultParams, declaredParams })
         if (!check.ok) {
           add('error', 'unknown_variable', `Hook ${field} config: ${check.message ?? `variable "${ref}" is not available`}`, {
             scope: 'hook',

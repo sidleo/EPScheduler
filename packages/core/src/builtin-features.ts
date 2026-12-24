@@ -10,6 +10,7 @@ import type {
   RunnerService,
   BackfillService,
   BackfillRequest,
+  BackfillRecord,
 } from '@epscheduler/sdk'
 import { isPluginExtensionResponse } from '@epscheduler/sdk'
 import { assetsPlugin, type CodeAssetListResult, type CodeAssetReadResult, type CodeAssetWriteResult } from './assets.js'
@@ -21,6 +22,7 @@ import { processPlugin } from './process.js'
 import { runnerPlugin } from './runner.js'
 import { backfillPlugin } from './backfill.js'
 import { readAlertsView, resolveWatchdogStateFile, writeAlertAck } from './alerts.js'
+import { maskSecretParams } from './variable-defs.js'
 import { secretsPlugin } from './secrets.js'
 import { isPlainObject, parsePagination } from './util.js'
 
@@ -304,6 +306,12 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     const { register } = runtime
     const runner = runtime.getService<RunnerService>('runner')
     const backfill = runtime.getService<BackfillService>('backfill')
+    const jobsService = runtime.getOptionalService<JobsService>('jobs')
+    const maskBackfill = (record: BackfillRecord): BackfillRecord => {
+      const defs = jobsService?.get(record.jobCode)?.draft.variableDefs
+      if (!Array.isArray(defs) || defs.length === 0) return record
+      return { ...record, params: maskSecretParams(defs, record.params) }
+    }
     // --- runs ---------------------------------------------------------------
     register('POST', '/api/jobs/:code/runs', 'run', 201, async (c) => {
       const body = asObject(c.body)
@@ -398,16 +406,16 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     })
     register('POST', '/api/jobs/:code/backfill', 'run', 201, async (c) => {
       const body = asObject(c.body)
-      return backfill.create(c.params.code!, body as unknown as BackfillRequest, c.user!.username)
+      return maskBackfill(await backfill.create(c.params.code!, body as unknown as BackfillRequest, c.user!.username))
     })
-    register('GET', '/api/backfills', 'read', 200, () => ({ items: backfill.list() }))
+    register('GET', '/api/backfills', 'read', 200, () => ({ items: backfill.list().map(maskBackfill) }))
     register('GET', '/api/backfills/:id', 'read', 200, (c) => {
       const record = backfill.get(c.params.id!)
       if (!record) throw ERR.notFound(`Backfill "${c.params.id}" not found`, 'backfill_not_found')
-      return record
+      return maskBackfill(record)
     })
     register('POST', '/api/backfills/:id/cancel', 'run', 200, async (c) => {
-      return backfill.cancel(c.params.id!, c.user!.username)
+      return maskBackfill(await backfill.cancel(c.params.id!, c.user!.username))
     })
 
     // --- watchdog alerts ----------------------------------------------------

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Input } from 'antd'
 import { SearchOutlined } from '@ant-design/icons'
 import type { VariableGroup } from '../utils/variables'
+import { VARIABLE_TYPE_LABEL } from '../utils/jobVariables'
 
 export interface VariablePickerProps {
   groups: VariableGroup[]
@@ -51,7 +52,10 @@ export function VariablePicker({ groups, onPick }: VariablePickerProps) {
       <div className="variable-picker__list">
         {filtered.map((group) => (
           <div key={group.id} className="variable-picker__group" data-testid={`variable-group-${group.id}`}>
-            <div className="variable-picker__group-title">{group.label}</div>
+            <div className="variable-picker__group-title">
+              <span>{group.label}</span>
+              {group.tag && <span className="variable-picker__group-tag">{group.tag}</span>}
+            </div>
             {group.options.map((option) => (
               <button
                 key={option.ref}
@@ -60,7 +64,20 @@ export function VariablePicker({ groups, onPick }: VariablePickerProps) {
                 onClick={() => onPick(option.ref)}
                 data-testid={`variable-option-${option.ref}`}
               >
-                <span className="variable-picker__label">{option.label}</span>
+                <span className="variable-picker__option-main">
+                  <span className="variable-picker__option-head">
+                    <span className="variable-picker__label">{option.label}</span>
+                    <span className="variable-picker__tags">
+                      {option.type && (
+                        <span className="variable-picker__tag">{VARIABLE_TYPE_LABEL[option.type]}</span>
+                      )}
+                      {option.required && <span className="variable-picker__tag variable-picker__tag--required">必填</span>}
+                      {option.secret && <span className="variable-picker__tag variable-picker__tag--secret">敏感</span>}
+                    </span>
+                  </span>
+                  {option.description && <span className="variable-picker__desc">{option.description}</span>}
+                  {option.hint && <span className="variable-picker__meta">{option.hint}</span>}
+                </span>
                 <code className="variable-picker__ref">{`\${${option.ref}}`}</code>
               </button>
             ))}

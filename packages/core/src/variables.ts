@@ -271,6 +271,8 @@ export interface ReferenceCheckOptions {
   allowedNodes: ReadonlySet<string> | null
   selfKey?: string | null
   defaultParams: Record<string, unknown>
+  /** Variable keys declared in `variableDefs` (a key without a defaultParams entry is still defined). */
+  declaredParams?: ReadonlySet<string> | readonly string[]
 }
 
 export type ReferenceProblem = 'unknown' | 'self' | 'not_upstream'
@@ -286,11 +288,21 @@ export function checkReference(ref: string, opts: ReferenceCheckOptions): Refere
   const segments = ref.split('.')
   const first = segments[0]!
   const rest = segments.slice(1)
+  const isDeclared = (key: string): boolean => {
+    const declared = opts.declaredParams
+    if (!declared) return false
+    if (typeof (declared as ReadonlySet<string>).has === 'function') return (declared as ReadonlySet<string>).has(key)
+    return (declared as readonly string[]).includes(key)
+  }
 
   if (first === 'params') {
     if (rest.length === 0) return { ok: true, root: first }
     const r = lookupPath(opts.defaultParams, rest)
     if (!r.found) {
+      const rootKey = rest[0]
+      if (rootKey !== undefined && !Object.prototype.hasOwnProperty.call(opts.defaultParams, rootKey) && isDeclared(rootKey)) {
+        return { ok: true, root: first }
+      }
       return { ok: false, problem: 'unknown', root: first, message: `parameter "params.${rest.join('.')}" is not declared in defaultParams` }
     }
     return { ok: true, root: first }
@@ -320,6 +332,8 @@ export function checkReference(ref: string, opts: ReferenceCheckOptions): Refere
     }
     return { ok: true, root: first }
   }
+
+  if (isDeclared(first)) return { ok: true, root: first }
 
   return {
     ok: false,

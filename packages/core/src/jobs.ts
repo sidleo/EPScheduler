@@ -235,6 +235,7 @@ export class Jobs implements JobsService {
       schedule: { kind: 'manual', timezone: this.tz },
       concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 },
       defaultParams: {},
+      variableDefs: [],
       retryNum: 0,
       nodeTimeoutSeconds: 300,
       runTimeoutSeconds: 3600,
@@ -676,6 +677,7 @@ export class Jobs implements JobsService {
             schedule: this.mapLegacySchedule(job.schedule),
             concurrency: this.mapLegacyConcurrency(job.concurrency),
             defaultParams: job.default_params ?? job.defaultParams ?? {},
+            variableDefs: job.variable_defs ?? job.variableDefs ?? [],
             retryNum: job.retry_num ?? job.retryNum ?? 0,
             // Legacy ORM default for node_timeout_seconds is 0 (no timeout); new jobs still default to 300.
             nodeTimeoutSeconds: job.node_timeout_seconds ?? job.nodeTimeoutSeconds ?? 0,

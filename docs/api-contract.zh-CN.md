@@ -139,6 +139,16 @@ interface HookSpec {
   title?: string
 }
 
+type JobVariableType = "string" | "number" | "boolean" | "json"
+
+interface JobVariableDef {
+  key: string
+  type: JobVariableType
+  required?: boolean   // 默认 false
+  secret?: boolean     // 默认 false
+  description?: string
+}
+
 interface JobDraft {
   name: string
   description: string
@@ -148,6 +158,8 @@ interface JobDraft {
   schedule: ScheduleSpec
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
+  /** 可选的作业级变量元数据；值仍保存在 defaultParams / 运行参数中。 */
+  variableDefs?: JobVariableDef[]
   retryNum: number
   nodeTimeoutSeconds: number
   runTimeoutSeconds: number
@@ -229,6 +241,34 @@ interface Issue {
 
 用于 `revisionDirty` 的草稿比较基于归一化后的定义：缺失的可选字段等于其默认值。新增可选字段不得使已发布修订变为 dirty。
 
+### 作业变量
+
+作业变量只声明元数据，值仍保存在 `defaultParams` 与运行时 `params` 中，不搬移值。`variableDefs` 是可选字段：旧草稿与旧修订缺少该字段时归一化为 `[]`，保持可比较（不会变为 dirty），无需数据库迁移；YAML 导出/导入会保留 `variableDefs`（缺少该字段的旧 YAML 导入为 `[]`）。声明的变量可以不设默认值，`defaultParams` 仍是默认值来源。校验规则如下：
+
+- `key` 必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`；重复 key 被拒绝。以下保留名不能声明：内置变量（`date`、`sdate`、`yesterday`、`edate`、`today_dash`、`yyyymm`、`yyyy`、`mm`、`dd`、`now`、`ts`、`job_code`、`run_seq`、`trigger_type`）、命名空间 `params`、`run`、`_eps`，以及图中任意节点键。
+- `type` 必须是 `string`、`number`、`boolean` 或 `json`；`required` 与 `secret` 为可选布尔值；`description` 为可选字符串。
+- 存在 `defaultParams[key]` 时，其值必须严格匹配声明类型：`string` 要求字符串，`number` 要求有限数字，`boolean` 要求布尔值，`json` 接受任意 JSON 值（含 `null`、数组与对象）。不做隐式字符串/数字转换。
+- 引用仍使用 `${params.key}` 与 `${key}` 语法（可解析时支持嵌套路径）。已在 `variableDefs` 声明的 key 即使没有 `defaultParams` 条目也算已定义；引用未声明的参数/节点/内置变量仍在校验时报告 `unknown_variable`。
+
+校验在 `POST /api/jobs/:code/validate` 中报告以下 issue 错误码（scope 为 `graph`，`field` 指向出错位置）；发布时失败返回 422 `validation_failed` 与 `details.issues`：
+
+| issue 错误码 | 含义 | `field` |
+|---|---|---|
+| `invalid_variable_defs` | `variableDefs` 不是数组 | `variableDefs` |
+| `invalid_variable_def` | 条目不是对象 | `variableDefs[i]` |
+| `invalid_variable_key` | key 不符合允许格式 | `variableDefs[i].key` |
+| `duplicate_variable_key` | key 与前面的声明重复 | `variableDefs[i].key` |
+| `reserved_variable_key` | 与内置变量、保留命名空间或节点键冲突 | `variableDefs[i].key` |
+| `invalid_variable_type` | 不支持的类型 | `variableDefs[i].type` |
+| `invalid_variable_required` | `required` 不是布尔值 | `variableDefs[i].required` |
+| `invalid_variable_secret` | `secret` 不是布尔值 | `variableDefs[i].secret` |
+| `invalid_variable_description` | `description` 不是字符串 | `variableDefs[i].description` |
+| `invalid_variable_default` | 默认值与声明类型不匹配 | `defaultParams.<key>` |
+
+运行时校验：`startRun`（手动/cron/webhook/子作业）、`retryFailed` 与 `rerunFromNode` 先合并参数（`defaultParams ← 请求/旧运行/覆盖参数`，沿用现有重试/重跑合并规则），再按有效定义的 `variableDefs` 校验合并后的参数（test 运行使用当前草稿并先通过草稿校验；real 运行使用最新已发布的干净修订）。`required: true` 的变量缺失或为 `undefined` 时报告 `missing`；值存在但类型错误报告 `invalid_type`。失败返回 **422 `variable_validation_failed`**，`details: {variables: [{key, reason: "missing" | "invalid_type"}]}`，消息列出失败 key，并且不创建运行或 `run.start`/`run.retry`/`run.rerun` 审计记录。额外未声明参数仍允许传入；没有 `variableDefs` 的旧作业继续使用 `defaultParams` 运行。
+
+敏感变量掩码：对 `secret: true` 且存在值的变量，读取时把该值替换为字符串 `'***'`（不添加缺失键，不改变非敏感键）。掩码范围包括 `RunDetail`/`getRun` 的 `params`（含启动/停止/重试/重跑响应）、`run.updated` SSE 的 `params`、`GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` 与 `log` SSE 行（对日志文本中的敏感字符串/数字值做擦除；忽略空字符串、优先替换更长值）、`run.start` 审计的 `params`，以及 `POST /api/jobs/:code/backfill`、`GET /api/backfills`、`GET /api/backfills/:id`、`POST /api/backfills/:id/cancel` 返回的补数记录 `params`。执行与内部重试/重跑/批量运行逻辑保留内存/运行存储中的原始值。**限制：** `GET /api/jobs`、`GET /api/jobs/:code`、修订端点与 YAML 导出中的作业草稿/修订 `defaultParams` 仍为明文——不要把真实凭据设为敏感默认值，应在运行时传入。节点 `output` 不会自动掩码或脱敏，不要把密钥写入输出字段。
+
 ## 运行
 
 ```ts
@@ -267,6 +307,7 @@ type NodeStatus =
 - real 运行还会检查记录的 `hostVersion` 主版本。不同的主版本会以 `host_version_mismatch` 拒绝；minor/patch 差异允许，仅为可追溯性记录。
 - `retry-failed` 创建新的运行序号；不会修改旧运行。
 - 取消对进程内节点代码通过 `AbortSignal` 协作完成，对子进程节点会杀死进程树。启动时遗留为 `running`/`pending` 的运行会变为 `interrupted`。
+- 启动、重试与重跑在创建运行前按作业 `variableDefs` 校验合并后的参数；失败返回 422 `variable_validation_failed` 与 `details.variables`（见[作业变量](#作业变量)）。
 
 ```ts
 interface RunSummary {
@@ -366,6 +407,7 @@ interface BackfillRecord {
 - `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数为 `date`（`YYYYMMDD`）、`run_hhmm`（`HHMM`）、`run_ts`（`YYYYMMDDHHMM`）与 `run_date`（`YYYY-MM-DD`）。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义键覆盖注入键。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。
 - 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前（内存上限 50 条）。`GET /api/backfills/:id` → `BackfillRecord`，不存在或已被淘汰返回 404 `backfill_not_found`。
 - `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`。运行中的记录会请求取消、通过 runner 停止当前活动运行、把 `pending` 项标为 `cancelled`并等待执行循环结束，返回最终记录；取消已终态记录原样返回（幂等）。不存在返回 404 `backfill_not_found`。
+- 所有返回的批量运行记录都会把 `params` 中存在的敏感变量值掩码为 `'***'`（见[作业变量](#作业变量)）；执行内部使用原始值。
 - 审计：`backfill.start` target 为批量运行 id，details `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`；`backfill.cancel` target 为 id，details `{backfillId, jobCode, status}`。
 
 ## 告警
@@ -993,6 +1035,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。
 - **反向代理。** 仅当请求经由受信任的反向代理到达时才设置 `EPS_TRUST_PROXY=1`（或 Fastify 接受的受信任代理 CIDR/列表），以便登录节流与审计记录使用真实的客户端 IP。成功登录会清除该用户与来源 IP 的失败计数桶。
+- **作业变量敏感值。** `secret: true` 在运行 API/日志文本/`run.start` 审计/批量运行响应中把存在的敏感值掩码为 `'***'`，但作业草稿、修订与 YAML 导出中的 `defaultParams` 仍为明文，节点 `output` 也不会自动脱敏；不要把真实凭据放进默认值或输出，应在运行时传入。详见[作业变量](#作业变量)。
 - **子进程节点** 以服务账号与服务器环境运行。资产根目录与工作目录检查用于防止配置导致的意外路径逃逸；它们不是操作系统沙箱。
 
 ## 旧版兼容性

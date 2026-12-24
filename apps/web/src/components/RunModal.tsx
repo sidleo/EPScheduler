@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Modal } from 'antd'
 import { ExclamationCircleOutlined } from '@ant-design/icons'
 import { api, errorMessage } from '../api/client'
-import type { JobDetail, RunDetail, RunMode } from '../api/types'
+import type { JobDetail, JobVariableDef, RunDetail, RunMode } from '../api/types'
 import { formatJson, isPlainObject } from '../utils/format'
+import { maskSecretParams, submitParamsWithSecretMask } from '../utils/jobVariables'
 import { JsonField } from './JsonField'
 import { CodeBlock } from './CodeBlock'
 import { LoadingBlock } from './StateBlocks'
@@ -26,6 +27,8 @@ export interface RunModalProps {
   mode: RunMode
   /** 编辑器传入：优先使用当前草稿的 defaultParams */
   initialParams?: Record<string, unknown>
+  /** 编辑器传入：优先使用当前草稿的 variableDefs（决定敏感变量掩码）；否则用服务端返回的作业定义 */
+  initialVariableDefs?: JobVariableDef[]
   /** 编辑器传入：测试运行前自动保存草稿；返回 false 表示中止启动 */
   beforeRun?: () => Promise<boolean>
   /** 关闭后焦点返回的触发元素 data-testid（如 job-run-xxx / editor-run-real） */
@@ -44,6 +47,7 @@ export function RunModal({
   jobName,
   mode,
   initialParams,
+  initialVariableDefs,
   beforeRun,
   returnFocusTestId,
   onClose,
@@ -61,6 +65,10 @@ export function RunModal({
   const requestSeq = useRef(0)
   const returnFocusRef = useRef<string | undefined>(returnFocusTestId)
   returnFocusRef.current = returnFocusTestId
+  const initialParamsRef = useRef(initialParams)
+  initialParamsRef.current = initialParams
+  const initialVariableDefsRef = useRef(initialVariableDefs)
+  initialVariableDefsRef.current = initialVariableDefs
 
   const loadJob = useCallback(async () => {
     const seq = requestSeq.current + 1
@@ -72,15 +80,19 @@ export function RunModal({
       const detail = await api.getJob(jobCode)
       if (requestSeq.current !== seq) return
       setJob(detail)
-      const params = initialParams ?? detail.draft.defaultParams ?? {}
-      setParamsValue(isPlainObject(params) ? params : {})
+      const params = initialParamsRef.current ?? detail.draft.defaultParams ?? {}
+      const defs = initialVariableDefsRef.current ?? detail.draft.variableDefs ?? []
+      setParamsValue(maskSecretParams(isPlainObject(params) ? params : {}, defs))
     } catch (err) {
       if (requestSeq.current !== seq) return
       setJobError(err)
     } finally {
       if (requestSeq.current === seq) setLoadingJob(false)
     }
-  }, [jobCode, initialParams])
+  }, [jobCode])
+
+  const variableDefs = initialVariableDefs ?? job?.draft.variableDefs ?? []
+  const hasSecretVariable = variableDefs.some((def) => def && def.secret === true)
 
   useEffect(() => {
     if (!open) return
@@ -177,7 +189,8 @@ export function RunModal({
           return
         }
       }
-      const run = await api.startRun(jobCode, { mode, params: paramsValue })
+      const submittedParams = submitParamsWithSecretMask(paramsValue, variableDefs)
+      const run = await api.startRun(jobCode, { mode, params: submittedParams })
       message.success(mode === 'test' ? `已启动试运行 #${run.runSeq}` : `已启动正式运行 #${run.runSeq}`)
       onStarted(run)
     } catch (err) {
@@ -331,6 +344,11 @@ export function RunModal({
                 <p className="form-field__help">
                   默认来自作业设置，可临时修改；<code>{'{}'}</code> 表示不额外传参。
                 </p>
+                {hasSecretVariable && (
+                  <p className="form-field__help" data-testid="run-secret-mask-hint">
+                    敏感变量默认显示为 <code>***</code>：保持不变（含未修改的 <code>***</code>）时本次不会提交该变量，由后端使用已保存的默认值；手动输入新值才会提交新值。
+                  </p>
+                )}
               </div>
               {beforeRun && mode === 'test' && (
                 <p className="form-field__help">会先保存当前草稿。</p>

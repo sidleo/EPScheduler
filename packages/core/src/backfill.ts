@@ -16,6 +16,7 @@ import type {
 import { ERR, errorMessage } from './errors.js'
 import { isValidTimezone, zonedParts } from './time.js'
 import { isPlainObject, nowIso, safeJsonParse } from './util.js'
+import { maskSecretParams } from './variable-defs.js'
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const SLOT_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -181,6 +182,8 @@ export interface BackfillDeps {
 interface BackfillRunState {
   cancelRequested: boolean
   done: Promise<void>
+  /** Raw custom params used for execution; the public record exposes secret values as `***`. */
+  rawParams: Record<string, unknown>
 }
 
 /** In-memory backfill manager: plans/queries skipExisting, runs items serially, records last 50. */
@@ -196,11 +199,11 @@ export class Backfill implements BackfillService {
     return `bf-${Date.now().toString(36)}-${this.seq.toString(36)}`
   }
 
-  private requireJob(jobCode: string): { tz: string } {
+  private requireJob(jobCode: string): { tz: string; variableDefs: unknown } {
     const job = this.deps.jobs.get(jobCode)
     if (!job) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
     const tz = isValidTimezone(job.draft.schedule?.timezone) ? job.draft.schedule.timezone : 'UTC'
-    return { tz }
+    return { tz, variableDefs: job.draft.variableDefs }
   }
 
   /** Latest successful real run per (YYYYMMDD, HHMM), preferring params.date+run_hhmm then createdAt in job tz. */
@@ -268,7 +271,7 @@ export class Backfill implements BackfillService {
   }
 
   async create(jobCode: string, input: BackfillRequest, actor: string): Promise<BackfillRecord> {
-    const { tz } = this.requireJob(jobCode)
+    const { tz, variableDefs } = this.requireJob(jobCode)
     const req = normalizeRequest(input)
     const items: BackfillItem[] = this.buildItems(jobCode, req, tz)
     const record: BackfillRecord = {
@@ -278,7 +281,7 @@ export class Backfill implements BackfillService {
       actor,
       dates: req.dates,
       slots: req.slots,
-      params: req.params,
+      params: maskSecretParams(variableDefs, req.params),
       skipExisting: req.skipExisting,
       items,
       createdAt: nowIso(),
@@ -300,14 +303,14 @@ export class Backfill implements BackfillService {
         dates: record.dates,
         slots: record.slots,
         skipExisting: record.skipExisting,
-        paramsKeys: Object.keys(record.params),
+        paramsKeys: Object.keys(req.params),
         itemCount: record.items.length,
         pendingCount: record.items.filter((i) => i.status === 'pending').length,
         skippedCount: record.items.filter((i) => i.status === 'skipped').length,
         invalidCount: record.items.filter((i) => i.status === 'invalid').length,
       },
     })
-    const state: BackfillRunState = { cancelRequested: false, done: Promise.resolve() }
+    const state: BackfillRunState = { cancelRequested: false, done: Promise.resolve(), rawParams: req.params }
     this.states.set(record.id, state)
     state.done = this.run(record, state)
     return record
@@ -328,7 +331,7 @@ export class Backfill implements BackfillService {
         item.startedAt = nowIso()
         item.error = null
         try {
-          const params = buildBackfillParams(record.params, item.date, item.slot)
+          const params = buildBackfillParams(state.rawParams, item.date, item.slot)
           const detail = await this.deps.runner.startRun({
             jobCode: record.jobCode,
             mode: 'real' as RunMode,

@@ -195,6 +195,16 @@ interface HookSpec {
   title?: string
 }
 
+type JobVariableType = "string" | "number" | "boolean" | "json"
+
+interface JobVariableDef {
+  key: string
+  type: JobVariableType
+  required?: boolean   // default false
+  secret?: boolean     // default false
+  description?: string
+}
+
 interface JobDraft {
   name: string
   description: string
@@ -204,6 +214,8 @@ interface JobDraft {
   schedule: ScheduleSpec
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
+  /** Optional job-level variable metadata; values remain in defaultParams / run params. */
+  variableDefs?: JobVariableDef[]
   retryNum: number
   nodeTimeoutSeconds: number
   runTimeoutSeconds: number
@@ -310,6 +322,79 @@ Draft comparisons used for `revisionDirty` are against normalized definitions:
 missing optional fields equal their defaults. Adding a new optional field
 must not mark existing published revisions dirty.
 
+### Job variables
+
+Job variables declare metadata for values kept in `defaultParams` and runtime
+`params`; they do not move the values. `variableDefs` is optional: old drafts
+and revisions without it normalize to `[]` and stay comparable (not dirty),
+no database migration is needed, and YAML export/import round-trips
+`variableDefs` (legacy YAML without it imports as `[]`). A declared variable
+may omit its default value; `defaultParams` remains the source of defaults.
+`defaultParams` and `variableDefs` are validated as follows:
+
+- `key` must match `^[A-Za-z_][A-Za-z0-9_]*$`; duplicate keys are rejected.
+  Reserved names cannot be declared: built-in variables (`date`, `sdate`,
+  `yesterday`, `edate`, `today_dash`, `yyyymm`, `yyyy`, `mm`, `dd`, `now`,
+  `ts`, `job_code`, `run_seq`, `trigger_type`), namespaces `params`, `run`
+  and `_eps`, and every node key in the graph.
+- `type` must be `string`, `number`, `boolean` or `json`; `required` and
+  `secret` are optional booleans; `description` is an optional string.
+- A `defaultParams[key]` value, when present, must strictly match the declared
+  type: `string` requires a string, `number` a finite number, `boolean` a
+  boolean and `json` any JSON value (including `null`, arrays and objects).
+  No implicit string/number coercion is performed.
+- References keep the usual `${params.key}` and `${key}` syntax (including
+  nested paths where resolvable). A key declared in `variableDefs` counts as
+  defined even without a `defaultParams` entry; references to undeclared
+  parameters/nodes/built-ins still fail validation with `unknown_variable`.
+
+Validation reports these issue codes (scope `graph`; `field` points to the
+offending location) from `POST /api/jobs/:code/validate`, and publishing fails
+with 422 `validation_failed` and `details.issues`:
+
+| Issue code | Meaning | `field` |
+|---|---|---|
+| `invalid_variable_defs` | `variableDefs` is not an array | `variableDefs` |
+| `invalid_variable_def` | entry is not an object | `variableDefs[i]` |
+| `invalid_variable_key` | key fails the allowed pattern | `variableDefs[i].key` |
+| `duplicate_variable_key` | key repeats an earlier declaration | `variableDefs[i].key` |
+| `reserved_variable_key` | built-in, reserved namespace or node-key conflict | `variableDefs[i].key` |
+| `invalid_variable_type` | unsupported type | `variableDefs[i].type` |
+| `invalid_variable_required` | `required` is not a boolean | `variableDefs[i].required` |
+| `invalid_variable_secret` | `secret` is not a boolean | `variableDefs[i].secret` |
+| `invalid_variable_description` | `description` is not a string | `variableDefs[i].description` |
+| `invalid_variable_default` | default value does not match declared type | `defaultParams.<key>` |
+
+Runtime validation: `startRun` (manual/cron/webhook/subjob), `retryFailed` and
+`rerunFromNode` merge params first (`defaultParams <- request/prior/override
+params`, using the existing retry/rerun merge rules) and then validate the
+merged params against the effective definition's `variableDefs` (test runs use
+the current draft after draft validation; real runs use the latest clean
+published revision). Missing/undefined values for `required: true` variables
+report `missing`; present values of the wrong type report `invalid_type`.
+Failures return **422 `variable_validation_failed`** with
+`details: {variables: [{key, reason: "missing" | "invalid_type"}]}`, a message
+listing the failing keys, and no run or `run.start`/`run.retry`/`run.rerun`
+audit record is created. Extra undeclared params remain allowed, and legacy jobs
+with no `variableDefs` keep running with their `defaultParams`.
+
+Secret masking: for variables with `secret: true` and a present value, reads
+replace the value with the string `'***'` (absent keys are not added;
+non-secret keys are untouched). Masked surfaces are `RunDetail`/`getRun`
+`params` (including start/stop/retry/rerun responses), `run.updated` SSE
+`params`, `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` and `log` SSE
+lines (secret string/number values are scrubbed from logged text; empty
+strings are skipped, longer values first), `run.start` audit `params`, and
+backfill records returned by `POST /api/jobs/:code/backfill`,
+`GET /api/backfills`, `GET /api/backfills/:id` and
+`POST /api/backfills/:id/cancel` (their `params` values are masked). Execution
+and internal retry/rerun/backfill logic keep the raw values in memory/run
+storage. **Limits:** job drafts and revisions from `GET /api/jobs`,
+`GET /api/jobs/:code`, revisions endpoints and YAML export still expose
+`defaultParams` in plaintext — never store real credentials as sensitive
+defaults; pass them at runtime instead. Node `output` is not automatically
+masked or redacted; do not write secrets into output fields.
+
 ## Runs
 
 ```ts
@@ -391,6 +476,10 @@ Run definition rules:
 - Cancellation is cooperative for in-process node code via `AbortSignal` and
   kills the process tree for subprocess nodes. Runs left `running`/`pending`
   at startup become `interrupted`.
+- Run start, retry and rerun validate merged params against the job's
+  `variableDefs` before creating a run; failures return 422
+  `variable_validation_failed` with `details.variables` (see
+  [Job variables](#job-variables)).
 
 ```ts
 interface RunSummary {
@@ -530,6 +619,9 @@ interface BackfillRecord {
   marks pending items `cancelled`, waits for the loop to finish, and returns
   the final record; cancelling an already terminal record returns it unchanged
   (idempotent). Missing id returns 404 `backfill_not_found`.
+- All returned backfill records mask present secret variable values in
+  `params` as `'***'` (see [Job variables](#job-variables)); execution uses
+  the raw values internally.
 - Audits: `backfill.start` targets the backfill id with details `{backfillId,
   jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount,
   skippedCount, invalidCount}`; `backfill.cancel` targets the id with details
@@ -1544,6 +1636,12 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   accepted by Fastify) only when requests arrive through a trusted reverse
   proxy, so login throttling and audit records use the real client IP.
   Successful login clears that user's and source IP's failure buckets.
+- **Job variable secrets.** `secret: true` masks present secret values as
+  `'***'` in run APIs/log text/`run.start` audit/backfill responses, but
+  `defaultParams` in job drafts, revisions and YAML export remains plaintext
+  and node `output` is not automatically redacted; keep real credentials out
+  of defaults and outputs and pass them at runtime. See
+  [Job variables](#job-variables).
 - **Subprocess nodes** run under the server account with the server
   environment. The assets root and work directory checks prevent accidental
   path escapes by configuration; they are not an OS sandbox.

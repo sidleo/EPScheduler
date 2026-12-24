@@ -52,6 +52,36 @@ admin; code assets by assets; jobs, revisions, import and public webhooks by
 jobs; runs by runs; node catalog and runtime environments by catalog;
 scheduler has no routes and plugins is metadata-only).
 
+### Job variables and secret masking
+
+`JobDraft.variableDefs?: JobVariableDef[]` declares job-level variables
+(`key`, `type` `string|number|boolean|json`, optional `required`, `secret`,
+`description`) while values stay in `defaultParams` and runtime params. A
+declared variable may have no default. `normalizeForComparison` defaults a
+missing `variableDefs` to `[]`, so legacy drafts and revisions do not become
+dirty; the field lives in the existing draft/revision JSON and YAML export
+(no database migration). `Graph.validate` checks definition shape, key pattern
+(`^[A-Za-z_][A-Za-z0-9_]*$`), duplicates, reserved names (built-in variables,
+`params`/`run`/`_eps`, and node keys), supported types, boolean/string metadata
+and strict default-value types, reporting `invalid_variable_*`,
+`duplicate_variable_key` and `reserved_variable_key`; publish rejects them
+with 422 `validation_failed`. Declared keys count as defined for
+`${params.key}` / `${key}` references even without a default, while
+undeclared references still fail with `unknown_variable`. At runtime
+`startRun`, `retryFailed` and `rerunFromNode` validate merged params against
+the effective definition and return 422 `variable_validation_failed` with
+`details.variables: [{key, reason: "missing" | "invalid_type"}]` before
+creating a run or audit.
+
+Secret variables (`secret: true`) have present values replaced by `'***'` on
+read surfaces: `RunDetail`/`getRun` params, `run.updated` SSE params, node log
+text (`getNodeLog` and log SSE lines scrub secret strings/numbers), `run.start`
+audit params, and backfill records returned by the API. Execution and internal
+retry/rerun/backfill state retain raw values. This is not general data loss
+prevention: `defaultParams` in job drafts, revisions and YAML export stays
+plaintext, and node `output` is not automatically masked — do not store real
+credentials as defaults or in outputs; pass them at runtime.
+
 ## Built-in plugins
 
 The composition root registers built-ins in memory with
@@ -230,6 +260,10 @@ reads the watchdog state file (`EPS_WATCHDOG_STATE_FILE`, otherwise
 `<dataDir>/../watchdog/state.json`) and its sibling `acks.json`;
 acknowledgements are merged with a same-directory temp file and atomic rename.
 The API never modifies the watchdog state file and adds no schema migration.
+Job variables add no table or migration either: `variableDefs` is stored in
+the existing draft/revision JSON and YAML, with legacy rows normalizing to
+`[]`; `defaultParams` values (including defaults for `secret` variables) stay
+plaintext there.
 
 Extensions are an in-memory registry served as `ctx.extensions`: active
 plugins register Web pages, extension API routes, CLI commands, settings
@@ -362,6 +396,16 @@ Business pages are compiled React pages registered in
 - admin: `/settings` (navigation label 设置, order 50, all authenticated roles,
   disableable; internal page id `system`, component `web:system`, SPA path
   `/settings`; built-in system sections remain admin-only inside the page).
+
+In the job editor, job settings present **作业变量** as rows (key, type,
+default value or “no default”, required, secret, description) for variables
+declared in `variableDefs`; legacy `defaultParams` without definitions appear
+as rows with inferred types and are preserved until edited. The variable
+picker lists every declared variable, including declarations without defaults,
+with type/required/secret/description markers (never previewing a secret
+default). The run dialog edits runtime params as JSON (本次运行参数（高级）),
+pre-fills declared secret variables as `***`, and omits unchanged `***`
+entries on submit so the backend uses the stored default or previous value.
 
 Navigation order is jobs 10, runs 20, batch runs 22, alerts 24, catalog 30, files 35,
 plugins 40, settings 50, followed by external iframe pages (1000+). Navigation visibility and route

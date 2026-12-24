@@ -3776,6 +3776,165 @@ textarea.mono-input {
   font-weight: 600;
 }
 
+.variable-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.variable-row {
+  padding: 10px;
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.variable-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.variable-row__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.variable-row__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 10px;
+}
+
+.variable-row__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.variable-row__field--wide {
+  grid-column: 1 / -1;
+}
+
+.variable-row__field-label {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
+.variable-row__default {
+  min-width: 0;
+}
+
+.variable-row__toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+
+.variable-row__toggles .ant-checkbox-wrapper {
+  margin-inline-start: 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.variable-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.variables-empty {
+  margin: 8px 0 0;
+}
+
+.variable-picker__group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.variable-picker__group-tag,
+.variable-picker__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.variable-picker__option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.variable-picker__option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.variable-picker__tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.variable-picker__tag--secret {
+  color: var(--color-warning-text, var(--color-text));
+}
+
+.variable-picker__desc {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.variable-picker__meta {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.variable-picker__item {
+  align-items: flex-start;
+}
+
+@media (max-width: 640px) {
+  .variable-row__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ------------------------------ 运行详情 ------------------------------ */
 
 .run-title {

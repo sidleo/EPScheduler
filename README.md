@@ -109,6 +109,42 @@ See
 [docs/api-contract.md](docs/api-contract.md#online-code-editing) for the API,
 storage, migration and limits.
 
+The job editor's job settings include a **作业变量** row editor for
+`JobDraft.variableDefs`: each row declares a key (`^[A-Za-z_][A-Za-z0-9_]*$`,
+no duplicate, no built-in/reserved/node-key conflict), type
+(`string|number|boolean|json`), an optional default value, required, secret
+and description. Values remain in `defaultParams`; declarations may have no
+default, and old drafts/revisions without `variableDefs` normalize to `[]`
+(not dirty, no database migration; YAML export/import preserves the field).
+Legacy `defaultParams` entries without definitions are shown as inferred
+rows and kept unchanged until edited. References keep `${params.key}` and
+`${key}`; declared keys count as defined even without a default, while
+undeclared references fail with `unknown_variable`. `validate`/`publish`
+report `invalid_variable_defs`, `invalid_variable_def`, `invalid_variable_key`,
+`duplicate_variable_key`, `reserved_variable_key`, `invalid_variable_type`,
+`invalid_variable_required`, `invalid_variable_secret`,
+`invalid_variable_description` or `invalid_variable_default` (publish returns
+422 `validation_failed`). Start, retry-failed and node rerun validate merged
+params against the effective definition and return 422
+`variable_validation_failed` with `details.variables: [{key, reason:
+"missing" | "invalid_type"}]` before creating a run or audit. The variable
+picker lists all declared variables (including declarations without defaults)
+with type/required/secret/description markers and never previews secret
+defaults. The run dialog pre-fills declared secret variables as `***` and
+omits unchanged `***` entries on submit so stored defaults or previous values
+are used.
+
+Secret variables (`secret: true`) are shown as `'***'` in `RunDetail`/`getRun`
+params, `run.updated` SSE params, node logs/`getNodeLog` and log SSE lines,
+`run.start` audit params, and backfill records returned by the API; execution
+and internal retry/rerun/backfill state use raw values. **Do not store real
+credentials as defaults:** drafts, revisions and YAML export from
+`GET /api/jobs` still expose `defaultParams` in plaintext, and node `output` is
+not automatically redacted — pass secrets at runtime and keep them out of
+outputs. See
+[docs/api-contract.md](docs/api-contract.md#job-variables) for the full
+rules, error details and masking limits.
+
 The **运行历史** run detail page supports rerunning from a node
 (`POST /api/runs/:jobCode/:runSeq/rerun`): by default the node and all its
 downstream nodes run again, or only the selected node; optional parameter
