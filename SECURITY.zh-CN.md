@@ -16,7 +16,7 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 
 ## 插件扩展
 
-插件服务端代码在宿主进程内运行，安装后即受信任。插件还可以贡献同源 Web 页面、slot、服务端 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令（`/api/ext/cli/...`）以及由自身 Web 页面承载的设置分区。宿主认证每个请求、按路由声明的 capability 校验，并对 Cookie 认证的写请求要求 CSRF 头；Bearer 认证的写请求免 CSRF。插件 API 路由与 CLI 命令以插件的全部权限在宿主进程内执行。
+插件服务端代码在宿主进程内运行，安装后即受信任。外置插件源码不在本仓库中，而在独立仓库/目录（例如兄弟目录 `EPScheduler_feishu` 仓库）中维护；外置插件的运行时安装副本位于 `<EPS_DATA_DIR>/plugins/`（默认 `data/plugins/`，被 `.gitignore` 忽略，不入 Git）。所有已安装插件包都应按受信任的宿主代码对待。插件还可以贡献同源 Web 页面、slot、服务端 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令（`/api/ext/cli/...`）以及由自身 Web 页面承载的设置分区。宿主认证每个请求、按路由声明的 capability 校验，并对 Cookie 认证的写请求要求 CSRF 头；Bearer 认证的写请求免 CSRF。插件 API 路由与 CLI 命令以插件的全部权限在宿主进程内执行。
 
 服务端还提供十二个内置插件：general、nodes、assets、jobs、runs、backfill、alerts、scheduler、catalog、plugins、settings 与 admin。general 节点包由服务端直接加载；其余带组件的内置插件由插件管理器在进程内加载，plugins 与 settings 为 metadata-only 项（编译后的设置页归 settings 所有）。只有内置插件可以注册 `/api/*`（以及公共 `/webhook/*`）下的完整宿主路由；宿主按路由声明的 capability 与 CSRF 规则校验，显式声明为公开的 webhook 路由跳过认证。只读内置插件（general、nodes、plugins、settings）不可停用；可停用内置插件（assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`（migration v2）。停用会移除其宿主路由及其拥有的编译控制台页面，而内核与其他插件保持运行。`requires` 声明的依赖会阻止停用仍被依赖的插件（409 `plugin.required_by`）以及在缺少活动依赖时启用（409 `plugin.dependency_unavailable`），不会级联停用。
 

@@ -12,7 +12,7 @@
 
 - 通过旧版 YAML 导出格式迁移作业定义与修订；
 - 通过安装匹配的节点包迁移节点类型：通用节点随
-  `plugins/builtin/general` 提供，组织专属节点来自私有插件
+  `plugins/general` 提供，组织专属节点来自私有插件
   仓库，遵循相同的 `engines.epscheduler` / `apiVersion` 契约；
 - 将文件部署到 v1 主机上各用户的个人作用域 `EPS_ASSETS_DIR/users/<userId>/`
   以迁移作业代码与 SQL 资产（升级时，放在旧基础根目录下的所有普通文件会在启动时
@@ -92,14 +92,8 @@ v1 图校验器检查类型、schema、变量来源、
 `max_response_bytes`（默认 10,000,000，最大 500,000,000）会在 Content-Length
 或流式读取超过上限时中止响应并报错，而不是继续缓冲。
 
-`@epscheduler/plugin-feishu` 1.2.2 新增 `feishu.bitable_write`（支持全量/增量写入、
-行数断言、每批 500 条，以及只预览的测试通道），并为 `feishu.sheets` 与
-`feishu.bitable_read` 增加表格对象输出格式。`feishu.bitable_read` 还支持官方结构化
-`filter_conditions`（`[{field_name, operator, value}]`）配合 `filter_conjunction`
-（`and`/`or`，默认 `and`）；非空 `filter_conditions` 与旧版 `filter_formula` 互斥。
-`feishu.bitable_write` 在读取或修改目标表
-前拒绝非对象行、full 模式空 `rows`（除非显式 `allow_empty=true` 或 `expect_rows=0`）
-以及 incremental 模式更新键缺失/为空的行（校验、测试预览与真实运行一致）。
+外置插件在各自的独立仓库中开发和发布。外置飞书插件（含配置与节点说明）文档位于其独立仓库的
+README（例如兄弟目录 `EPScheduler_feishu` 仓库），其版本与节点文档不在本仓库维护。
 
 ## 运行历史模式兼容
 

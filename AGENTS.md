@@ -2,8 +2,8 @@
 
 ## 适用范围
 
-适用于整个仓库：pnpm workspace（`packages/*`、`apps/*`、`plugins/builtin/*`、
-`plugins/external/*`、`examples/*`）以及独立的 `tests/` 包。环境搭建与架构先读 `README.md`。
+适用于整个仓库：pnpm workspace（`packages/*`、`apps/*`、`plugins/*`、
+`examples/*`）以及独立的 `tests/` 包。环境搭建与架构先读 `README.md`。
 改动公共接口前先读 `docs/architecture.md`、`docs/api-contract.md`、
 `docs/plugin-spec.md` 与 `SECURITY.md`；涉及旧版兼容时读
 `docs/migration.md`。
@@ -12,12 +12,12 @@
 
 业务能力必须作为插件交付；目录、依赖和命名边界是硬约束，不能以「历史遗留」「先放 core 方便」为理由绕过。
 
-- **内置与外置分开目录**：`plugins/builtin/<name>` 放随服务端发布的内置插件（包名 `@epscheduler/plugin-<name>`）；`plugins/external/<name>` 放仓库内维护的外置/可安装插件。两者不得混放在同一层；`plugins/` 根下不再直接放插件包。
+- **仓库只含自身源码与内置插件**：当前仓库只包含 EPScheduler 自身源码与 `plugins/<name>` 下的内置插件包（包名 `@epscheduler/plugin-<name>`；共 10 个：general、nodes、assets、jobs、runs、backfill、alerts、scheduler、catalog、admin；`plugins`/`settings` metadata-only 项仅在 server manifest 声明）。`plugins/` 根下只有这些内置插件包，没有 `builtin`/`external` 子层。外置插件不在本仓库：源码在独立仓库/目录（例如兄弟目录 `../EPScheduler_feishu` 仓库）中维护，运行时安装副本在 `<EPS_DATA_DIR>/plugins/`（默认 `data/plugins/`；`data/` 已被 `.gitignore` 忽略，不进 Git）。禁止重新引入 `plugins/builtin`、`plugins/external`，或把外置插件源码、安装副本放入受版本控制目录。
 - **`packages/` 只放内核、公共库和工具**：仅 `core`、`sdk`、`plugin-tooling`。禁止在 `packages/` 新增 `plugin-*` 包或业务功能模块；禁止向 `core` 重新加入 `feature-*.ts`、`builtin-features.ts` 之类的内置业务实现。
 - **core 只留最小内核与无法插件化的基础服务**：新增业务路由、页面、调度、告警、密钥/触发 provider 或其他业务能力，一律放进对应插件包。插件包负责暴露/接线服务；新增实现前先证明它属于内核，并在架构文档写明边界。
-- **宿主壳不承载业务插件**：`apps/server` 只做组合根与装配；`apps/web` 只做控制台壳、宿主页面和扩展宿主，内置插件页面由对应 `plugins/builtin/*` 拥有，外部插件页面走 `registerWebPage`/iframe；`apps/cli/src/commands/` 只放 CLI 命令组，不称为插件包，服务端插件命令通过扩展运行时提供。
+- **宿主壳不承载业务插件**：`apps/server` 只做组合根与装配；`apps/web` 只做控制台壳、宿主页面和扩展宿主，内置插件页面由对应 `plugins/*` 拥有，外部插件页面走 `registerWebPage`/iframe；`apps/cli/src/commands/` 只放 CLI 命令组，不称为插件包，服务端插件命令通过扩展运行时提供。
 - **统一的插件契约**：内置与外置只按加载/发行方式区分，两者使用同一插件契约与清单，不制造第二套契约。`plugins`、`settings` 这类 metadata-only 内置项只在 server manifest 声明，不伪造空包。
-- **兼容层不等于新代码命名**：对外 API、旧 URL、既有包名和 testid 可保留兼容别名，但必须限制在明确标出的兼容层；新代码禁止沿用已淘汰的内部名字（`packages/plugin-*`、`packages/plugin-kit`、平铺 `plugins/<name>`、`apps/cli/src/plugins`、`pages/{editor,runs,plugins}`、`src/plugins`、`BackfillPage`、`SystemPage`、`web:system`）。
+- **兼容层不等于新代码命名**：对外 API、旧 URL、既有包名和 testid 可保留兼容别名，但必须限制在明确标出的兼容层；新代码禁止沿用已淘汰的内部名字（`packages/plugin-*`、`packages/plugin-kit`、`plugins/builtin`、`plugins/external`、`apps/cli/src/plugins`、`pages/{editor,runs,plugins}`、`src/plugins`、`BackfillPage`、`SystemPage`、`web:system`）。
 - **提交前自检**：新能力归哪个插件？有没有误改 `packages/` 或往 core 加业务？manifest、组件、slot、测试与双语文档是否同步？发现旧原则残留时先纠正结构，不要只改文档。
 
 ## 改动归属
@@ -28,13 +28,13 @@
 - `packages/core`：基础服务实现（存储、认证、图、执行器、资产、批量运行、告警、密钥与触发器运行时、插件与扩展运行时、API 内核）以及个人资源实现：`Assets`（按用户作用域 `assets/users/<userId>/`）、
   代码资产 API、legacy 资源迁移与 runner 执行身份。`apps/server` 是组合根；`apps/cli`
   是面向 agent 的 HTTP CLI（英文帮助、确定性 JSON、错误含状态/错误码/下一步提示）。admin 与
-  scheduler 插件实现位于 `plugins/builtin/admin`、`plugins/builtin/scheduler`。
+  scheduler 插件实现位于 `plugins/admin`、`plugins/scheduler`。
 - `packages/plugin-tooling`（`@epscheduler/plugin-tooling`）：插件清单/索引校验、安全打包与解压、作者测试辅助工具（helper
   当前不注入 `userAssets`/`userId`，见其 README）。
-- `plugins/builtin/general`：仓库内通用节点插件，13 个节点含 `general.code` / `general.script`
+- `plugins/general`：仓库内通用节点插件，13 个节点含 `general.code` / `general.script`
   （`language` 支持 `python` / `javascript` / `typescript`，带 `runtime`）；代码/脚本
   通过 `(ctx.userAssets ?? ctx.assets).resolve(...)` 解析个人文件，提供 `userAssets`
-  时缺失或不可用不得回退旧全局目录。`plugins/external/feishu`：仓库内飞书节点插件（4 节点）。
+  时缺失或不可用不得回退旧全局目录。外置飞书插件源码位于独立仓库（例如兄弟目录 `../EPScheduler_feishu`），不在本仓库。
 - `apps/web`：React 控制台。内置页面编译进 Web；外部插件的 Web 页面由插件提供静态资源，
   通过 `/ext/<pluginId>/<pageId>` 的 iframe 嵌入（设置页复用同一页面），因此浏览器确实会
   在 iframe 内加载插件提供的 JS。节点表单由 API 返回的 JSON Schema 驱动：`description`

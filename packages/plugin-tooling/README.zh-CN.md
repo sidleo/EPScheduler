@@ -25,7 +25,7 @@ eps-plugin-check tarball <file.tgz> [--sha256 <hex>] [--engine 1.0.0] [--json]
 # 校验发布目录/索引：索引结构 + 每个 tarball 摘要 + 清单一致性 + 缺失/未列出的 tarball
 eps-plugin-check index <eps-plugins.json|dir> [--engine 1.0.0] [--json]
 
-# 打包发布：发现插件包（根 package.json 带 epscheduler，或 plugins/builtin/*、plugins/external/* 下的插件包；同时兼容旧 packages/*、plugins/* 扫描）
+# 打包发布：发现插件包（根 package.json 带 epscheduler，或 plugins/* 下的插件包；同时兼容旧 packages/* 扫描）
 eps-plugin-pack --repo <dir> [--package <相对目录>]... --out <outDir> --release <name>
                 [--commit <40-hex>] [--engine 1.0.0] [--clean] [--json]
 ```
@@ -34,7 +34,7 @@ eps-plugin-pack --repo <dir> [--package <相对目录>]... --out <outDir> --rele
 
 - `--clean` 在全部包校验/打包成功之后，才删除输出目录中旧的 `*.tgz` 与 `eps-plugins.json`（不会动其他文件）。
 - 未传 `--commit` 时通过 `git -C <repo> rev-parse HEAD` 读取；非 git 目录必须显式传 40 位 commit。
-- 包发现先检查带 `epscheduler` 块的根清单；否则扫描 `plugins/builtin/*`、`plugins/external/*` 以及（兼容旧布局）`packages/*`、`plugins/*`，只保留 `package.json` 声明了 `epscheduler` 的目录（每个父目录内按名称排序）。
+- 包发现先检查带 `epscheduler` 块的根清单；否则扫描 `plugins/*`（规范布局）与 `packages/*`（旧布局兼容），只保留 `package.json` 声明了 `epscheduler` 的目录（每个父目录内按名称排序）。
 - 发布产物：`<scope-name>-<version>.tgz`（如 `@acme/eps-plugin-warehouse` → `acme-eps-plugin-warehouse-1.2.0.tgz`）与 `eps-plugins.json`。离线包/Release assets 就是“索引 + 索引列出的 tarball”。
 
 ## 库 API
@@ -126,10 +126,10 @@ createPluginTestHost(pluginExport, {
 - `dispose()`：执行 `ctx.effect`/`apply` 收集的清理函数，并检查是否有未注销的节点（`dispose-leak`）。
 - 配套工具：`createRecordingLogger()`、`createMemorySecrets(initial?)`、`createMockProcessService(handler?)`（记录调用并可自定义返回值）、`emptyProcessResult(overrides?)`、`createTestAssets(root?)`（`ctx.assets` 的内存替身，按宿主规则拒绝绝对路径/`..`/反斜杠）。
 
-> 该助手只填充旧版 `ctx.assets`（来自 `assets` 选项或 `createTestAssets()`），不会填充 `ctx.userAssets` 或 `ctx.userId`；读取 `ctx.userAssets ?? ctx.assets` 的节点在测试中因此使用传入的旧版测试资产。它是轻量替身，不替代真实 Cordis/宿主集成测试；测试真实 `inject` 与 fiber 卸载仍建议用 `cordis` 的 `Context`（`plugins/builtin/general/tests/plugin.test.ts` 有示例）。节点 `execute` 内不要自行按 mode 调用 `dryRun`——运行器会处理。
+> 该助手只填充旧版 `ctx.assets`（来自 `assets` 选项或 `createTestAssets()`），不会填充 `ctx.userAssets` 或 `ctx.userId`；读取 `ctx.userAssets ?? ctx.assets` 的节点在测试中因此使用传入的旧版测试资产。它是轻量替身，不替代真实 Cordis/宿主集成测试；测试真实 `inject` 与 fiber 卸载仍建议用 `cordis` 的 `Context`（`plugins/general/tests/plugin.test.ts` 有示例）。节点 `execute` 内不要自行按 mode 调用 `dryRun`——运行器会处理。
 
 ## 示例
 
 - [`examples/demo-plugin`](../../examples/demo-plugin/README.zh-CN.md)：单插件模板与构建脚本。
 - [`examples/multi-plugin-repo`](../../examples/multi-plugin-repo/README.zh-CN.md)：两个包共享一次发布的仓库夹具。
-- [`plugins/builtin/general`](../../plugins/builtin/general/README.zh-CN.md)：13 个通用节点的完整实现与测试。
+- [`plugins/general`](../../plugins/general/README.zh-CN.md)：13 个通用节点的完整实现与测试。

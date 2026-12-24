@@ -517,8 +517,8 @@ export function buildRelease(options: BuildReleaseOptions): BuiltRelease {
 }
 
 /**
- * Locate plugin packages in a repository: the root package, legacy `packages/*` / `plugins/*`
- * layouts, or the canonical `plugins/builtin/*` and `plugins/external/*` directories.
+ * Locate plugin packages in a repository: a single-package root, the canonical
+ * `plugins/*` layout, or the legacy `packages/*` compatibility layout.
  */
 export function discoverPluginPackages(repoDir: string): string[] {
   const root = resolve(repoDir)
@@ -530,7 +530,7 @@ export function discoverPluginPackages(repoDir: string): string[] {
     // Fall through to workspace-style discovery.
   }
   const discovered: string[] = []
-  for (const parent of ['packages', 'plugins', 'plugins/builtin', 'plugins/external']) {
+  for (const parent of ['plugins', 'packages']) {
     const parentDir = join(root, parent)
     let names: string[] = []
     try {

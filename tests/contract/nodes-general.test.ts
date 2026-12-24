@@ -1,5 +1,5 @@
 /**
- * 通用节点与 test/real 通道语义黑盒契约（plugins/builtin/general 节点定义 + docs/plugin-spec.md §5）：
+ * 通用节点与 test/real 通道语义黑盒契约（plugins/general 节点定义 + docs/plugin-spec.md §5）：
  * - general.command：test 通道默认 skip 只预览、不执行；real 非零退出不抛错（返回 returncode/success=false）；test_mode=run 时非零 → ok:false 节点失败
  * - general.code：资产目录模块；language 默认 python，可选 javascript/typescript；test_mode=check 只检查不执行；real 执行并返回输出；抛错 → 节点失败
  * - general.script：资产目录脚本；language 默认 python，可选 javascript/typescript（Node 24 transform）；test 通道默认 syntax_check 不执行；real 执行并解析 stdout JSON

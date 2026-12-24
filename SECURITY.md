@@ -39,6 +39,10 @@ validate URLs or store files, and the Web console renders only explicit
 ## Plugin extensions
 
 Plugin server code runs in the host process and is trusted once installed.
+External plugin source code is not stored in this repository; it lives in
+separate repositories/directories (for example the sibling `EPScheduler_feishu` repository). Installed copies of external plugins
+live under `<EPS_DATA_DIR>/plugins/` (default `data/plugins/`, git-ignored and
+not committed). Treat every installed plugin package as trusted host code.
 Plugins can also contribute same-origin Web pages, slots, server API routes
 (`/api/ext/api/<pluginId>/*`), CLI commands (`/api/ext/cli/...`) and settings
 sections backed by their Web pages. The host

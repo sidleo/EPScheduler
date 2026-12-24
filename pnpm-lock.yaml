@@ -49,34 +49,34 @@ importers:
         version: link:../../packages/core
       '@epscheduler/plugin-admin':
         specifier: workspace:*
-        version: link:../../plugins/builtin/admin
+        version: link:../../plugins/admin
       '@epscheduler/plugin-alerts':
         specifier: workspace:*
-        version: link:../../plugins/builtin/alerts
+        version: link:../../plugins/alerts
       '@epscheduler/plugin-assets':
         specifier: workspace:*
-        version: link:../../plugins/builtin/assets
+        version: link:../../plugins/assets
       '@epscheduler/plugin-backfill':
         specifier: workspace:*
-        version: link:../../plugins/builtin/backfill
+        version: link:../../plugins/backfill
       '@epscheduler/plugin-catalog':
         specifier: workspace:*
-        version: link:../../plugins/builtin/catalog
+        version: link:../../plugins/catalog
       '@epscheduler/plugin-general':
         specifier: workspace:*
-        version: link:../../plugins/builtin/general
+        version: link:../../plugins/general
       '@epscheduler/plugin-jobs':
         specifier: workspace:*
-        version: link:../../plugins/builtin/jobs
+        version: link:../../plugins/jobs
       '@epscheduler/plugin-nodes':
         specifier: workspace:*
-        version: link:../../plugins/builtin/nodes
+        version: link:../../plugins/nodes
       '@epscheduler/plugin-runs':
         specifier: workspace:*
-        version: link:../../plugins/builtin/runs
+        version: link:../../plugins/runs
       '@epscheduler/plugin-scheduler':
         specifier: workspace:*
-        version: link:../../plugins/builtin/scheduler
+        version: link:../../plugins/scheduler
       '@epscheduler/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -190,74 +190,74 @@ importers:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/admin:
+  plugins/admin:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/alerts:
+  plugins/alerts:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/assets:
+  plugins/assets:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/backfill:
+  plugins/backfill:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/catalog:
+  plugins/catalog:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/general:
+  plugins/general:
     devDependencies:
       '@epscheduler/plugin-tooling':
         specifier: workspace:*
-        version: link:../../../packages/plugin-tooling
+        version: link:../../packages/plugin-tooling
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
@@ -271,77 +271,56 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  plugins/builtin/jobs:
+  plugins/jobs:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/nodes:
+  plugins/nodes:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/runs:
+  plugins/runs:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
 
-  plugins/builtin/scheduler:
+  plugins/scheduler:
     dependencies:
       '@epscheduler/core':
         specifier: workspace:*
-        version: link:../../../packages/core
+        version: link:../../packages/core
       '@epscheduler/sdk':
         specifier: workspace:*
-        version: link:../../../packages/sdk
+        version: link:../../packages/sdk
       cordis:
         specifier: 4.0.0-rc.16
         version: 4.0.0-rc.16
       croner:
         specifier: ^9.1.0
         version: 9.1.0
-
-  plugins/external/feishu:
-    devDependencies:
-      '@epscheduler/plugin-tooling':
-        specifier: workspace:*
-        version: link:../../../packages/plugin-tooling
-      '@epscheduler/sdk':
-        specifier: workspace:*
-        version: link:../../../packages/sdk
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      cordis:
-        specifier: 4.0.0-rc.16
-        version: 4.0.0-rc.16
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
-      vitest:
-        specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
 packages:
 

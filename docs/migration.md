@@ -12,7 +12,7 @@ The migration moves:
 
 - job definitions and revisions through the legacy YAML export format;
 - node types by installing matching node packages: generic nodes ship in
-  `plugins/builtin/general`, organization-specific nodes come from a private plugin
+  `plugins/general`, organization-specific nodes come from a private plugin
   repository with the same `engines.epscheduler` / `apiVersion` contract;
 - job code and SQL assets by deploying files to each user's personal scope
   under `EPS_ASSETS_DIR/users/<userId>/` on the v1 host (on upgrade, all
@@ -99,17 +99,11 @@ plaintext tokens in headers; `max_response_bytes` (default 10,000,000, max
 500,000,000) aborts responses whose Content-Length or streamed body exceeds
 the limit instead of buffering them.
 
-`@epscheduler/plugin-feishu` 1.2.2 adds `feishu.bitable_write` (full or
-incremental table writes with row-count assertions, 500-record batches, and a
-preview-only test channel) and table output formats for `feishu.sheets` and
-`feishu.bitable_read`. `feishu.bitable_read` also supports official structured
-`filter_conditions` (`[{field_name, operator, value}]`) with
-`filter_conjunction` (`and`/`or`, default `and`); non-empty
-`filter_conditions` and legacy `filter_formula` are mutually exclusive.
-`feishu.bitable_write` rejects non-object rows, full-mode
-empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental rows
-with missing/empty update keys in validation, test previews and real runs
-before reading or modifying the target table.
+External plugins are developed and released from their own repositories. The
+external Feishu plugin (including setup and node documentation) is documented
+in its own repository README (for example the sibling `EPScheduler_feishu`
+repository); its version and node documentation is not maintained in this
+repository.
 
 ## Run history schema compatibility
 

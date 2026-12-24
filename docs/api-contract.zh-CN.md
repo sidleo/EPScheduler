@@ -538,8 +538,7 @@ interface NodeTypeInfo {
 Tooltip 展示；必填星号、校验错误与 loading 状态仍就地展示。`x-help` 是可操作的简洁
 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明。
 可选短 `placeholder` 提供就地示例（例如 URL、路径或标识符）。内置 Schema 已使用
-`x-help`（general 13 个节点共 99 处 [97 个定义处，code/script 共享的 language/runtime 提示各计一次]；`@epscheduler/plugin-feishu` 1.2.2 的 4 个节点共
-41 处）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
+`x-help`（general 13 个节点共 99 处 [97 个定义处，code/script 共享的 language/runtime 提示各计一次]）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
 JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与测试运行使用操作者，真实
 运行使用已发布修订的发布者，非真实用户操作者不存在该值）；执行上下文还接收可选的
 `userAssets`（有效个人资产作用域，见[代码资产](#代码资产)）。完整语义见

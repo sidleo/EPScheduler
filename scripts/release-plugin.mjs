@@ -2,9 +2,9 @@
 /**
  * Dependency-free plugin release pipeline for EPScheduler.
  *
- *   node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out dist-release/feishu
- *   node scripts/release-plugin.mjs --package plugins/external/feishu --check-only
- *   node scripts/release-plugin.mjs --package plugins/external/feishu --out /srv/eps-bundles/feishu --deploy \
+ *   node scripts/release-plugin.mjs --package plugins/my-plugin --release 1.2.2 --out dist-release/my-plugin
+ *   node scripts/release-plugin.mjs --package plugins/my-plugin --check-only
+ *   node scripts/release-plugin.mjs --package plugins/my-plugin --out /srv/eps-bundles/my-plugin --deploy \
  *     --server https://eps.example.com --token-file /secure/eps-token [--activate]
  *
  * The script validates the package manifest/README, checks that only the

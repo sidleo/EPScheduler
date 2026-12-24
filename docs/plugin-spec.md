@@ -62,31 +62,35 @@ web/                 # optional static pages for extension Web UI
 For a multi-package repository, each package has its own `package.json`; one
 release produces one `eps-plugins.json` and one tarball per package.
 
-In this repository, plugins are separated under `plugins/` into built-in and
-external directories. Built-in packages live in
-`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
-`plugins/builtin/general` is the default-loaded built-in generic node pack,
-while `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
-are private workspace packages (`@epscheduler/plugin-<name>`) exporting the
+This repository contains only EPScheduler's own source and the built-in plugin
+packages directly under
+`plugins/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
+`plugins/general` is the default-loaded built-in generic node pack, while
+`plugins/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` are
+private workspace packages (`@epscheduler/plugin-<name>`) exporting the
 in-memory built-in plugin implementations used by the server composition root.
-The repository's external/installable plugin lives in `plugins/external/feishu`
-(`@epscheduler/plugin-feishu`). Package names remain `@epscheduler/plugin-*`.
+`plugins/` contains only these built-in packages; there is no `plugins/builtin/`
+or `plugins/external/` subdirectory. External plugins are not part of this
+repository: their source lives in separate repositories/directories (for
+example sibling the `EPScheduler_feishu` repository),
+and installed copies at runtime live under `<EPS_DATA_DIR>/plugins/` (default
+`data/plugins/`, git-ignored). Package names remain `@epscheduler/plugin-*`.
 Built-in implementation packages are not installable plugin packages, have no
 release index/tarball, and are not accepted as a substitute for external plugin
 bundles. The built-in plugin manifest at
 `apps/server/src/builtin-manifest.ts` defines eleven entries; `general` is
 loaded dynamically at startup and appended as the twelfth built-in. `plugins`
-and `settings` are metadata-only entries with no package directory. `@epscheduler/core` keeps
-only base service implementations plus `feature-shared`; admin and scheduler
-plugin code live in `plugins/builtin/admin` and `plugins/builtin/scheduler`.
-`packages/` contains only `core`, `sdk` and `plugin-tooling`:
-`@epscheduler/plugin-tooling` is the authoring/CLI package (formerly
-`plugin-kit`; `eps-plugin-check` and `eps-plugin-pack` command names are
-unchanged), and external plugin repositories should depend on
-`@epscheduler/plugin-tooling`. Its `discoverPluginPackages` scans
-`plugins/builtin/*` and `plugins/external/*` and retains legacy `packages/*` and
-`plugins/*` scanning compatibility. Both plugin directories are pnpm workspace
-globs (`plugins/builtin/*`, `plugins/external/*`).
+and `settings` are metadata-only entries with no package directory.
+`@epscheduler/core` keeps only base service implementations plus
+`feature-shared`; admin and scheduler plugin code live in `plugins/admin` and
+`plugins/scheduler`. `packages/` contains only `core`, `sdk` and
+`plugin-tooling`: `@epscheduler/plugin-tooling` is the authoring/CLI package
+(formerly `plugin-kit`; `eps-plugin-check` and `eps-plugin-pack` command names
+are unchanged), and external plugin repositories should depend on
+`@epscheduler/plugin-tooling`. Its `discoverPluginPackages` scans the root
+package and `plugins/*`, and retains legacy `packages/*` scanning compatibility.
+`plugins/*` is the pnpm workspace glob for the built-in packages in this
+repository.
 ## 3. Package manifest
 
 A plugin package is a standard npm-style ESM package:
@@ -684,8 +688,8 @@ at most 60 characters rather than a paragraph, shown next to the field label
 as an info icon with a Tooltip on hover and keyboard focus; optional short
 `placeholder` values give inline examples, while required markers, validation
 errors and loading states stay inline. The thirteen general nodes provide 99
-`x-help` entries (97 definitions; shared language/runtime hints counted on both code and script) and `@epscheduler/plugin-feishu` 1.2.2 provides 41 entries
-across its four nodes while full `description` text is preserved. External
+`x-help` entries (97 definitions; shared language/runtime hints counted on both
+code and script) while full `description` text is preserved. External
 plugins add `x-help` when they want Web hints. These hints
 do not change JSON Schema validation.
 
@@ -806,8 +810,8 @@ through the admin API. Run it directly with `node` (no package install or
 `packages/plugin-tooling` build is required):
 
 ```bash
-node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
-node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 --out /srv/eps-bundles/demo
+node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 --out /srv/eps-bundles/demo \
   --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
 ```
 

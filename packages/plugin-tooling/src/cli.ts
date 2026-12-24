@@ -145,7 +145,7 @@ function runPack(argv: string[]): number {
         ? [resolve(repoDir, packageFlags)]
       : discoverPluginPackages(repoDir)
   if (packageDirs.length === 0) {
-    throw new PluginKitError(`未在 ${repoDir} 找到插件包（根 package.json 带 epscheduler 字段，或 packages/*、plugins/*、plugins/builtin/*、plugins/external/* 下的插件包）`)
+    throw new PluginKitError(`未在 ${repoDir} 找到插件包（根 package.json 带 epscheduler 字段，或 plugins/*、packages/* 下的插件包）`)
   }
   const built = buildRelease({
     packageDirs,

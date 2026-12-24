@@ -915,7 +915,7 @@ default or consequence), a single line typically at most 60 characters rather
 than a paragraph. Optional short `placeholder` values give inline examples
 (for example a URL, path or identifier). Built-in schemas use `x-help`
 (general's thirteen nodes: 99 entries [97 definitions; shared language/runtime hints
-counted on both code and script]; `@epscheduler/plugin-feishu` 1.2.2's four nodes: 41 entries), while full `description` text is preserved;
+counted on both code and script]), while full `description` text is preserved;
 external plugins add `x-help` when they want Web hints.
 These hints do not change JSON Schema validation. Node validation and
 execution contexts receive `userId` (the acting user for validation and test

@@ -24,7 +24,7 @@ The kernel keeps only the services required to boot, authenticate, audit,
 extend and manage plugins. Built-in plugin packages expose and wire the
 business services, while their base implementations remain in
 `@epscheduler/core` (`admin` and `scheduler` were moved in full to
-`plugins/builtin/admin` and `plugins/builtin/scheduler`).
+`plugins/admin` and `plugins/scheduler`).
 
 | Service | Owner | Responsibility |
 |---|---|---|
@@ -52,7 +52,7 @@ exposes or wires the service at runtime; it does not mean the base
 implementation moved out of `@epscheduler/core`. Base implementations for
 nodes, assets, graph, jobs, runs, backfill and alerts remain in
 `packages/core/src`; `admin` and `scheduler` are the full-migration exceptions
-and live in `plugins/builtin/admin` and `plugins/builtin/scheduler`.
+and live in `plugins/admin` and `plugins/scheduler`.
 
 The implementation may split these services across files or packages, but the
 names above are the public seam. Kernel routes are `GET /api/health`,
@@ -63,37 +63,39 @@ admin; code assets by assets; jobs, revisions, import and public webhooks by
 jobs; runs by runs; `/api/jobs/:code/backfill*` and `/api/backfills*` by
 backfill; `/api/alerts*` by alerts; node catalog and runtime environments by
 catalog; scheduler and settings have no routes; plugins is metadata-only).
-The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`;
-plugins are split under `plugins/` into built-in and external directories.
-Built-in packages live in
-`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
-`plugins/builtin/general` is the default-loaded generic node pack (13 nodes),
-and `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
-are private built-in implementation packages imported by `apps/server`
-(`@epscheduler/plugin-*` package names unchanged). The repository's
-external/installable plugin lives in `plugins/external/feishu`
-(`@epscheduler/plugin-feishu`). The built-in manifest defines eleven entries;
-`general` is loaded dynamically at startup and appended as the twelfth
-built-in, for twelve built-ins total. `plugins` and `settings` remain
-metadata-only entries without package directories. `@epscheduler/core` keeps only base service
-implementations and `feature-shared`; `plugins/builtin/admin` owns the admin
-plugin code and `plugins/builtin/scheduler` owns the scheduler plugin (including
-its class). `pnpm-workspace.yaml` includes `plugins/builtin/*` and
-`plugins/external/*`. `packages/` contains only `core`, `sdk` and
-`plugin-tooling` (`@epscheduler/plugin-tooling`, formerly `plugin-kit`; CLI
-command names `eps-plugin-check`/`eps-plugin-pack` are unchanged and external
-plugin development should depend on the new name). `discoverPluginPackages`
-supports `plugins/builtin/*` and `plugins/external/*` while retaining legacy
-`packages/*` and `plugins/*` scanning compatibility. Built-in implementation
-packages are not installable plugin bundles and do not allow external takeover
-of built-in host routes or compiled pages. The plugin manager wires manifest
-metadata/config to each component. `apps/server` build (`build:deps`) builds
-`plugin-tooling`, `plugins/builtin/general` and the nine built-in implementation
-packages (nodes, assets, jobs, runs, backfill, alerts, scheduler, catalog,
-admin); deployments must copy the built `@epscheduler/plugin-*` `dist` outputs
-into `node_modules` by package name alongside the server/core/sdk outputs, with
-source directories under `plugins/builtin/*` and `plugins/external/*` (old
-`plugins/<name>` and `packages/plugin-*` paths no longer exist).
+The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`.
+This repository contains only EPScheduler's own source and built-in plugin
+packages directly under
+`plugins/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
+`plugins/general` is the default-loaded generic node pack (13 nodes), and
+`plugins/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` are
+private built-in implementation packages imported by `apps/server`
+(`@epscheduler/plugin-*` package names unchanged). `plugins` and `settings`
+remain metadata-only entries without package directories. The built-in manifest
+defines eleven entries; `general` is loaded dynamically at startup and appended
+as the twelfth built-in, for twelve built-ins total. `plugins/` contains only
+built-in packages: there is no `plugins/builtin/` or `plugins/external/`
+subdirectory. External plugins are not part of this repository: their source
+lives in separate repositories/directories (for example the sibling `EPScheduler_feishu` repository), and runtime
+installation copies live under `<EPS_DATA_DIR>/plugins/` (default
+`data/plugins/`, git-ignored and never committed). `@epscheduler/core` keeps
+only base service implementations and `feature-shared`; `plugins/admin` owns
+the admin plugin code and `plugins/scheduler` owns the scheduler plugin
+(including its class). `pnpm-workspace.yaml` includes `plugins/*`. `packages/`
+contains only `core`, `sdk` and `plugin-tooling`
+(`@epscheduler/plugin-tooling`, formerly `plugin-kit`; CLI command names
+`eps-plugin-check`/`eps-plugin-pack` are unchanged and external plugin
+development should depend on the new name). `discoverPluginPackages` scans the
+root package and `plugins/*`, while retaining legacy `packages/*` discovery
+compatibility. Built-in implementation packages are not installable plugin
+bundles and do not allow external takeover of built-in host routes or compiled
+pages. The plugin manager wires manifest metadata/config to each component.
+`apps/server` build (`build:deps`) builds `plugin-tooling`, `plugins/general`
+and the nine built-in implementation packages (nodes, assets, jobs, runs,
+backfill, alerts, scheduler, catalog, admin); deployments must copy the built
+`@epscheduler/plugin-*` `dist` outputs into `node_modules` by package name
+alongside the server/core/sdk outputs, with source directories under
+`plugins/*` (retired `packages/plugin-*` paths no longer exist).
 `ctx.secrets`, `ctx.process` and `ctx.triggers` are bootstrapped at the
 composition root and are not disableable with the runs plugin.
 
@@ -361,8 +363,7 @@ characters rather than a paragraph, displayed next to the field label as an
 info icon with a Tooltip on hover/focus; optional short `placeholder` values
 give inline examples, while required markers, errors and loading remain
 inline. The thirteen general nodes carry 99 runtime `x-help` field entries (97 definitions;
-shared language/runtime hints counted on both code and script) and
-`@epscheduler/plugin-feishu` 1.2.2 carries 41 across four nodes. Full
+shared language/runtime hints counted on both code and script). Full
 `description` text is preserved, and external plugins add `x-help` when they
 want Web hints.
 

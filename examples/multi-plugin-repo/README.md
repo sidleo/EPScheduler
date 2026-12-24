@@ -7,7 +7,7 @@ One repository contains two plugin packages that share a single release (the sam
 - `packages/alpha` → `@example/eps-plugin-alpha@0.1.0`, registers `alpha.hello` (pure node that returns a greeting text)
 - `packages/beta` → `@example/eps-plugin-beta@0.2.0`, registers `beta.bye` (pure node that returns a farewell text)
 
-The repository root `package.json` has no `epscheduler` field; `eps-plugin-pack` automatically discovers packages declaring `epscheduler` under `plugins/builtin/*` and `plugins/external/*`, and keeps compatibility scanning of legacy `packages/*` and `plugins/*` (names sorted within each directory). This example uses the legacy `packages/*` layout. You can also specify packages explicitly with repeated `--package <相对目录>`.
+The repository root `package.json` has no `epscheduler` field; `eps-plugin-pack` automatically discovers packages declaring `epscheduler` under `plugins/*` (the canonical layout for plugin repositories) and keeps compatibility scanning of the legacy `packages/*` layout (names sorted within each directory). This example uses the legacy `packages/*` layout. You can also specify packages explicitly with repeated `--package <relative-dir>`.
 
 ## Build
 

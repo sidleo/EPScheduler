@@ -8,6 +8,8 @@ reports/
 .llm-wiki/
 *.local.md
 data/
+# External plugin sources live in separate repositories, never in this repo.
+/plugins/external/
 *.log
 *.tgz
 .DS_Store

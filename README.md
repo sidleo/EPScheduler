@@ -28,36 +28,35 @@ runtime environments), plugins (control-plane metadata), settings (the
 settings shell) and admin (users and audit queries only). Built-in enable/disable state for disableable plugins is persisted in
 the dedicated `builtin_plugin_state` table (migration v2), and dependencies are
 declared with `requires`. The composition root in `apps/server` only wires the
-kernel and these built-in plugins. Plugins are separated into built-in and
-external directories under `plugins/`: built-in packages live in
-`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
-(`general` is the generic node pack loaded by default; the other nine are
-private built-in implementations imported by the server), and the repository's
-external/installable plugin lives in `plugins/external/feishu`
-(`@epscheduler/plugin-feishu`). Package names remain `@epscheduler/plugin-*`;
-`plugins` and `settings` stay metadata-only built-in entries without package
-directories; the server registers twelve built-ins in total (eleven from the
-built-in manifest plus the dynamically loaded general pack). Both
-directories are workspace globs (`plugins/builtin/*`, `plugins/external/*` in
-`pnpm-workspace.yaml`). Built-in implementation packages are not installable
-plugin bundles and do not allow external takeover of built-in host routes or
-compiled pages. `@epscheduler/core` keeps only base service implementations and
-`feature-shared`; `packages/` contains only `core`, `sdk` and `plugin-tooling`
-(the authoring/CLI package formerly named `plugin-kit`; external plugin
-development should depend on `@epscheduler/plugin-tooling`; the
-`eps-plugin-check`/`eps-plugin-pack` CLI names are unchanged).
-`discoverPluginPackages` in `@epscheduler/plugin-tooling` scans the root
-package, `plugins/builtin/*`, `plugins/external/*`, and keeps legacy
-`packages/*`/`plugins/*` discovery compatibility. `apps/server`'s `build:deps`
-builds `plugin-tooling`, `plugins/builtin/general` and the nine built-in
-implementation packages (nodes, assets, jobs, runs, backfill, alerts,
-scheduler, catalog, admin); deployments must copy the built
-`@epscheduler/plugin-*` packages' `dist` outputs into `node_modules` by package
-name alongside the server/core/sdk outputs (source directories are
-`plugins/builtin/*` and `plugins/external/*`; old `plugins/<name>` and
-`packages/plugin-*` paths no longer exist). Node types are
-plugins too: generic ones ship in this repository, while organization-specific
-node packs can live in private GitHub repositories and be installed by URL.
+kernel and these built-in plugins. This repository contains only EPScheduler's
+own source and the built-in plugin packages under `plugins/*`: `plugins/general`,
+`plugins/nodes`, `plugins/assets`, `plugins/jobs`, `plugins/runs`,
+`plugins/backfill`, `plugins/alerts`, `plugins/scheduler`, `plugins/catalog` and
+`plugins/admin` (`@epscheduler/plugin-*`; `general` is the default-loaded generic
+node pack and the other nine are private built-in implementations imported by
+the server). `plugins` and `settings` remain metadata-only built-in entries
+without package directories, and the server registers twelve built-ins in total
+(eleven from the built-in manifest plus the dynamically loaded general pack).
+External plugins are not part of this repository: their source lives in
+separate repositories (for example the sibling `EPScheduler_feishu` repository), and runtime installation copies live under
+`<EPS_DATA_DIR>/plugins/` (default `data/plugins/`, which is git-ignored and
+never committed). `plugins/` contains only these built-in packages — there is no
+`plugins/builtin/` or `plugins/external/` subdirectory. Built-in implementation
+packages are not installable plugin bundles and do not allow external takeover
+of built-in host routes or compiled pages. `@epscheduler/core` keeps only base
+service implementations and `feature-shared`; `packages/` contains only `core`,
+`sdk` and `plugin-tooling` (the authoring/CLI package formerly named
+`plugin-kit`; external plugin development should depend on
+`@epscheduler/plugin-tooling`; the `eps-plugin-check`/`eps-plugin-pack` CLI
+names are unchanged). `discoverPluginPackages` in `@epscheduler/plugin-tooling`
+scans the root package and `plugins/*`, and keeps legacy `packages/*` discovery
+compatibility (used by the legacy multi-plugin example layout).
+`pnpm-workspace.yaml` includes `plugins/*`. `apps/server`'s `build:deps` builds
+`plugin-tooling`, `plugins/general` and the nine built-in implementation
+packages (nodes, assets, jobs, runs, backfill, alerts, scheduler, catalog,
+admin); deployments must copy the built `@epscheduler/plugin-*` packages' `dist`
+outputs into `node_modules` by package name alongside the server/core/sdk
+outputs.
 
 Installing a plugin gives it the server account's full privileges; a Cordis
 fiber is a lifecycle boundary, not a sandbox. Read [SECURITY.md](SECURITY.md)
@@ -374,13 +373,13 @@ offline bundle to an already-running server:
 
 ```bash
 # validate, check git cleanliness and print the digest without writing files
-node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --check-only
+node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 --check-only
 
 # write eps-plugins.json + the deterministic tarball
-node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
+node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 --out /srv/eps-bundles/demo
 
 # install and activate on a running server (the server must be able to read --out)
-node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 --out /srv/eps-bundles/demo \
   --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
 ```
 
@@ -418,18 +417,13 @@ node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.
   server process. The script never restarts the server and never deploys by
   itself to a real environment.
 
-A generic Feishu integration plugin lives in `plugins/external/feishu`
-(`@epscheduler/plugin-feishu`) and provides `feishu.message`,
-`feishu.sheets`, `feishu.bitable_read` and `feishu.bitable_write`. It calls the Feishu Open Platform
-with `EPS_FEISHU_APP_ID` and `EPS_FEISHU_APP_SECRET`. `feishu.bitable_write` writes an upstream object array; full mode rejects an empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental mode rejects rows with missing/empty update keys, before reading or modifying the target table. Its test channel runs the same local checks and only previews. See
-[plugins/external/feishu/README.md](plugins/external/feishu/README.md) for setup and node
-details.
-`feishu.bitable_read` supports the official structured `filter_conditions`
-(`[{field_name, operator, value}]`) joined by `filter_conjunction`
-(`and`/`or`, default `and`), as well as the legacy `filter_formula` (mutually
-exclusive with non-empty structured conditions) and `output_format: records|table`.
+The external Feishu integration plugin (`@epscheduler/plugin-feishu`) is
+developed and released from its own repository (for example the sibling
+`EPScheduler_feishu` repository), not from this repository. Its own README
+documents setup and node details; install its release bundle into the server's
+plugin directory (`<EPS_DATA_DIR>/plugins/`, default `data/plugins/`).
 
-The built-in general node pack in `plugins/builtin/general` (`@epscheduler/plugin-general` 1.2.2)
+The built-in general node pack in `plugins/general` (`@epscheduler/plugin-general` 1.2.2)
 provides thirteen nodes: no-op, condition, field mapping (`general.glue`), HTTP request,
 code, script, command, personal file list/read/write, table row transforms, and
 synchronous sub-job `job_call`/`foreach` nodes. `general.code` previews by default in
@@ -439,7 +433,7 @@ only when `pass_params_env=true`, optionally restricted by `params_env_keys`.
 resolved through `ctx.secrets`, never plaintext tokens in headers, and bounds
 response bodies with `max_response_bytes` (default 10,000,000, max 500,000,000;
 requests whose Content-Length or streamed body exceeds the limit abort with an error). See
-[plugins/builtin/general/README.md](plugins/builtin/general/README.md) for node details.
+[plugins/general/README.md](plugins/general/README.md) for node details.
 
 The Web **Plugins** page (admin-only; direct access by other roles shows the
 no-permission view) has one collapsible **内置插件** group containing all
@@ -582,7 +576,7 @@ helper) on the fetching machine; tokens are never written to bundles, the
 database or logs. See [docs/migration.md](docs/migration.md) for moving a
 legacy deployment and the plugin authoring material under
 [packages/plugin-tooling/README.md](packages/plugin-tooling/README.md) and
-[plugins/builtin/general/README.md](plugins/builtin/general/README.md).
+[plugins/general/README.md](plugins/general/README.md).
 
 ## Cron schedules and node hints
 
@@ -610,9 +604,8 @@ the field label as an info icon with a Tooltip on hover/focus; optional short
 `placeholder` text provides inline examples, while required markers,
 validation errors and loading states stay inline. The thirteen general nodes
 provide 99 runtime `x-help` entries (97 definitions; shared language/runtime hints
-counted on both code and script), and `@epscheduler/plugin-feishu` 1.2.2 provides
-41 `x-help` entries across its four nodes, while full
-`description` text is preserved for agents. Account-settings plugins point
+counted on both code and script), while full `description` text is preserved
+for agents. Account-settings plugins point
 their help text and empty-state links to 设置 → 账号设置 via
 `/settings?tab=plugin:<pluginId>:<id>`. External plugins should add
 `x-help` when they want Web hints. Web UI copy is human-facing Simplified
@@ -647,8 +640,8 @@ Server environment variables:
 | `EPS_PYTHON` | `python3` (`python` on Windows) | Default Python interpreter for the `general.code` / `general.script` nodes |
 | `EPS_NODE` | the Node.js binary running the server | Default Node.js runtime for JavaScript / TypeScript code and scripts |
 | `EPS_RUNTIME_ENVS` | unset | JSON map of named runtime environments for the node form, e.g. `{"python":{"生产环境":"/opt/app/venv/bin/python"},"node":{"Node 20":"/usr/local/bin/node20"}}` |
-| `EPS_FEISHU_APP_ID` / `EPS_FEISHU_APP_SECRET` | unset | Feishu app credentials used by the generic Feishu plugin (`@epscheduler/plugin-feishu`) |
-| `EPS_FEISHU_BASE_URL` | `https://open.feishu.cn` | Feishu/Lark Open Platform API base URL for the Feishu plugin |
+| `EPS_FEISHU_APP_ID` / `EPS_FEISHU_APP_SECRET` | unset | Feishu app credentials for the external Feishu plugin (`@epscheduler/plugin-feishu`) when installed; its source lives in a separate repository |
+| `EPS_FEISHU_BASE_URL` | `https://open.feishu.cn` | Feishu/Lark Open Platform API base URL for the external Feishu plugin when installed |
 | `EPS_SECRET_<KEY>` | unset | Secret value for reference `secret://<key>` (for example `EPS_SECRET_WAREHOUSE_TOKEN`) |
 
 Node `secret` references accept `secret://name`, `secret:name` or plain
@@ -684,15 +677,16 @@ webhooks are public; all other API endpoints require an authenticated session.
 |---|---|
 | `packages/sdk` | Public types: domain contract, node definitions, plugin manifest |
 | `packages/core` | Minimal kernel, base service implementations, plugin manager, HTTP API and `feature-shared`; single built-in manifest remains in `apps/server/src/builtin-manifest.ts` (`plugins`/`settings` are metadata-only with no package directory) |
-| `plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` | Built-in plugin packages (`@epscheduler/plugin-*`): `general` is the default generic workflow node pack (13 nodes); the other nine are private built-in implementations (routes/feature components/services), not installable plugin bundles; built `dist` is required by the server |
+| `plugins/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}` | Built-in plugin packages (`@epscheduler/plugin-*`): `general` is the default generic workflow node pack (13 nodes); the other nine are private built-in implementations (routes/feature components/services), not installable plugin bundles; built `dist` is required by the server |
 | `packages/plugin-tooling` | `@epscheduler/plugin-tooling`: plugin manifest/index validation, safe tarball packing/extraction, author test helpers and `eps-plugin-check`/`eps-plugin-pack` CLI |
-| `plugins/external/feishu` | External/installable Feishu integration node pack (`@epscheduler/plugin-feishu`: messages, sheets, Bitable read/write, 4 nodes) |
 | `examples` | Single- and multi-package plugin repository templates |
 | `apps/server` | Server composition root |
 | `apps/cli` | `eps` CLI kernel and built-in `jobs`/`runs`/`catalog`/`plugins` command modules under `src/commands` |
 | `apps/web` | React + Vite console shell (`src/pages`), feature components (`src/features/{job-editor,runs,plugins}`), built-in registry/slots (`src/registry`) and external iframe/slot host |
 | `tests` | Independent black-box, plugin, migration and Playwright tests |
 | `docs` | Architecture, API contract, plugin spec, migration guide |
+
+External plugin source code is not stored in this repository (for example the sibling `EPScheduler_feishu` repository hosts external plugins). Runtime-installed copies live under `<EPS_DATA_DIR>/plugins/` (default `data/plugins/`), which is git-ignored and not version-controlled.
 
 ## Testing
 
