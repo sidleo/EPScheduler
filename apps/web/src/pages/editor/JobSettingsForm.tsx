@@ -182,10 +182,31 @@ export function JobSettingsForm({
     patch(commit)
   }
   const updateVariableRow = (index: number, partial: Partial<JobVariableRow>): void => {
-    const next = variableRows.map((row, i) =>
-      i === index ? { ...row, ...partial, declared: true } : row,
-    )
+    const next = variableRows.map((row, i) => {
+      if (i !== index) return row
+      const merged = { ...row, ...partial, declared: true }
+      // 密钥引用/敏感变量任何编辑都强制清除默认值，确保序列化时不写回明文
+      if (merged.secret || merged.secretRef !== '') {
+        return { ...merged, hasDefault: false, value: undefined }
+      }
+      return merged
+    })
     commitVariableRows(next)
+  }
+  const handleSecretRefChange = (index: number, value: string): void => {
+    const hasRef = value !== ''
+    // 设置 secretRef 即敏感变量：强制 type=string、不设默认值并清除默认值；
+    // 清空 secretRef 则恢复为普通变量（不保留旧默认值，由用户重新选择是否设置默认值）。
+    updateVariableRow(
+      index,
+      hasRef
+        ? { secretRef: value, secret: true, type: 'string', hasDefault: false, value: undefined }
+        : { secretRef: '', secret: false, hasDefault: false, value: undefined },
+    )
+  }
+  const clearLegacySecretFlag = (index: number): void => {
+    // 旧 secret=true 且无 secretRef 的行：允许显式改为普通变量（保留其旧默认值供查看/编辑）
+    updateVariableRow(index, { secret: false, secretRef: '' })
   }
   const addVariableRow = (): void => {
     setVariableRows([...variableRows, newVariableRow()])
@@ -659,12 +680,12 @@ export function JobSettingsForm({
           <InfoTip
             label="作业变量"
             testId="settings-variables-help"
-            help="声明作业变量（名称、类型、必填/敏感、说明）并设置默认值；在节点配置中用 ${params.变量名} 引用。没有默认值的变量在运行前传入；敏感变量在运行弹窗中默认以 *** 显示，不修改时不会提交明文。"
+            help="声明作业变量（名称、类型、必填、密钥引用、说明）并设置默认值；在节点配置中用 ${params.变量名} 引用。敏感值请使用密钥引用（secretRef）：值由服务端 secrets（环境变量/内存）注入，草稿、修订与 API 不落明文，也不能设默认值。"
           />
         </div>
         <p className="settings-section__desc">
           旧的运行参数会自动显示为变量并按值推断类型；可用 ${'${params.变量名}'} 或 ${'${变量名}'} 引用。
-          敏感变量的默认值仍明文保存在作业草稿与修订中，真实密钥建议不设默认值、在运行时输入。
+          敏感值请使用密钥引用（secretRef）：值来自服务端 secrets（env/内存），草稿、修订与 API 不落明文；普通变量默认值不要存放真实密钥。
         </p>
         {variableRows.length === 0 ? (
           <p className="hint-text variables-empty" data-testid="settings-variables-empty">
@@ -676,6 +697,9 @@ export function JobSettingsForm({
               const error = variableErrors[index]
               const keyErrorId = `settings-variable-key-error-${index}`
               const valueErrorId = `settings-variable-value-error-${index}`
+              const secretRefErrorId = `settings-variable-secret-ref-error-${index}`
+              const hasSecretRef = row.secretRef !== ''
+              const isSecret = row.secret || hasSecretRef
               return (
                 <div className="variable-row" key={index} data-testid={`settings-variable-row-${index}`}>
                   <div className="variable-row__head">
@@ -736,24 +760,39 @@ export function JobSettingsForm({
                       />
                     </div>
                     <div className="variable-row__field variable-row__field--wide">
-                      <label className="variable-row__field-label" htmlFor={`settings-variable-default-${index}`}>
-                        默认值
+                      <label className="variable-row__field-label" htmlFor={`settings-variable-secret-ref-${index}`}>
+                        密钥引用（secretRef）
                       </label>
-                      <div className="variable-row__default">
-                        {row.hasDefault ? (
-                          row.type === 'string' ? (
-                            row.secret ? (
-                              <Input.Password
-                                id={`settings-variable-default-${index}`}
-                                value={typeof row.value === 'string' ? row.value : ''}
-                                onChange={(e) => updateVariableRow(index, { value: e.target.value })}
-                                disabled={readOnly}
-                                placeholder="敏感默认值"
-                                autoComplete="new-password"
-                                visibilityToggle={false}
-                                data-testid={`settings-variable-default-${index}`}
-                              />
-                            ) : (
+                      <Input
+                        id={`settings-variable-secret-ref-${index}`}
+                        value={row.secretRef}
+                        onChange={(e) => handleSecretRefChange(index, e.target.value)}
+                        disabled={readOnly}
+                        placeholder="例如 account_token 或 secret://account_token"
+                        spellCheck={false}
+                        className="mono-input"
+                        status={error?.secretRef ? 'error' : undefined}
+                        aria-invalid={error?.secretRef ? true : undefined}
+                        aria-describedby={error?.secretRef ? secretRefErrorId : undefined}
+                        data-testid={`settings-variable-secret-ref-${index}`}
+                      />
+                      <span className="hint-text">
+                        设置后即敏感变量，值由服务端 secrets（环境变量/内存）注入，不写入草稿/修订/API，也不能设默认值；仅支持字符串类型。
+                      </span>
+                      {error?.secretRef && (
+                        <p className="field-error" id={secretRefErrorId} role="alert" data-testid={`settings-variable-secret-ref-error-${index}`}>
+                          {error.secretRef}
+                        </p>
+                      )}
+                    </div>
+                    {!isSecret ? (
+                      <div className="variable-row__field variable-row__field--wide">
+                        <label className="variable-row__field-label" htmlFor={`settings-variable-default-${index}`}>
+                          默认值
+                        </label>
+                        <div className="variable-row__default">
+                          {row.hasDefault ? (
+                            row.type === 'string' ? (
                               <Input
                                 id={`settings-variable-default-${index}`}
                                 value={typeof row.value === 'string' ? row.value : ''}
@@ -762,49 +801,68 @@ export function JobSettingsForm({
                                 placeholder="默认字符串"
                                 data-testid={`settings-variable-default-${index}`}
                               />
+                            ) : row.type === 'number' ? (
+                              <InputNumber<number>
+                                id={`settings-variable-default-${index}`}
+                                className="full-width"
+                                value={typeof row.value === 'number' ? row.value : null}
+                                onChange={(value) =>
+                                  updateVariableRow(index, { value: typeof value === 'number' ? value : null })
+                                }
+                                disabled={readOnly}
+                                placeholder="默认数字"
+                                data-testid={`settings-variable-default-${index}`}
+                              />
+                            ) : row.type === 'boolean' ? (
+                              <Switch
+                                id={`settings-variable-default-${index}`}
+                                checked={row.value === true}
+                                onChange={(checked) => updateVariableRow(index, { value: checked })}
+                                disabled={readOnly}
+                                data-testid={`settings-variable-default-${index}`}
+                              />
+                            ) : (
+                              <JsonField
+                                id={`settings-variable-default-${index}`}
+                                value={row.value}
+                                onChange={(value) => updateVariableRow(index, { value })}
+                                onInvalidChange={(invalid) => reportInvalid(`variable-json-${index}`, invalid)}
+                                rows={3}
+                                disabled={readOnly}
+                                testId={`settings-variable-default-${index}`}
+                                ariaLabel={`变量 ${row.key || index + 1} 的默认值（JSON）`}
+                                placeholder='例如 {"region": "全部"} 或 ["a", "b"]'
+                                ariaInvalid={error?.value ? true : undefined}
+                                ariaDescribedBy={error?.value ? valueErrorId : undefined}
+                              />
                             )
-                          ) : row.type === 'number' ? (
-                            <InputNumber<number>
-                              id={`settings-variable-default-${index}`}
-                              className="full-width"
-                              value={typeof row.value === 'number' ? row.value : null}
-                              onChange={(value) =>
-                                updateVariableRow(index, { value: typeof value === 'number' ? value : null })
-                              }
-                              disabled={readOnly}
-                              placeholder="默认数字"
-                              data-testid={`settings-variable-default-${index}`}
-                            />
-                          ) : row.type === 'boolean' ? (
-                            <Switch
-                              id={`settings-variable-default-${index}`}
-                              checked={row.value === true}
-                              onChange={(checked) => updateVariableRow(index, { value: checked })}
-                              disabled={readOnly}
-                              data-testid={`settings-variable-default-${index}`}
-                            />
                           ) : (
-                            <JsonField
-                              id={`settings-variable-default-${index}`}
-                              value={row.value}
-                              onChange={(value) => updateVariableRow(index, { value })}
-                              onInvalidChange={(invalid) => reportInvalid(`variable-json-${index}`, invalid)}
-                              rows={3}
-                              disabled={readOnly}
-                              testId={`settings-variable-default-${index}`}
-                              ariaLabel={`变量 ${row.key || index + 1} 的默认值（JSON）`}
-                              placeholder='例如 {"region": "全部"} 或 ["a", "b"]'
-                              ariaInvalid={error?.value ? true : undefined}
-                              ariaDescribedBy={error?.value ? valueErrorId : undefined}
-                            />
-                          )
-                        ) : (
-                          <span className="hint-text" data-testid={`settings-variable-no-default-hint-${index}`}>
-                            不设默认值，运行时传入；必填时未传会校验失败。
-                          </span>
+                            <span className="hint-text" data-testid={`settings-variable-no-default-hint-${index}`}>
+                              不设默认值，运行时传入；必填时未传会校验失败。
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="variable-row__field variable-row__field--wide">
+                        <span className="variable-row__field-label">默认值</span>
+                        <span className="hint-text" data-testid={`settings-variable-secret-hint-${index}`}>
+                          {hasSecretRef
+                            ? '密钥引用变量由服务端密钥注入，不设默认值，也不在运行弹窗中回显或允许覆盖。'
+                            : '敏感变量必须填写密钥引用（secretRef）；填写后不设默认值，值由服务端密钥注入。'}
+                        </span>
+                        {row.hasDefault && !readOnly && (
+                          <Button
+                            size="small"
+                            type="link"
+                            onClick={() => updateVariableRow(index, { hasDefault: false, value: undefined })}
+                            data-testid={`settings-variable-clear-secret-default-${index}`}
+                          >
+                            移除遗留的默认值
+                          </Button>
                         )}
                       </div>
-                    </div>
+                    )}
                     <div className="variable-row__field variable-row__field--wide">
                       <label className="variable-row__field-label" htmlFor={`settings-variable-description-${index}`}>
                         说明
@@ -831,21 +889,23 @@ export function JobSettingsForm({
                     </p>
                   )}
                   <div className="variable-row__toggles">
-                    <Checkbox
-                      checked={!row.hasDefault}
-                      onChange={(e) =>
-                        updateVariableRow(
-                          index,
-                          e.target.checked
-                            ? { hasDefault: false, value: undefined }
-                            : { hasDefault: true, value: defaultValueForType(row.type) },
-                        )
-                      }
-                      disabled={readOnly}
-                      data-testid={`settings-variable-no-default-${index}`}
-                    >
-                      不设默认值
-                    </Checkbox>
+                    {!isSecret && (
+                      <Checkbox
+                        checked={!row.hasDefault}
+                        onChange={(e) =>
+                          updateVariableRow(
+                            index,
+                            e.target.checked
+                              ? { hasDefault: false, value: undefined }
+                              : { hasDefault: true, value: defaultValueForType(row.type) },
+                          )
+                        }
+                        disabled={readOnly}
+                        data-testid={`settings-variable-no-default-${index}`}
+                      >
+                        不设默认值
+                      </Checkbox>
+                    )}
                     <Checkbox
                       checked={row.required}
                       onChange={(e) => updateVariableRow(index, { required: e.target.checked })}
@@ -854,14 +914,16 @@ export function JobSettingsForm({
                     >
                       必填
                     </Checkbox>
-                    <Checkbox
-                      checked={row.secret}
-                      onChange={(e) => updateVariableRow(index, { secret: e.target.checked })}
-                      disabled={readOnly}
-                      data-testid={`settings-variable-secret-${index}`}
-                    >
-                      敏感（运行弹窗掩码显示）
-                    </Checkbox>
+                    {row.secret && !hasSecretRef && !readOnly && (
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => clearLegacySecretFlag(index)}
+                        data-testid={`settings-variable-clear-secret-${index}`}
+                      >
+                        改为普通变量
+                      </Button>
+                    )}
                   </div>
                 </div>
               )

@@ -22,6 +22,7 @@ import {
   JOB_VARIABLE_TYPE_SET,
   RESERVED_VARIABLE_NAMES,
   VARIABLE_KEY_RE,
+  isValidSecretRef,
   variableValueMatchesType,
 } from './variable-defs.js'
 import { isPlainObject } from './util.js'
@@ -310,13 +311,41 @@ export class Graph implements GraphService {
               field: `${prefix}.secret`,
             })
           }
+          const hasSecretRef = raw.secretRef !== undefined
+          if (hasSecretRef) {
+            if (!isValidSecretRef(raw.secretRef)) {
+              add(
+                'error',
+                'invalid_variable_secret_ref',
+                `${prefix}.secretRef must be a non-empty string without whitespace or control characters`,
+                { scope: 'graph', field: `${prefix}.secretRef` },
+              )
+            } else if (typeValid && type !== 'string') {
+              add('error', 'invalid_variable_secret_ref', `${prefix}.secretRef is only supported for type "string"`, {
+                scope: 'graph',
+                field: `${prefix}.secretRef`,
+              })
+            }
+          } else if (raw.secret === true) {
+            add('error', 'missing_variable_secret_ref', `Variable "${String(key)}" has secret=true but is missing secretRef`, {
+              scope: 'graph',
+              field: `${prefix}.secretRef`,
+            })
+          }
           if (raw.description !== undefined && typeof raw.description !== 'string') {
             add('error', 'invalid_variable_description', `${prefix}.description must be a string`, {
               scope: 'graph',
               field: `${prefix}.description`,
             })
           }
-          if (keyValid && typeValid && Object.prototype.hasOwnProperty.call(defaultParams, key as string)) {
+          if (keyValid && typeValid && hasSecretRef && Object.prototype.hasOwnProperty.call(defaultParams, key as string)) {
+            add(
+              'error',
+              'secret_variable_default_not_allowed',
+              `Variable "${String(key)}" uses secretRef and must not provide a plaintext value in defaultParams`,
+              { scope: 'graph', field: `defaultParams.${String(key)}` },
+            )
+          } else if (keyValid && typeValid && !hasSecretRef && Object.prototype.hasOwnProperty.call(defaultParams, key as string)) {
             if (!variableValueMatchesType(type as string, defaultParams[key as string])) {
               add('error', 'invalid_variable_default', `Default value for variable "${key as string}" must match type "${type as string}"`, {
                 scope: 'graph',

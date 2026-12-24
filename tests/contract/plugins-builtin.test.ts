@@ -43,7 +43,7 @@ const GENERAL_NODES: [string, string][] = [
 ]
 const GENERAL_DESCRIPTION =
   '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点'
-const ADMIN_DESCRIPTION = '用户管理与系统设置（用户管理、审计查询）'
+const ADMIN_DESCRIPTION = '用户管理与审计查询'
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
 
 function expectErr(res: ApiResponse, status: number, code: string, label: string): void {

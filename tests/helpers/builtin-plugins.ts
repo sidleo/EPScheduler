@@ -1,5 +1,5 @@
 /**
- * 细分内置插件目录（task-66/69）：顺序固定 general → nodes → assets → jobs → runs → scheduler → catalog → plugins → admin → 外部。
+ * 细分内置插件目录（第二波）：顺序固定 general → nodes → assets → jobs → runs → backfill → alerts → scheduler → catalog → plugins → settings → admin → 外部。
  * 仅测试期望常量，不 import 产品实现。
  */
 export interface BuiltinPluginSpec {
@@ -18,9 +18,12 @@ export const BUILTIN_SPECS: BuiltinPluginSpec[] = [
   { name: '@epscheduler/plugin-assets', id: 'assets', displayName: '代码资源', canDisable: true, requires: [] },
   { name: '@epscheduler/plugin-jobs', id: 'jobs', displayName: '作业管理', canDisable: true, requires: ['nodes', 'assets'] },
   { name: '@epscheduler/plugin-runs', id: 'runs', displayName: '运行与历史', canDisable: true, requires: ['nodes', 'assets', 'jobs'] },
+  { name: '@epscheduler/plugin-backfill', id: 'backfill', displayName: '批量运行', canDisable: true, requires: ['jobs', 'runs'] },
+  { name: '@epscheduler/plugin-alerts', id: 'alerts', displayName: '告警中心', canDisable: true, requires: [] },
   { name: '@epscheduler/plugin-scheduler', id: 'scheduler', displayName: '调度器', canDisable: true, requires: ['jobs', 'runs'] },
   { name: '@epscheduler/plugin-catalog', id: 'catalog', displayName: '节点目录', canDisable: true, requires: ['nodes'] },
   { name: '@epscheduler/plugin-plugins', id: 'plugins', displayName: '插件管理', canDisable: false, requires: [] },
+  { name: '@epscheduler/plugin-settings', id: 'settings', displayName: '设置', canDisable: false, requires: [] },
   { name: '@epscheduler/plugin-admin', id: 'admin', displayName: '系统管理', canDisable: true, requires: [] },
 ]
 
@@ -52,7 +55,7 @@ const node = (code: string, label: string, requires: string[] = []): ExpectedCom
 const web = (id: string, label: string, opts: { canDisable?: boolean; requires?: string[] } = {}): ExpectedComponent => comp(`web:${id}`, 'web', label, opts)
 const api = (group: string, requires: string[] = []): ExpectedComponent => comp(`api:${group}`, 'api', `API ${group}`, { requires })
 
-/** 9 个内置插件的组件清单（排序：type node→web→api→cli，组内 id 升序；全部 enabled:true；仅 web:plugins canDisable:false）。 */
+/** 12 个内置插件的组件清单（排序：type node→web→api→cli，组内 id 升序；全部 enabled:true；仅 web:plugins / web:settings canDisable:false）。 */
 export const BUILTIN_COMPONENTS: Record<string, ExpectedComponent[]> = {
   '@epscheduler/plugin-general': [
     node('general.code', '代码'),
@@ -79,8 +82,11 @@ export const BUILTIN_COMPONENTS: Record<string, ExpectedComponent[]> = {
     api('webhooks'),
   ],
   '@epscheduler/plugin-runs': [web('run-detail', '运行详情', { requires: ['api:runs'] }), web('runs', '运行历史', { requires: ['api:runs'] }), api('runs')],
+  '@epscheduler/plugin-backfill': [web('batch-runs', '批量运行', { requires: ['api:backfill'] }), api('backfill')],
+  '@epscheduler/plugin-alerts': [web('alerts', '告警中心', { requires: ['api:alerts'] }), api('alerts')],
   '@epscheduler/plugin-scheduler': [],
   '@epscheduler/plugin-catalog': [web('catalog', '节点目录', { requires: ['api:catalog'] }), api('catalog')],
   '@epscheduler/plugin-plugins': [web('plugins', '插件管理', { canDisable: false })],
-  '@epscheduler/plugin-admin': [web('system', '系统管理', { requires: ['api:audits', 'api:users'] }), api('audits'), api('users')],
+  '@epscheduler/plugin-settings': [web('settings', '设置', { canDisable: false })],
+  '@epscheduler/plugin-admin': [api('audits'), api('users')],
 }

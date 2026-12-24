@@ -14,9 +14,12 @@ const BUILTIN_ORDER = [
   '@epscheduler/plugin-assets',
   '@epscheduler/plugin-jobs',
   '@epscheduler/plugin-runs',
+  '@epscheduler/plugin-backfill',
+  '@epscheduler/plugin-alerts',
   '@epscheduler/plugin-scheduler',
   '@epscheduler/plugin-catalog',
   '@epscheduler/plugin-plugins',
+  '@epscheduler/plugin-settings',
   '@epscheduler/plugin-admin',
 ] as const
 
@@ -45,6 +48,8 @@ async function restoreAll(request: APIRequestContext, token: string): Promise<vo
     '@epscheduler/plugin-assets',
     '@epscheduler/plugin-jobs',
     '@epscheduler/plugin-runs',
+    '@epscheduler/plugin-backfill',
+    '@epscheduler/plugin-alerts',
     '@epscheduler/plugin-scheduler',
     '@epscheduler/plugin-catalog',
     '@epscheduler/plugin-admin',
@@ -119,14 +124,14 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       await page.goto('/plugins')
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
       // 分组结构/概览/第三方空态
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       const builtinGroup = page.getByTestId('plugin-group-builtin')
       const builtinToggle = page.getByTestId('plugin-builtin-toggle')
       await expect(builtinGroup).toBeVisible()
       // 单一内置折叠组，默认折叠；无旧子分组、无第三方分组标题/空态
       await expect(builtinToggle).toBeVisible()
       await expect(builtinToggle).toContainText('内置插件')
-      await expect(builtinToggle).toContainText('9 个')
+      await expect(builtinToggle).toContainText('12 个')
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('plugin-builtin-content')).toHaveCount(0)
       for (const oldSub of ['节点与资源', '作业与运行', '系统管理']) {
@@ -137,7 +142,7 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       await expect(page.getByText('第三方插件', { exact: true })).toHaveCount(0)
       await expect(builtinGroup.locator('.plugin-row')).toHaveCount(0)
       await expandBuiltinPlugins(page)
-      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(9)
+      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(12)
       const thirdEmpty = page.getByTestId('plugin-third-party-empty')
       await expect(thirdEmpty).toBeVisible()
       await expect(thirdEmpty).toContainText('还没有安装其他插件')
@@ -239,18 +244,20 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       await closeDrawer(page)
       expect((await request.get('/api/jobs', { headers: bearer(token) })).status()).toBe(200)
 
-      // web:system：禁用后 nav-settings 消失、/system 兜底 /jobs；启用恢复系统页
+      // admin 组件仅剩 api:users/api:audits；web:system 已移除，设置页归不可停用的 settings 插件
       const adminName = '@epscheduler/plugin-admin'
+      const adminId = safeId(adminName)
       await openDetail(page, adminName)
-      await expect(page.getByTestId('plugin-component-web:system')).toContainText('系统管理')
-      await toggleComponent(page, adminName, 'web:system', false)
-      await expect(page.getByTestId('nav-settings')).toHaveCount(0, { timeout: 10_000 })
+      await expect(page.getByTestId('plugin-component-api:users')).toBeVisible()
+      await expect(page.getByTestId('plugin-component-api:audits')).toBeVisible()
+      await expect(page.getByTestId('plugin-component-web:system')).toHaveCount(0)
       await closeDrawer(page)
-      await page.goto('/system')
-      await expect(page).toHaveURL(/\/jobs$/, { timeout: 10_000 })
-      await expect(page.getByTestId('jobs-table')).toBeVisible()
-      await openDetail(page, adminName)
-      await toggleComponent(page, adminName, 'web:system', true)
+      const settingsName = '@epscheduler/plugin-settings'
+      const settingsId = safeId(settingsName)
+      await openDetail(page, settingsName)
+      await expect(page.getByTestId(`plugin-disable-${settingsId}`)).toHaveCount(0)
+      await expect(page.getByTestId('plugin-component-web:settings')).toContainText('不可停用')
+      await expect(page.getByTestId(`plugin-component-toggle-${settingsId}-${safeId('web:settings')}`)).toBeDisabled()
       await closeDrawer(page)
       await expect(page.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
       await page.goto('/system')
@@ -384,7 +391,7 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       const installed = await installExtensionFixture(ac, fixture)
       expect([200, 201], JSON.stringify(installed.body)).toContain(installed.status)
       await page.goto('/plugins')
-      await expect(page.locator('.section-meta')).toContainText('共 10 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 13 个插件（内置 12 个）')
       await expect(page.getByTestId('plugin-group-third-party')).toHaveCount(0)
       await expect(page.getByTestId('plugin-third-party-empty')).toHaveCount(0)
       await expect(page.locator('.plugin-third-party-list .plugin-row')).toHaveCount(1)
@@ -393,7 +400,7 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       await expect(extRow).toContainText('演示扩展插件')
       await expect(extRow).not.toContainText('内置')
       await expandBuiltinPlugins(page)
-      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(9)
+      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(12)
 
       // 外部插件详情组件：web:home/web:second/API/CLI；切换 web:home → 关闭抽屉后 nav-ext-demo-home 消失、second 保留；恢复
       await page.getByTestId(`plugin-detail-${safeId('@fixture/plugin-demo')}`).click()
@@ -415,7 +422,7 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       expect((await request.post('/api/plugins/disable', { headers: bearer(token), data: { name: extName } })).status()).toBe(200)
       expect((await request.post('/api/plugins/remove', { headers: bearer(token), data: { name: extName } })).status()).toBe(204)
       await page.goto('/plugins')
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       const empty = page.getByTestId('plugin-third-party-empty')
       await expect(empty).toBeVisible({ timeout: 10_000 })
       await expect(empty).toContainText('还没有安装其他插件')
@@ -423,7 +430,7 @@ test.describe('插件页分组 + 组件级开关（内置/第三方/Web 页门�
       await expect(page.locator('.plugin-third-party-list .plugin-row')).toHaveCount(0)
       await expect(page.getByTestId('plugin-group-third-party')).toHaveCount(0)
       await expandBuiltinPlugins(page)
-      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(9)
+      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(12)
 
       expect(pageErrors, '不应有 pageerror').toEqual([])
       expect(consoleErrors, '不应有 console.error').toEqual([])

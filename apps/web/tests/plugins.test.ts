@@ -45,6 +45,16 @@ function plugin(overrides: Partial<PluginInfo> & { name: string }): PluginInfo {
   }
 }
 
+
+/** 测试用：按 mock 真实组件元数据定位所属内置插件（不再手写 web:system 等虚构组件）。 */
+function pluginNameForComponent(componentId: string): string {
+  const builtin = getMockPluginsForTesting().find(
+    (p) => p.builtin && p.components.some((c) => c.id === componentId),
+  )
+  if (!builtin) throw new Error(`test setup: no builtin plugin declares component ${componentId}`)
+  return builtin.name
+}
+
 describe('插件列表排序与内置只读判断（纯函数）', () => {
   it('内置插件排在最前，其余按包名升序；不修改传入数组', () => {
     const input = [
@@ -138,10 +148,10 @@ describe('插件列表排序与内置只读判断（纯函数）', () => {
   })
 })
 
-describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 条），requires 与启停依赖', () => {
-  it('默认列表：general/nodes/assets/jobs/runs/scheduler/catalog/plugins/admin + 4 外部；内置字段与 requires 契约一致', () => {
+describe('mock 插件数据：12 个细分内置插件 + 4 个外部插件（16 条），requires 与启停依赖', () => {
+  it('默认列表：general/nodes/assets/jobs/runs/backfill/alerts/scheduler/catalog/plugins/settings/admin + 4 外部；内置字段与 requires 契约一致', () => {
     const plugins = getMockPluginsForTesting()
-    expect(plugins.length).toBe(13)
+    expect(plugins.length).toBe(16)
     const builtins = plugins.filter((p) => p.builtin)
     expect(builtins.map((p) => p.name)).toEqual([
       '@epscheduler/plugin-general',
@@ -149,9 +159,12 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
     ])
     expect(builtins.map((p) => p.displayName)).toEqual([
@@ -160,9 +173,12 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       '代码资源',
       '作业管理',
       '运行与历史',
+      '批量运行',
+      '告警中心',
       '调度器',
       '节点目录',
       '插件管理',
+      '设置',
       '系统管理',
     ])
     const requiresById = Object.fromEntries(
@@ -174,9 +190,12 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       assets: [],
       jobs: ['nodes', 'assets'],
       runs: ['nodes', 'assets', 'jobs'],
+      backfill: ['jobs', 'runs'],
+      alerts: [],
       scheduler: ['jobs', 'runs'],
       catalog: ['nodes'],
       plugins: [],
+      settings: [],
       admin: [],
     })
     const canDisableById = Object.fromEntries(
@@ -188,9 +207,12 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       assets: true,
       jobs: true,
       runs: true,
+      backfill: true,
+      alerts: true,
       scheduler: true,
       catalog: true,
       plugins: false,
+      settings: false,
       admin: true,
     })
     const general = builtins[0]
@@ -248,7 +270,9 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
     expect(sortPluginsForList(plugins)[0].name).toBe('@epscheduler/plugin-admin')
     expect(sortPluginsForList(plugins).filter((p) => p.builtin).map((p) => p.name)).toEqual([
       '@epscheduler/plugin-admin',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-assets',
+      '@epscheduler/plugin-backfill',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-general',
       '@epscheduler/plugin-jobs',
@@ -256,6 +280,7 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       '@epscheduler/plugin-plugins',
       '@epscheduler/plugin-runs',
       '@epscheduler/plugin-scheduler',
+      '@epscheduler/plugin-settings',
     ])
     const catalog = getMockNodeCatalogForTesting()
     const expectedCatalog: Array<[string, string]> = [
@@ -300,19 +325,22 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
     expect(Object.keys(props('general.foreach'))).toEqual(['items', 'job_code', 'params', 'item_param', 'index_param', 'max_items', 'timeout_seconds', 'test_mode'])
   })
 
-  it('写操作规则：canDisable:false 内置(general/nodes/plugins)启停也只读；可停用内置允许启停但不可切换版本/卸载；外部不受保护', () => {
+  it('写操作规则：canDisable:false 内置(general/nodes/plugins/settings)启停也只读；可停用内置允许启停但不可切换版本/卸载；外部不受保护', () => {
     const plugins = getMockPluginsForTesting()
     const readonlyBuiltins = plugins.filter((p) => p.builtin && !p.canDisable)
     expect(readonlyBuiltins.map((p) => p.name)).toEqual([
       '@epscheduler/plugin-general',
       '@epscheduler/plugin-nodes',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
     ])
     const toggleableBuiltins = plugins.filter((p) => p.builtin && p.canDisable)
     expect(toggleableBuiltins.map((p) => p.name)).toEqual([
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-admin',
@@ -353,7 +381,7 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       expect(afterDisable).toMatchObject({ enabled: false, status: 'disabled', canDisable: true })
       const enabled = setMockBuiltinPluginEnabledForTesting('@epscheduler/plugin-admin', true)
       expect(enabled).toMatchObject({ enabled: true, status: 'active' })
-      for (const readonlyName of ['@epscheduler/plugin-general', '@epscheduler/plugin-nodes', '@epscheduler/plugin-plugins']) {
+      for (const readonlyName of ['@epscheduler/plugin-general', '@epscheduler/plugin-nodes', '@epscheduler/plugin-plugins', '@epscheduler/plugin-settings']) {
         expect(() => setMockBuiltinPluginEnabledForTesting(readonlyName, false)).toThrow()
         expect(getMockPluginsForTesting().find((p) => p.name === readonlyName)).toMatchObject({
           enabled: true,
@@ -378,10 +406,11 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       }
     }
     try {
-      // 停用 jobs：被 runs / scheduler 依赖 → 409 plugin.required_by
+      // 停用 jobs：被 runs / backfill / scheduler 依赖 → 409 plugin.required_by
       const blockJobs = errorOf(() => toggle('jobs', false))
       expect(blockJobs).toMatchObject({ status: 409, code: 'plugin.required_by' })
       expect((blockJobs.details as { dependents: string[] }).dependents.sort()).toEqual([
+        '@epscheduler/plugin-backfill',
         '@epscheduler/plugin-runs',
         '@epscheduler/plugin-scheduler',
       ])
@@ -397,8 +426,16 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       expect(blockAssets.details).toMatchObject({
         componentDependents: [{ plugin: '@epscheduler/plugin-jobs', component: 'web:job-editor' }],
       })
-      // scheduler 不依赖自身被依赖 → 可停用；runs 仍被 scheduler 停用后无依赖 → 可停用；最后 jobs
+      // alerts 独立（requires []）→ 可单独停用，不影响 runs/jobs；恢复后再继续
+      expect(toggle('alerts', false)).toMatchObject({ enabled: false, status: 'disabled' })
+      expect(plugins().find((p) => p.name === '@epscheduler/plugin-runs')).toMatchObject({ enabled: true, status: 'active' })
+      expect(toggle('alerts', true)).toMatchObject({ enabled: true, status: 'active' })
+      // scheduler 不依赖自身被依赖 → 可停用；runs 仍被 backfill 依赖（requires jobs/runs）→ 先停 backfill 再停 runs；最后 jobs
       expect(toggle('scheduler', false)).toMatchObject({ enabled: false, status: 'disabled' })
+      const blockRuns = errorOf(() => toggle('runs', false))
+      expect(blockRuns).toMatchObject({ status: 409, code: 'plugin.required_by' })
+      expect((blockRuns.details as { dependents: string[] }).dependents).toEqual(['@epscheduler/plugin-backfill'])
+      expect(toggle('backfill', false)).toMatchObject({ enabled: false, status: 'disabled' })
       expect(toggle('runs', false)).toMatchObject({ enabled: false, status: 'disabled' })
       expect(toggle('jobs', false)).toMatchObject({ enabled: false, status: 'disabled' })
       // catalog 只依赖 nodes（不可停用）→ 可单独停用
@@ -436,10 +473,11 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       expect(failRuns.code).toBe('plugin.dependency_unavailable')
       expect((failRuns.details as { missing: string[] }).missing).toEqual(['runs'])
       expect(toggle('runs', true)).toMatchObject({ enabled: true, status: 'active' })
+      expect(toggle('backfill', true)).toMatchObject({ enabled: true, status: 'active' })
       expect(toggle('scheduler', true)).toMatchObject({ enabled: true, status: 'active' })
       expect(plugins().filter((p) => p.builtin).every((p) => p.enabled && p.status === 'active')).toBe(true)
     } finally {
-      for (const short of ['assets', 'catalog', 'jobs', 'runs', 'scheduler', 'admin']) {
+      for (const short of ['assets', 'catalog', 'jobs', 'backfill', 'alerts', 'runs', 'scheduler', 'settings', 'admin']) {
         try {
           toggle(short, true)
         } catch {
@@ -650,24 +688,37 @@ describe('组件 requires 展示与组件级错误文案（纯函数，task-75�
 })
 
 describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () => {
-  it('9 内置 + 4 外部均带 components，内置 Web/API/节点组件与契约一致', () => {
+  it('12 内置 + 4 外部均带 components，内置 Web/API/节点组件与契约一致', () => {
     const plugins = getMockPluginsForTesting()
-    expect(plugins).toHaveLength(13)
+    expect(plugins).toHaveLength(16)
     const components = (name: string) => plugins.find((p) => p.name === name)?.components ?? []
     expect(components('@epscheduler/plugin-jobs').map((c) => `${c.type}:${c.id}:${c.label}:${c.enabled}`)).toEqual([
-      'web:web:jobs:作业列表:true',
       'web:web:job-editor:在线编辑器:true',
+      'web:web:jobs:作业列表:true',
       'api:api:jobs:API jobs:true',
       'api:api:transfer:API transfer:true',
       'api:api:webhooks:API webhooks:true',
     ])
-    expect(components('@epscheduler/plugin-runs').map((c) => c.id)).toEqual(['web:runs', 'web:run-detail', 'api:runs'])
+    expect(components('@epscheduler/plugin-runs').map((c) => c.id)).toEqual(['web:run-detail', 'web:runs', 'api:runs'])
     expect(components('@epscheduler/plugin-catalog').map((c) => c.id)).toEqual(['web:catalog', 'api:catalog'])
     expect(components('@epscheduler/plugin-plugins')).toEqual([
       { id: 'web:plugins', type: 'web', label: '插件管理', enabled: true, canDisable: false, requires: [] },
     ])
     expect(components('@epscheduler/plugin-jobs').every((c) => c.canDisable === true)).toBe(true)
-    expect(components('@epscheduler/plugin-admin').map((c) => c.id)).toEqual(['web:system', 'api:users', 'api:audits'])
+    expect(components('@epscheduler/plugin-admin').map((c) => c.id)).toEqual(['api:audits', 'api:users'])
+    expect(components('@epscheduler/plugin-runs').map((c) => c.id)).toEqual(['web:run-detail', 'web:runs', 'api:runs'])
+    expect(components('@epscheduler/plugin-runs').some((c) => c.id === 'web:backfill' || c.id === 'web:alerts')).toBe(false)
+    expect(components('@epscheduler/plugin-backfill').map((c) => `${c.id}:${c.type}:${c.label}:${c.requires.join(',')}`)).toEqual([
+      'web:batch-runs:web:批量运行:api:backfill',
+      'api:backfill:api:API backfill:',
+    ])
+    expect(components('@epscheduler/plugin-alerts').map((c) => `${c.id}:${c.type}:${c.label}:${c.requires.join(',')}`)).toEqual([
+      'web:alerts:web:告警中心:api:alerts',
+      'api:alerts:api:API alerts:',
+    ])
+    expect(components('@epscheduler/plugin-settings')).toEqual([
+      { id: 'web:settings', type: 'web', label: '设置', enabled: true, canDisable: false, requires: [] },
+    ])
     expect(components('@epscheduler/plugin-assets').map((c) => c.id)).toEqual(['web:files', 'api:assets'])
     expect(components('@epscheduler/plugin-nodes')).toEqual([])
     expect(components('@epscheduler/plugin-scheduler')).toEqual([])
@@ -743,9 +794,9 @@ describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () 
         code: 'invalid_request',
       })
       // 父插件停用：组件不可切换；重新启用后保留之前的组件禁用状态
-      expect(setMockPluginComponentEnabledForTesting(admin, 'web:system', false).components.find((c) => c.id === 'web:system')?.enabled).toBe(false)
+      expect(setMockPluginComponentEnabledForTesting(admin, 'api:users', false).components.find((c) => c.id === 'api:users')?.enabled).toBe(false)
       expect(setMockBuiltinPluginEnabledForTesting(admin, false)).toMatchObject({ enabled: false, status: 'disabled' })
-      const pluginDisabled = errorOf(() => setMockPluginComponentEnabledForTesting(admin, 'web:system', true))
+      const pluginDisabled = errorOf(() => setMockPluginComponentEnabledForTesting(admin, 'api:users', true))
       expect(pluginDisabled).toMatchObject({ status: 409, code: 'plugin.disabled' })
       expect(pluginDisabled.details).toEqual({ name: admin })
       // 父插件停用检查先于组件查找（即使组件不存在也返回 plugin.disabled）
@@ -755,8 +806,8 @@ describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () 
       })
       const reEnabledPlugin = setMockBuiltinPluginEnabledForTesting(admin, true)
       expect(reEnabledPlugin).toMatchObject({ enabled: true, status: 'active' })
-      expect(reEnabledPlugin.components.find((c) => c.id === 'web:system')?.enabled).toBe(false)
-      expect(setMockPluginComponentEnabledForTesting(admin, 'web:system', true).components.find((c) => c.id === 'web:system')?.enabled).toBe(true)
+      expect(reEnabledPlugin.components.find((c) => c.id === 'api:users')?.enabled).toBe(false)
+      expect(setMockPluginComponentEnabledForTesting(admin, 'api:users', true).components.find((c) => c.id === 'api:users')?.enabled).toBe(true)
     } finally {
       try {
         setMockBuiltinPluginEnabledForTesting(admin, true)
@@ -765,7 +816,7 @@ describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () 
       }
       for (const [name, component] of [
         [jobs, 'web:jobs'],
-        [admin, 'web:system'],
+        [admin, 'api:users'],
       ] as const) {
         try {
           setMockPluginComponentEnabledForTesting(name, component, true)
@@ -809,7 +860,11 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
     'web:runs',
     'web:run-detail',
     'web:catalog',
-    'web:system',
+    'web:batch-runs',
+    'api:backfill',
+    'web:alerts',
+    'api:alerts',
+    'web:settings',
   ] as const
   const errorOf = (fn: () => unknown) => {
     try {
@@ -820,7 +875,7 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
     }
   }
 
-  it('13 插件组件 requires 契约：内置/外部依赖 id 按 core 规则（排序升序、默认 []）', () => {
+  it('16 插件组件 requires 契约：内置/外部依赖 id 按 core 规则（排序升序、默认 []）', () => {
     const plugins = getMockPluginsForTesting()
     const comps = (name: string) => plugins.find((p) => p.name === name)?.components ?? []
     for (const plugin of plugins) {
@@ -842,8 +897,14 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
     expect(comps('@epscheduler/plugin-runs').find((c) => c.id === 'api:runs')?.requires).toEqual([])
     expect(comps('@epscheduler/plugin-catalog').find((c) => c.id === 'web:catalog')?.requires).toEqual(['api:catalog'])
     expect(comps('@epscheduler/plugin-catalog').find((c) => c.id === 'api:catalog')?.requires).toEqual([])
-    expect(comps('@epscheduler/plugin-admin').find((c) => c.id === 'web:system')?.requires).toEqual(['api:audits', 'api:users'])
-    expect(comps('@epscheduler/plugin-admin').filter((c) => c.id.startsWith('api:')).every((c) => c.requires.length === 0)).toBe(true)
+    expect(comps('@epscheduler/plugin-backfill').find((c) => c.id === 'web:batch-runs')?.requires).toEqual(['api:backfill'])
+    expect(comps('@epscheduler/plugin-backfill').find((c) => c.id === 'api:backfill')?.requires).toEqual([])
+    expect(comps('@epscheduler/plugin-alerts').find((c) => c.id === 'web:alerts')?.requires).toEqual(['api:alerts'])
+    expect(comps('@epscheduler/plugin-alerts').find((c) => c.id === 'api:alerts')?.requires).toEqual([])
+    expect(comps('@epscheduler/plugin-settings').find((c) => c.id === 'web:settings')).toMatchObject({ canDisable: false, enabled: true, requires: [] })
+    expect(comps('@epscheduler/plugin-admin').map((c) => c.id)).toEqual(['api:audits', 'api:users'])
+    expect(comps('@epscheduler/plugin-admin').every((c) => c.requires.length === 0)).toBe(true)
+    expect(comps('@epscheduler/plugin-admin').some((c) => c.id === 'web:system')).toBe(false)
     expect(comps('@epscheduler/plugin-plugins').find((c) => c.id === 'web:plugins')?.requires).toEqual([])
     expect(comps('@epscheduler/plugin-general').every((c) => c.requires.length === 0)).toBe(true)
     expect(comps('@epscheduler/plugin-assets').find((c) => c.id === 'web:files')?.requires).toEqual(['api:assets'])
@@ -919,27 +980,15 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
       }
       expect(getMockPluginsForTesting().filter((p) => p.builtin).every((p) => p.components.every((c) => c.enabled))).toBe(true)
     } finally {
-      for (const [name, component] of COMPONENT_RESTORE_ORDER.map((c) => [
-        c.startsWith('web:system') || c.startsWith('api:users') || c.startsWith('api:audits')
-          ? '@epscheduler/plugin-admin'
-          : c === 'api:assets'
-            ? '@epscheduler/plugin-assets'
-            : c.startsWith('api:transfer') || c.startsWith('api:webhooks') || c.startsWith('api:jobs') || c.startsWith('web:')
-              ? c.includes('runs') || c.includes('run-detail') || c === 'api:runs'
-                ? '@epscheduler/plugin-runs'
-                : c.includes('catalog')
-                  ? '@epscheduler/plugin-catalog'
-                  : '@epscheduler/plugin-jobs'
-              : '@epscheduler/plugin-admin',
-        c,
-      ] as const)) {
+      for (const component of COMPONENT_RESTORE_ORDER) {
+        const name = pluginNameForComponent(component)
         try {
           setMockPluginComponentEnabledForTesting(name, component, true)
         } catch {
           /* ignore */
         }
       }
-      for (const short of ['catalog', 'jobs', 'runs', 'scheduler', 'assets', 'admin']) {
+      for (const short of ['catalog', 'jobs', 'backfill', 'runs', 'scheduler', 'assets', 'admin']) {
         try {
           setMockBuiltinPluginEnabledForTesting(`@epscheduler/plugin-${short}`, true)
         } catch {
@@ -966,8 +1015,9 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
         componentDependents: [{ plugin: '@epscheduler/plugin-jobs', component: 'web:job-editor' }],
       })
       expect(plugins().find((p) => p.name === '@epscheduler/plugin-catalog')).toMatchObject({ enabled: true, status: 'active' })
-      // 停 scheduler→runs→jobs 插件；停 catalog（jobs 不活跃 → 无组件依赖方）
+      // 停 scheduler→backfill→runs→jobs 插件；停 catalog（jobs 不活跃 → 无组件依赖方）
       expect(toggle('scheduler', false)).toMatchObject({ enabled: false })
+      expect(toggle('backfill', false)).toMatchObject({ enabled: false })
       expect(toggle('runs', false)).toMatchObject({ enabled: false })
       expect(toggle('jobs', false)).toMatchObject({ enabled: false })
       expect(toggle('catalog', false)).toMatchObject({ enabled: false })
@@ -991,6 +1041,7 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
       expect(toggle('catalog', true)).toMatchObject({ enabled: true, status: 'active' })
       expect(toggle('jobs', true)).toMatchObject({ enabled: true, status: 'active' })
       expect(toggle('runs', true)).toMatchObject({ enabled: true })
+      expect(toggle('backfill', true)).toMatchObject({ enabled: true })
       expect(toggle('scheduler', true)).toMatchObject({ enabled: true })
       // 场景二：先禁用 web:job-editor 组件，则可在 catalog 停用状态下启用 jobs
       setComp('@epscheduler/plugin-jobs', 'web:job-editor', false)
@@ -1000,14 +1051,16 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
           ?.components.find((c) => c.id === 'web:job-editor')?.enabled,
       ).toBe(false)
       expect(toggle('scheduler', false)).toMatchObject({ enabled: false })
+      expect(toggle('backfill', false)).toMatchObject({ enabled: false })
       expect(toggle('runs', false)).toMatchObject({ enabled: false })
       expect(toggle('jobs', false)).toMatchObject({ enabled: false })
       expect(toggle('catalog', false)).toMatchObject({ enabled: false })
       expect(toggle('jobs', true)).toMatchObject({ enabled: true, status: 'active' })
       expect(plugins().find((p) => p.name === '@epscheduler/plugin-catalog')).toMatchObject({ enabled: false })
-      // 恢复：catalog→runs→scheduler→web:job-editor
+      // 恢复：catalog→runs→backfill→scheduler→web:job-editor
       expect(toggle('catalog', true)).toMatchObject({ enabled: true })
       expect(toggle('runs', true)).toMatchObject({ enabled: true })
+      expect(toggle('backfill', true)).toMatchObject({ enabled: true })
       expect(toggle('scheduler', true)).toMatchObject({ enabled: true })
       setComp('@epscheduler/plugin-jobs', 'web:job-editor', true)
       expect(
@@ -1018,25 +1071,15 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
       expect(plugins().filter((p) => p.builtin).every((p) => p.enabled && p.status === 'active')).toBe(true)
       expect(plugins().filter((p) => p.builtin).every((p) => p.components.every((c) => c.enabled))).toBe(true)
     } finally {
-      for (const [name, component] of COMPONENT_RESTORE_ORDER.map((c) => [
-        c.startsWith('web:system') || c.startsWith('api:users') || c.startsWith('api:audits')
-          ? '@epscheduler/plugin-admin'
-          : c === 'api:assets'
-            ? '@epscheduler/plugin-assets'
-            : c === 'api:runs' || c === 'web:runs' || c === 'web:run-detail'
-              ? '@epscheduler/plugin-runs'
-              : c.includes('catalog')
-                ? '@epscheduler/plugin-catalog'
-                : '@epscheduler/plugin-jobs',
-        c,
-      ] as const)) {
+      for (const component of COMPONENT_RESTORE_ORDER) {
+        const name = pluginNameForComponent(component)
         try {
           setMockPluginComponentEnabledForTesting(name, component, true)
         } catch {
           /* ignore */
         }
       }
-      for (const short of ['assets', 'catalog', 'jobs', 'runs', 'scheduler', 'admin']) {
+      for (const short of ['assets', 'catalog', 'jobs', 'backfill', 'alerts', 'runs', 'scheduler', 'settings', 'admin']) {
         try {
           toggle(short, true)
         } catch {
@@ -1079,5 +1122,110 @@ describe('mock 组件依赖与节点占用校验（task-75 安全加固）', () 
         .find((p) => p.name === general)
         ?.components.find((c) => c.id === 'node:general.code')?.enabled,
     ).toBe(true)
+  })
+})
+
+describe('第二波独立内置插件：backfill/alerts/settings/admin 启停与组件依赖（task-150）', () => {
+  const toggle = (short: string, enabled: boolean) =>
+    setMockBuiltinPluginEnabledForTesting(`@epscheduler/plugin-${short}`, enabled)
+  const errorOf = (fn: () => unknown) => {
+    try {
+      fn()
+      throw new Error('expected error')
+    } catch (err) {
+      return err as { status?: number; code?: string; message?: string; details?: Record<string, unknown> }
+    }
+  }
+  const plugin = (short: string) => getMockPluginsForTesting().find((p) => p.name === `@epscheduler/plugin-${short}`)!
+
+  it('停用 backfill 仅隐藏/停用批量运行，不影响 runs/alerts/settings；停用 alerts 不影响其它；settings 只读不可停用', () => {
+    try {
+      expect(toggle('backfill', false)).toMatchObject({ enabled: false, status: 'disabled' })
+      expect(plugin('runs')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('alerts')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('settings')).toMatchObject({ enabled: true, status: 'active' })
+      expect(toggle('backfill', true)).toMatchObject({ enabled: true, status: 'active' })
+
+      expect(toggle('alerts', false)).toMatchObject({ enabled: false, status: 'disabled' })
+      expect(plugin('backfill')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('runs')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('settings')).toMatchObject({ enabled: true, status: 'active' })
+      expect(toggle('alerts', true)).toMatchObject({ enabled: true, status: 'active' })
+
+      const error = errorOf(() => toggle('settings', false))
+      expect(error).toMatchObject({ status: 409, code: 'plugin.builtin_readonly' })
+      expect(plugin('settings')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('settings').components.find((c) => c.id === 'web:settings')).toMatchObject({
+        enabled: true,
+        canDisable: false,
+      })
+    } finally {
+      for (const short of ['backfill', 'alerts', 'settings']) {
+        try {
+          toggle(short, true)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  })
+
+  it('停用 runs 被 backfill 与 scheduler 同时依赖阻止（details.dependents），状态不变；admin 停用不影响 settings', () => {
+    try {
+      const blockRuns = errorOf(() => toggle('runs', false))
+      expect(blockRuns).toMatchObject({ status: 409, code: 'plugin.required_by' })
+      expect((blockRuns.details as { dependents: string[] }).dependents.sort()).toEqual([
+        '@epscheduler/plugin-backfill',
+        '@epscheduler/plugin-scheduler',
+      ])
+      expect(plugin('runs')).toMatchObject({ enabled: true, status: 'active' })
+
+      expect(toggle('admin', false)).toMatchObject({ enabled: false, status: 'disabled' })
+      expect(plugin('settings')).toMatchObject({ enabled: true, status: 'active' })
+      expect(plugin('settings').components.find((c) => c.id === 'web:settings')).toMatchObject({ enabled: true })
+      expect(toggle('admin', true)).toMatchObject({ enabled: true, status: 'active' })
+    } finally {
+      for (const short of ['runs', 'backfill', 'scheduler', 'alerts', 'admin', 'settings']) {
+        try {
+          toggle(short, true)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  })
+
+  it('alerts 组件依赖：停 api:alerts 被 web:alerts 阻止；先停 web:alerts 后可停 api:alerts；恢复后可重新启用 web:alerts', () => {
+    const name = '@epscheduler/plugin-alerts'
+    const setComp = (component: string, enabled: boolean) =>
+      setMockPluginComponentEnabledForTesting(name, component, enabled)
+    try {
+      const blockApi = errorOf(() => setComp('api:alerts', false))
+      expect(blockApi).toMatchObject({ status: 409, code: 'plugin.component_required_by' })
+      expect(blockApi.details).toMatchObject({
+        name,
+        component: 'api:alerts',
+        dependents: [{ plugin: name, component: 'web:alerts' }],
+      })
+      expect(setComp('web:alerts', false).components.find((c) => c.id === 'web:alerts')?.enabled).toBe(false)
+      expect(setComp('api:alerts', false).components.find((c) => c.id === 'api:alerts')?.enabled).toBe(false)
+      const failWeb = errorOf(() => setComp('web:alerts', true))
+      expect(failWeb).toMatchObject({ status: 409, code: 'plugin.component_dependency_unavailable' })
+      expect(setComp('api:alerts', true).components.find((c) => c.id === 'api:alerts')?.enabled).toBe(true)
+      expect(setComp('web:alerts', true).components.find((c) => c.id === 'web:alerts')?.enabled).toBe(true)
+      expect(plugin('alerts')).toMatchObject({ enabled: true, status: 'active' })
+    } finally {
+      try {
+        setMockPluginComponentEnabledForTesting(name, 'api:alerts', true)
+        setMockPluginComponentEnabledForTesting(name, 'web:alerts', true)
+      } catch {
+        /* ignore */
+      }
+      try {
+        toggle('alerts', true)
+      } catch {
+        /* ignore */
+      }
+    }
   })
 })

@@ -18,6 +18,7 @@ export function deriveBuiltinPluginId(name: string): string {
 export interface PluginComponentStateLike {
   id: string
   enabled: boolean
+  requires?: readonly string[]
 }
 
 export type BuiltinPluginStateLike = Pick<PluginInfo, 'name' | 'builtin' | 'enabled' | 'status'> & {
@@ -63,17 +64,36 @@ export interface BuiltinPageStateLike {
 }
 
 /**
- * 内置页面组件是否启用（除父插件 active 外检查 web:<pageId> 组件）：
- * - 若插件条目 components 中不存在该组件（或旧响应无 components 字段）→ 按可用兼容（true）；
- * - 组件存在时要求 enabled === true（仅 canDisable:false 的组件也按自身 enabled，默认 true）。
+ * 某个内置插件组件是否启用：
+ * - 插件条目不存在 → false；
+ * - 旧响应无 components 字段 → 按可用兼容（true）；
+ * - 有组件列表但缺少该组件 → false（例如 admin 已移除 web:system / api 组件不存在）；
+ * - 组件存在时要求 enabled !== false（仅 canDisable:false 的组件也按自身 enabled，默认 true）。
  */
+export function isBuiltinComponentEnabled(
+  plugins: readonly BuiltinPluginStateLike[] | null | undefined,
+  pluginId: string,
+  componentId: string,
+): boolean {
+  if (!plugins) return false
+  const entry = findBuiltinPluginEntry(plugins, pluginId)
+  if (!entry) return false
+  const components = entry.components
+  if (!Array.isArray(components)) return true
+  const component = components.find((item) => item.id === componentId)
+  if (!component) return false
+  return component.enabled !== false
+}
+
+/** 内置页面组件是否启用（除父插件 active 外检查 web:<pageId> 组件；列表缺该页面组件时保留旧响应兼容 true）。 */
 export function isBuiltinPageComponentEnabled(
   plugins: readonly BuiltinPluginStateLike[] | null | undefined,
   pluginId: string,
   page: BuiltinPageStateLike,
 ): boolean {
   const componentId = builtinPageComponentId(page)
-  if (!componentId || !plugins) return true
+  if (!componentId) return true
+  if (!plugins) return true
   const entry = findBuiltinPluginEntry(plugins, pluginId)
   if (!entry) return false
   const components = entry.components
@@ -99,6 +119,32 @@ export function isBuiltinPageVisible(
  *   （若 components 中无该组件则按可用兼容）；
  * - 目录未加载（null）→ 仅不可停用（canDisable=false）的内置页按可用处理（加载完成后按真实状态过滤）。
  */
+function pageComponentDependenciesAvailable(
+  plugins: readonly BuiltinPluginStateLike[],
+  pluginId: string,
+  page: BuiltinPageStateLike,
+): boolean {
+  const componentId = builtinPageComponentId(page)
+  if (!componentId) return true
+  const entry = findBuiltinPluginEntry(plugins, pluginId)
+  if (!entry || !Array.isArray(entry.components)) return true
+  const component = entry.components.find((item) => item.id === componentId)
+  if (!component) return true
+  return (component.requires ?? []).every((required: string) => {
+    const own = entry.components?.find((item) => item.id === required)
+    if (own) return own.enabled !== false
+    // 跨插件组件依赖（如 jobs 的 web:job-editor 依赖 assets 的 api:assets / catalog 的 api:catalog）
+    return plugins.some(
+      (item) =>
+        item.builtin &&
+        item.enabled &&
+        item.status === 'active' &&
+        Array.isArray(item.components) &&
+        item.components.some((candidate) => candidate.id === required && candidate.enabled !== false),
+    )
+  })
+}
+
 export function isBuiltinPageAvailable(
   plugins: readonly BuiltinPluginStateLike[] | null | undefined,
   contribution: { pluginId: string; canDisable?: boolean },
@@ -108,7 +154,8 @@ export function isBuiltinPageAvailable(
   if (!builtinPageAllowedForRole(page.roles, role)) return false
   if (!plugins) return contribution.canDisable === false
   if (!isBuiltinPluginEnabled(plugins, contribution.pluginId)) return false
-  return isBuiltinPageComponentEnabled(plugins, contribution.pluginId, page)
+  if (!isBuiltinPageComponentEnabled(plugins, contribution.pluginId, page)) return false
+  return pageComponentDependenciesAvailable(plugins, contribution.pluginId, page)
 }
 
 /** 该角色访问此内置页时是否需要读取插件目录（可停用的内置插件需要按目录状态守卫）。 */

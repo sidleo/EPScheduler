@@ -7,6 +7,7 @@ import { startServer, type RunningServer } from '../src/app.js'
 const ADMIN_PASS = 'ComponentDeps-Pass-2026!'
 const JOBS = '@epscheduler/plugin-jobs'
 const RUNS = '@epscheduler/plugin-runs'
+const BACKFILL = '@epscheduler/plugin-backfill'
 const SCHEDULER = '@epscheduler/plugin-scheduler'
 const CATALOG = '@epscheduler/plugin-catalog'
 const ASSETS = '@epscheduler/plugin-assets'
@@ -111,7 +112,7 @@ describe('component dependency validation and plugin-level component dependencie
       expect(blockAssets.body.error.details.dependents).toEqual(expect.arrayContaining([JOBS, RUNS]))
       expect(blockAssets.body.error.details.componentDependents).toEqual([{ plugin: JOBS, component: 'web:job-editor' }])
 
-      // admin has no dependents → disabling it is allowed; its own web:system requiring own APIs does not block.
+      // admin has no dependents → disabling it is allowed; settings shell is decoupled from admin.
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: ADMIN })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: ADMIN })).status).toBe(200)
 
@@ -150,7 +151,7 @@ describe('component dependency validation and plugin-level component dependencie
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: JOBS, component: 'web:job-editor' })).status).toBe(200)
 
       // --- plugin-level enable: jobs enabled component requires api:catalog from a disabled plugin ---
-      for (const name of [SCHEDULER, RUNS, JOBS]) {
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS]) {
         expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name })).status, `disable ${name}`).toBe(200)
       }
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: CATALOG })).status).toBe(200)
@@ -171,26 +172,29 @@ describe('component dependency validation and plugin-level component dependencie
       expect(jobsState).toMatchObject({ enabled: false, status: 'disabled' })
       expect((await api(server.url, admin.token, 'GET', '/api/jobs')).status).toBe(404)
       expect((server.ctx as any).get('jobs')).toBeUndefined()
-      // Recovery: enable catalog first, then jobs, then runs/scheduler.
+      // Recovery: enable catalog first, then jobs, then runs/backfill/scheduler.
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: CATALOG })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: JOBS })).status).toBe(200)
       expect((await api(server.url, admin.token, 'GET', '/api/jobs')).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: RUNS })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: BACKFILL })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: SCHEDULER })).status).toBe(200)
 
       // --- workflow: disable the page component while jobs is active, then disable jobs/catalog, then enable jobs ---
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: JOBS, component: 'web:job-editor' })).status).toBe(200)
-      for (const name of [SCHEDULER, RUNS, JOBS]) {
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS]) {
         expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name })).status).toBe(200)
       }
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: CATALOG })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: JOBS })).status).toBe(200)
       expect((await api(server.url, admin.token, 'GET', '/api/jobs')).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: RUNS })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: BACKFILL })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: SCHEDULER })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: CATALOG })).status).toBe(200)
       // While jobs is disabled, component toggles are still rejected with plugin.disabled.
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: SCHEDULER })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: BACKFILL })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: RUNS })).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: JOBS })).status).toBe(200)
       const toggleDisabledParent = await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: JOBS, component: 'web:job-editor' })

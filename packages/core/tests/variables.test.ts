@@ -39,6 +39,7 @@ interface Ctx {
   graph: Graph
   jobs: Jobs
   runner: Runner
+  secrets: Secrets
   counters: Record<string, any>
   eventLog: Array<{ event: string; data: any }>
   dispose: () => void
@@ -87,14 +88,31 @@ function setup(): Ctx {
       execute: (_input: any, ctx: NodeExecutionContext) => {
         const p = ctx.params
         counters.received.push(p)
-        ctx.logger.info(`apiKey=${String(p.apiKey)} pin=${String(p.pin)} visible=${String(p.visible)}`)
+        ctx.logger.info(`apiKey=${String(p.apiKey)} pin=${String(p.pin)} clientSecret=${String(p.clientSecret)} visible=${String(p.visible)}`)
         ctx.logger.log('normal-log')
         return { value: 'logged' }
+      },
+    },
+    {
+      code: 'v.secretflaky',
+      category: 'unit',
+      displayName: 'Secret Flaky',
+      configSchema: { type: 'object' },
+      sideEffects: false,
+      execute: (input: any, ctx: NodeExecutionContext) => {
+        const p = ctx.params
+        counters.received.push(p)
+        counters.flakyCalls = (counters.flakyCalls ?? 0) + 1
+        ctx.logger.info(`secret=${String(p.apiKey)} visible=${String(p.visible)}`)
+        const failUntil = Number(input.config?.failUntil ?? 0)
+        if (counters.flakyCalls <= failUntil) throw new Error('boom')
+        return { value: p.apiKey }
       },
     },
   ]
   for (const def of defs) nodes.register(def, { plugin: { name: PROVIDER, version: '1.0.0' } })
   const jobs = new Jobs({ db, graph, nodes, audit, hostVersion: '1.0.0' })
+  const secrets = new Secrets()
   const runner = new Runner({
     db,
     nodes,
@@ -102,7 +120,7 @@ function setup(): Ctx {
     events,
     audit,
     process: new Processes(),
-    secrets: new Secrets(),
+    secrets,
     assets: new Assets(tmp),
     hostVersion: '1.0.0',
     cancelledGraceMs: 1000,
@@ -115,6 +133,7 @@ function setup(): Ctx {
     graph,
     jobs,
     runner,
+    secrets,
     counters,
     eventLog,
     dispose: () => {
@@ -181,15 +200,15 @@ describe('job variableDefs: normalization and legacy compatibility', () => {
       const { draft, errors } = sanitizeDraft(
         rawDraft({
           variableDefs: [
-            { key: 'apiKey', type: 'string', extra: 'dropped' },
-            { key: 'retries', type: 'number', required: true, secret: true, description: 'retry count' },
+            { key: 'apiKey', type: 'string', secretRef: 'vault/api-key', extra: 'dropped' },
+            { key: 'retries', type: 'number', required: true, description: 'retry count' },
           ],
         }),
       )
       expect(errors).toEqual([])
       expect(draft.variableDefs).toEqual([
-        { key: 'apiKey', type: 'string', required: false, secret: false },
-        { key: 'retries', type: 'number', required: true, secret: true, description: 'retry count' },
+        { key: 'apiKey', type: 'string', required: false, secret: true, secretRef: 'vault/api-key' },
+        { key: 'retries', type: 'number', required: true, secret: false, description: 'retry count' },
       ])
       // Old stored draft/revision without variableDefs normalizes identically to explicit [].
       const oldDraft = rawDraft({
@@ -233,14 +252,16 @@ describe('job variableDefs: normalization and legacy compatibility', () => {
   it('round-trips variableDefs through YAML export/import', async () => {
     const c = setup()
     try {
-      const draft = rawDraft({
-        defaultParams: { apiKey: 'secret-default', retries: 3 },
-        variableDefs: [
-          { key: 'apiKey', type: 'string', required: true, secret: true, description: 'API key' },
-          { key: 'retries', type: 'number', required: false, secret: false },
-          { key: 'flags', type: 'json', required: false, secret: false },
-        ],
-      })
+      const draft = sanitizeDraft(
+        rawDraft({
+          defaultParams: { retries: 3 },
+          variableDefs: [
+            { key: 'apiKey', type: 'string', required: true, secretRef: 'yaml/api-key', description: 'API key' },
+            { key: 'retries', type: 'number', required: false, secret: false },
+            { key: 'flags', type: 'json', required: false, secret: false },
+          ],
+        }),
+      ).draft
       storeJob(c, 'yaml-vars', draft)
       const exported = c.jobs.exportYaml('yaml-vars')
       expect(exported.yaml).toContain('variableDefs:')
@@ -285,14 +306,13 @@ describe('job variableDefs: graph validation', () => {
           send_card: false,
           use_yesterday: true,
           region: 'east',
-          token: 'abc',
           count: 0,
           enabled: false,
           payload: null,
           cfg: { a: [1, 2] },
         },
         variableDefs: [
-          { key: 'token', type: 'string', required: true, secret: true, description: 'api token' },
+          { key: 'token', type: 'string', required: true, secretRef: 'api/token', description: 'api token' },
           { key: 'count', type: 'number' },
           { key: 'enabled', type: 'boolean' },
           { key: 'payload', type: 'json' },
@@ -377,6 +397,39 @@ describe('job variableDefs: graph validation', () => {
       expect(issues.find((i) => i.code === 'invalid_variable_required')!.field).toBe('variableDefs[1].required')
       expect(issues.find((i) => i.code === 'invalid_variable_secret')!.field).toBe('variableDefs[1].secret')
       expect(issues.find((i) => i.code === 'invalid_variable_description')!.field).toBe('variableDefs[1].description')
+
+      // secretRef rules: secret=true requires a ref; refs must be non-empty tag-free strings on type=string.
+      issues = await validate(c, {
+        variableDefs: [
+          { key: 'legacySecret', type: 'string', secret: true },
+          { key: 'emptyRef', type: 'string', secretRef: '' },
+          { key: 'spaceRef', type: 'string', secretRef: 'bad ref' },
+          { key: 'controlRef', type: 'string', secretRef: 'bad\u0007ref' },
+          { key: 'numberRef', type: 'string', secretRef: 5 },
+          { key: 'typedRef', type: 'number', secretRef: 'vault/n' },
+        ],
+      })
+      const secretRefIssues = issues.filter((i) => i.code === 'invalid_variable_secret_ref' || i.code === 'missing_variable_secret_ref')
+      expect(issues.some((i) => i.code === 'missing_variable_secret_ref' && i.field === 'variableDefs[0].secretRef')).toBe(true)
+      expect(issues.filter((i) => i.code === 'invalid_variable_secret_ref')).toHaveLength(5)
+      for (const index of [1, 2, 3, 4, 5]) {
+        expect(secretRefIssues.some((i) => i.field === `variableDefs[${index}].secretRef`)).toBe(true)
+      }
+
+      // A secretRef variable must not have a plaintext default in defaultParams.
+      issues = await validate(c, {
+        defaultParams: { token: 'plaintext-default', other: 'ok' },
+        variableDefs: [
+          { key: 'token', type: 'string', secretRef: 'vault/token' },
+          { key: 'other', type: 'string' },
+        ],
+      })
+      expect(issues.filter((i) => i.code === 'secret_variable_default_not_allowed')).toHaveLength(1)
+      expect(issues.find((i) => i.code === 'secret_variable_default_not_allowed')).toMatchObject({
+        field: 'defaultParams.token',
+        scope: 'graph',
+      })
+      expect(issues.some((i) => i.code === 'invalid_variable_default')).toBe(false)
 
       // Default value type mismatches (strict types, finite number; json accepts null/objects/arrays).
       issues = await validate(c, {
@@ -635,170 +688,330 @@ describe('job variableDefs: runtime validation', () => {
   })
 })
 
-describe('job variableDefs: secret masking', () => {
-  it('masks secret values in getRun/params, logs, SSE log events, getNodeLog and run.start audit while executing with raw params', async () => {
+describe('job variableDefs: secretRef credentials', () => {
+  it('resolves via ctx.secrets, persists only markers, masks reads/logs/SSE/audit, and rotates on new runs', async () => {
     const c = setup()
     try {
-      const draft = rawDraft({
-        defaultParams: { apiKey: 'default-secret-key', pin: 123456, visible: 'default-visible' },
-        variableDefs: [
-          { key: 'apiKey', type: 'string', secret: true },
-          { key: 'pin', type: 'number', secret: true },
-          { key: 'visible', type: 'string' },
-        ],
-        graph: { nodes: [{ nodeKey: 'log', typeCode: 'v.log', config: {} }], edges: [], hooks: [] },
-      })
+      const draft = sanitizeDraft(
+        rawDraft({
+          defaultParams: { visible: 'default-visible' },
+          variableDefs: [
+            { key: 'apiKey', type: 'string', required: true, secretRef: 'vault/api-key' },
+            { key: 'clientSecret', type: 'string', secretRef: 'secret://vault/client-secret' },
+            { key: 'visible', type: 'string' },
+          ],
+          graph: { nodes: [{ nodeKey: 'log', typeCode: 'v.log', config: {} }], edges: [], hooks: [] },
+        }),
+      ).draft
+      expect(draft.variableDefs![0]).toMatchObject({ key: 'apiKey', type: 'string', required: true, secret: true, secretRef: 'vault/api-key' })
+      expect(draft.variableDefs![1]).toMatchObject({ key: 'clientSecret', type: 'string', secret: true, secretRef: 'secret://vault/client-secret' })
       storeJob(c, 'secret-job', draft)
+      c.secrets.set('vault/api-key', 's3cr3t-value')
+      c.secrets.set('vault/client-secret', 'client-secret-value')
 
-      // Run 1 uses non-secret overrides for the secrets; handler receives raw values.
       const started = await c.runner.startRun({
         jobCode: 'secret-job',
         mode: 'test',
         triggerType: 'manual_test',
         actor: 'admin',
-        params: { apiKey: 's3cr3t-value', pin: 424242, visible: 'normal-value' },
+        params: { visible: 'normal-value' },
       })
-      expect(started.params).toEqual({ apiKey: '***', pin: '***', visible: 'normal-value' })
+      expect(started.params).toEqual({ visible: 'normal-value', apiKey: '***', clientSecret: '***' })
+      expect(JSON.stringify(started.params)).not.toContain('secret://')
       const run1 = await waitTerminal(c, 'secret-job', 1)
       expect(run1.status).toBe('success')
-      expect(run1.params).toEqual({ apiKey: '***', pin: '***', visible: 'normal-value' })
-      expect(c.counters.received[0]).toEqual({ apiKey: 's3cr3t-value', pin: 424242, visible: 'normal-value' })
-      // Raw params remain in storage for internal execution / retry.
+      expect(run1.params).toEqual({ visible: 'normal-value', apiKey: '***', clientSecret: '***' })
+      // Execution receives raw resolved values.
+      expect(c.counters.received[0]).toEqual({ visible: 'normal-value', apiKey: 's3cr3t-value', clientSecret: 'client-secret-value' })
+      // Persisted params_json only contain references, never plaintext.
       const rawStored = JSON.parse(c.db.get<{ params_json: string }>("SELECT params_json FROM runs WHERE job_code = 'secret-job' AND run_seq = 1")!.params_json)
-      expect(rawStored).toEqual({ apiKey: 's3cr3t-value', pin: 424242, visible: 'normal-value' })
+      expect(rawStored).toEqual({
+        visible: 'normal-value',
+        apiKey: 'secret://vault/api-key',
+        clientSecret: 'secret://vault/client-secret',
+      })
+      expect(JSON.stringify(rawStored)).not.toContain('s3cr3t-value')
+      expect(JSON.stringify(rawStored)).not.toContain('client-secret-value')
 
       const logText = c.runner.getNodeLog('secret-job', 1, 'log')
       expect(logText).toContain('apiKey=***')
-      expect(logText).toContain('pin=***')
+      expect(logText).toContain('clientSecret=***')
       expect(logText).toContain('visible=normal-value')
       expect(logText).toContain('normal-log')
       expect(logText).not.toContain('s3cr3t-value')
-      expect(logText).not.toContain('424242')
-      expect(logText).not.toContain('123456')
-      expect(logText).not.toContain('default-secret-key')
+      expect(logText).not.toContain('client-secret-value')
       expect(run1.nodes[0]!.logs.join('\n')).toBe(logText)
       const logEvents = c.eventLog.filter((e) => e.event === 'log' && e.data?.jobCode === 'secret-job' && e.data?.runSeq === 1)
       expect(logEvents.length).toBeGreaterThan(0)
       for (const ev of logEvents) {
         expect(ev.data.line).not.toContain('s3cr3t-value')
-        expect(ev.data.line).not.toContain('424242')
+        expect(ev.data.line).not.toContain('client-secret-value')
       }
       const audit = c.db.get<{ details: string }>(
         "SELECT details FROM audits WHERE action = 'run.start' AND target = 'secret-job/1' ORDER BY id DESC LIMIT 1",
       )!
       const auditParams = JSON.parse(audit.details).params
-      expect(auditParams.pin).toBe('***')
-      expect(['***', '[REDACTED]']).toContain(auditParams.apiKey)
+      expect(auditParams.apiKey).not.toBe('s3cr3t-value')
+      expect(auditParams.clientSecret).not.toBe('client-secret-value')
       expect(auditParams.visible).toBe('normal-value')
       expect(audit.details).not.toContain('s3cr3t-value')
-      expect(audit.details).not.toContain('424242')
+      expect(audit.details).not.toContain('client-secret-value')
+      expect(audit.details).not.toContain('secret://')
 
-      // Run 2 has a different secret; a non-secret param containing run 1's secret is not touched.
+      // Rotation: a new run resolves the current secret value (persisted markers are not trusted).
+      c.secrets.set('vault/api-key', 'rotated-secret')
       const run2Start = await c.runner.startRun({
         jobCode: 'secret-job',
         mode: 'test',
         triggerType: 'manual_test',
         actor: 'admin',
-        params: { apiKey: 'other-secret', pin: 777, visible: 's3cr3t-value' },
+        params: { visible: 'second-visible' },
       })
       await waitTerminal(c, 'secret-job', run2Start.runSeq)
-      const run2 = c.runner.getRun('secret-job', run2Start.runSeq)!
-      expect(run2.params).toEqual({ apiKey: '***', pin: '***', visible: 's3cr3t-value' })
+      expect(c.counters.received[1].apiKey).toBe('rotated-secret')
+      expect(c.runner.getRun('secret-job', run2Start.runSeq)!.params).toMatchObject({ apiKey: '***', clientSecret: '***', visible: 'second-visible' })
       const run2Logs = c.runner.getNodeLog('secret-job', run2Start.runSeq, 'log')
-      expect(run2Logs).not.toContain('other-secret')
-      expect(run2Logs).toContain('visible=s3cr3t-value')
-      expect(run2Logs).not.toContain('pin=777')
+      expect(run2Logs).not.toContain('rotated-secret')
+      expect(run2Logs).toContain('apiKey=***')
 
-      // Run 3 uses default secret values: masked in reads/logs, raw during execution.
-      const run3Start = await c.runner.startRun({
-        jobCode: 'secret-job',
-        mode: 'test',
-        triggerType: 'manual_test',
-        actor: 'admin',
-        params: { visible: 'third-visible' },
+      // User overrides for a secretRef variable are rejected for plaintext, mask, and marker values.
+      const beforeRuns = c.runner.listRuns({ jobCode: 'secret-job' }).total
+      for (const attempt of ['plain-value', '***', 'secret://vault/api-key']) {
+        let thrown: any
+        try {
+          await c.runner.startRun({
+            jobCode: 'secret-job',
+            mode: 'test',
+            triggerType: 'manual_test',
+            actor: 'admin',
+            params: { apiKey: attempt },
+          })
+        } catch (err) {
+          thrown = err
+        }
+        expect(thrown, attempt).toBeTruthy()
+        expect(thrown.status).toBe(422)
+        expect(thrown.code).toBe('variable_validation_failed')
+        expect(thrown.message).toContain('apiKey')
+        expect(thrown.details.variables).toEqual([{ key: 'apiKey', reason: 'override_not_allowed' }])
+      }
+      expect(c.runner.listRuns({ jobCode: 'secret-job' }).total).toBe(beforeRuns)
+      expect(c.db.all("SELECT * FROM audits WHERE action = 'run.start' AND target LIKE 'secret-job/3%'")).toHaveLength(0)
+
+      // Missing referenced secret -> 422 secret_unavailable, regardless of required, with no run/audit.
+      storeJob(
+        c,
+        'secret-missing',
+        sanitizeDraft(
+          rawDraft({
+            variableDefs: [{ key: 'missingKey', type: 'string', required: false, secretRef: 'vault/not-configured' }],
+            graph: { nodes: [{ nodeKey: 'log', typeCode: 'v.log', config: {} }], edges: [], hooks: [] },
+          }),
+        ).draft,
+      )
+      await expect(
+        c.runner.startRun({ jobCode: 'secret-missing', mode: 'test', triggerType: 'manual_test', actor: 'admin', params: {} }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'variable_validation_failed',
+        details: { variables: [{ key: 'missingKey', reason: 'secret_unavailable' }] },
       })
-      await waitTerminal(c, 'secret-job', run3Start.runSeq)
-      const run3 = c.runner.getRun('secret-job', run3Start.runSeq)!
-      expect(run3.params).toEqual({ apiKey: '***', pin: '***', visible: 'third-visible' })
-      expect(c.counters.received[2]).toEqual({ apiKey: 'default-secret-key', pin: 123456, visible: 'third-visible' })
-      const run3Logs = c.runner.getNodeLog('secret-job', run3Start.runSeq, 'log')
-      expect(run3Logs).not.toContain('default-secret-key')
-      expect(run3Logs).not.toContain('123456')
-      expect(run3Logs).toContain('visible=third-visible')
+      expect(c.runner.listRuns({ jobCode: 'secret-missing' }).total).toBe(0)
+      expect(c.db.all("SELECT * FROM audits WHERE action = 'run.start' AND target LIKE 'secret-missing/%'")).toHaveLength(0)
 
-      // Run 4: an empty-string secret is masked in reads/log-safe paths but not treated as a global replace.
-      const run4Start = await c.runner.startRun({
-        jobCode: 'secret-job',
-        mode: 'test',
-        triggerType: 'manual_test',
-        actor: 'admin',
-        params: { apiKey: '', pin: 424242, visible: 'visible-empty' },
-      })
-      await waitTerminal(c, 'secret-job', run4Start.runSeq)
-      const run4 = c.runner.getRun('secret-job', run4Start.runSeq)!
-      expect(run4.params).toEqual({ apiKey: '***', pin: '***', visible: 'visible-empty' })
-      const run4Logs = c.runner.getNodeLog('secret-job', run4Start.runSeq, 'log')
-      expect(run4Logs).toContain('apiKey=')
-      expect(run4Logs).toContain('visible=visible-empty')
-      expect(run4Logs).not.toContain('424242')
-
-      // Helpers exposed for other modules.
+      // Helper behavior with secretRef definitions.
       const defs = [
-        { key: 'apiKey', type: 'string', secret: true },
-        { key: 'pin', type: 'number', secret: true },
+        { key: 'apiKey', type: 'string', secretRef: 'vault/api-key' },
         { key: 'visible', type: 'string' },
       ]
-      expect(maskSecretParams(defs, { apiKey: 'a', visible: 'v' })).toEqual({ apiKey: '***', visible: 'v' })
+      expect(maskSecretParams(defs, { apiKey: '***', visible: 'v' })).toEqual({ apiKey: '***', visible: 'v' })
       expect(maskSecretParams(defs, { visible: 'v' })).toEqual({ visible: 'v' })
-      expect(secretLogValues(defs, { apiKey: '', pin: 42, visible: 'v' })).toEqual(['42'])
+      expect(secretLogValues(defs, { apiKey: 'actual-secret', visible: 'v' })).toEqual(['actual-secret'])
       expect(maskSecretsInText('x a y ab', ['a', 'ab'])).toBe('x *** y ***')
+      expect(validateVariableValues([{ key: 'x', type: 'number', required: true }], { x: 3 })).toEqual([])
     } finally {
       c.dispose()
     }
   })
 
-  it('masks backfill record params on the service API while executing items with raw params', async () => {
+  it('resolves secretRef on retry/rerun, ignores persisted markers, and rejects overrides or unavailable rotations', async () => {
     const c = setup()
     try {
-      const draft = rawDraft({
-        defaultParams: { visible: 'bf-visible' },
-        variableDefs: [
-          { key: 'apiKey', type: 'string', secret: true, required: true },
-          { key: 'pin', type: 'number', secret: true },
-          { key: 'visible', type: 'string' },
-        ],
-        graph: { nodes: [{ nodeKey: 'log', typeCode: 'v.log', config: {} }], edges: [], hooks: [] },
+      storeJob(
+        c,
+        'secret-retry',
+        sanitizeDraft(
+          rawDraft({
+            defaultParams: { visible: 'v0' },
+            variableDefs: [
+              { key: 'apiKey', type: 'string', required: true, secretRef: 'vault/rotate' },
+              { key: 'visible', type: 'string' },
+            ],
+            graph: { nodes: [{ nodeKey: 'n', typeCode: 'v.secretflaky', config: { failUntil: 1 } }], edges: [], hooks: [] },
+          }),
+        ).draft,
+      )
+      c.secrets.set('vault/rotate', 'first-secret')
+      const first = await c.runner.startRun({ jobCode: 'secret-retry', mode: 'test', triggerType: 'manual_test', actor: 'admin', params: { visible: 'one' } })
+      const failed = await waitTerminal(c, 'secret-retry', first.runSeq)
+      expect(failed.status).toBe('failed')
+      expect(c.counters.received[0].apiKey).toBe('first-secret')
+      expect(c.runner.getRun('secret-retry', first.runSeq)!.params).toMatchObject({ apiKey: '***', visible: 'one' })
+      const failedRaw = JSON.parse(c.db.get<{ params_json: string }>("SELECT params_json FROM runs WHERE job_code = 'secret-retry' AND run_seq = ?", [first.runSeq])!.params_json)
+      expect(failedRaw).toMatchObject({ apiKey: 'secret://vault/rotate', visible: 'one' })
+      expect(c.runner.getNodeLog('secret-retry', first.runSeq, 'n')).not.toContain('first-secret')
+
+      c.secrets.set('vault/rotate', 'rotated-secret')
+      const retry = await c.runner.retryFailed('secret-retry', first.runSeq, 'admin')
+      expect(retry.triggerType).toBe('retry')
+      expect(retry.rerunOf).toBeNull()
+      const retryDone = await waitTerminal(c, 'secret-retry', retry.runSeq)
+      expect(retryDone.status).toBe('success')
+      expect(c.counters.received[1].apiKey).toBe('rotated-secret')
+      expect(retryDone.params).toMatchObject({ apiKey: '***', visible: 'one' })
+      const retryRaw = JSON.parse(c.db.get<{ params_json: string }>("SELECT params_json FROM runs WHERE job_code = 'secret-retry' AND run_seq = ?", [retry.runSeq])!.params_json)
+      expect(retryRaw).toMatchObject({ apiKey: 'secret://vault/rotate', visible: 'one' })
+      expect(JSON.stringify(retryRaw)).not.toContain('rotated-secret')
+      const retryLogs = c.runner.getNodeLog('secret-retry', retry.runSeq, 'n')
+      expect(retryLogs).not.toContain('rotated-secret')
+      expect(retryLogs).toContain('secret=***')
+
+      // Rerun with a non-secret override resolves the rotated secret and keeps only the marker persisted.
+      const rerun = await c.runner.rerunFromNode('secret-retry', retry.runSeq, 'n', { params: { visible: 'two' } }, 'admin')
+      const rerunDone = await waitTerminal(c, 'secret-retry', rerun.runSeq)
+      expect(rerunDone.status).toBe('success')
+      expect(rerunDone.triggerType).toBe('rerun')
+      expect(c.counters.received[2].apiKey).toBe('rotated-secret')
+      expect(rerunDone.params).toMatchObject({ apiKey: '***', visible: 'two' })
+      expect(rerunDone.nodes[0]).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      const rerunRaw = JSON.parse(c.db.get<{ params_json: string }>("SELECT params_json FROM runs WHERE job_code = 'secret-retry' AND run_seq = ?", [rerun.runSeq])!.params_json)
+      expect(rerunRaw).toMatchObject({ apiKey: 'secret://vault/rotate', visible: 'two' })
+      expect(JSON.stringify(rerunRaw)).not.toContain('rotated-secret')
+
+      // Explicit overrides of the secretRef key are rejected on start and rerun.
+      await expect(
+        c.runner.rerunFromNode('secret-retry', retry.runSeq, 'n', { params: { apiKey: 'plain' } }, 'admin'),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'variable_validation_failed',
+        details: { variables: [{ key: 'apiKey', reason: 'override_not_allowed' }] },
       })
-      storeJob(c, 'bf-secret', draft, { createdBy: 'admin' })
+      await expect(
+        c.runner.startRun({ jobCode: 'secret-retry', mode: 'test', triggerType: 'manual_test', actor: 'admin', params: { apiKey: 'plain' } }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'variable_validation_failed',
+        details: { variables: [{ key: 'apiKey', reason: 'override_not_allowed' }] },
+      })
+
+      // Once the referenced secret is removed, retry/rerun/start fail with secret_unavailable and create no run.
+      const beforeTotal = c.runner.listRuns({ jobCode: 'secret-retry' }).total
+      c.secrets.delete('vault/rotate')
+      await expect(c.runner.rerunFromNode('secret-retry', rerun.runSeq, 'n', {}, 'admin')).rejects.toMatchObject({
+        status: 422,
+        code: 'variable_validation_failed',
+        details: { variables: [{ key: 'apiKey', reason: 'secret_unavailable' }] },
+      })
+      await expect(c.runner.startRun({ jobCode: 'secret-retry', mode: 'test', triggerType: 'manual_test', actor: 'admin', params: {} })).rejects.toMatchObject({
+        status: 422,
+        code: 'variable_validation_failed',
+        details: { variables: [{ key: 'apiKey', reason: 'secret_unavailable' }] },
+      })
+      expect(c.runner.listRuns({ jobCode: 'secret-retry' }).total).toBe(beforeTotal)
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('masks secretRef variables in backfill records/responses while executing with resolved values and no plaintext overrides', async () => {
+    const c = setup()
+    try {
+      storeJob(
+        c,
+        'bf-secret',
+        sanitizeDraft(
+          rawDraft({
+            defaultParams: { visible: 'default-visible' },
+            variableDefs: [
+              { key: 'apiKey', type: 'string', required: true, secretRef: 'vault/bf-secret' },
+              { key: 'visible', type: 'string' },
+            ],
+            graph: { nodes: [{ nodeKey: 'log', typeCode: 'v.log', config: {} }], edges: [], hooks: [] },
+          }),
+        ).draft,
+        { createdBy: 'admin' },
+      )
+      c.secrets.set('vault/bf-secret', 'bf-resolved-secret')
       const backfill = new Backfill({ db: c.db, jobs: c.jobs, runner: c.runner, audit: c.audit })
       const record = await backfill.create(
         'bf-secret',
-        { dates: ['2025-01-01'], slots: ['10:16'], params: { apiKey: 'bf-secret-token', pin: 9876 }, skipExisting: false },
+        { dates: ['2025-01-01'], slots: ['10:16'], params: { visible: 'bf-visible' }, skipExisting: false },
         'admin',
       )
-      expect(record.params).toEqual({ apiKey: '***', pin: '***' })
+      expect(record.params).toEqual({ visible: 'bf-visible' })
       await backfill.whenDone(record.id)
       expect(record.status).toBe('completed')
       expect(record.items[0]).toMatchObject({ date: '2025-01-01', slot: '10:16', status: 'success' })
-      expect(record.params).toEqual({ apiKey: '***', pin: '***' })
-      expect(backfill.get(record.id)!.params).toEqual({ apiKey: '***', pin: '***' })
-      // Execution received the raw secret values.
-      const received = c.counters.received[0]
-      expect(received.apiKey).toBe('bf-secret-token')
-      expect(received.pin).toBe(9876)
-      expect(received.visible).toBe('bf-visible')
+      expect(record.params).toEqual({ visible: 'bf-visible' })
+      expect(backfill.get(record.id)!.params).toEqual({ visible: 'bf-visible' })
+      expect(c.counters.received[0]).toMatchObject({ apiKey: 'bf-resolved-secret', visible: 'bf-visible' })
       const seq = record.items[0]!.runSeq!
       const run = c.runner.getRun('bf-secret', seq)!
-      expect(run.params).toMatchObject({ apiKey: '***', pin: '***', visible: 'bf-visible' })
+      expect(run.params).toMatchObject({ apiKey: '***', visible: 'bf-visible' })
+      expect(run.params.batch).toEqual({ date: '2025-01-01', dateCompact: '20250101', slot: '10:16', slotCompact: '1016', runTs: '202501011016' })
       const raw = JSON.parse(c.db.get<{ params_json: string }>("SELECT params_json FROM runs WHERE job_code = 'bf-secret' AND run_seq = ?", [seq])!.params_json)
-      expect(raw).toMatchObject({ apiKey: 'bf-secret-token', pin: 9876 })
+      expect(raw).toMatchObject({ apiKey: 'secret://vault/bf-secret', visible: 'bf-visible' })
+      expect(JSON.stringify(raw)).not.toContain('bf-resolved-secret')
       const logs = c.runner.getNodeLog('bf-secret', seq, 'log')
-      expect(logs).not.toContain('bf-secret-token')
-      expect(logs).not.toContain('9876')
+      expect(logs).not.toContain('bf-resolved-secret')
+      expect(logs).toContain('apiKey=***')
       expect(logs).toContain('visible=bf-visible')
-      const audit = c.db.get<{ details: string }>("SELECT details FROM audits WHERE action = 'backfill.start' ORDER BY id DESC LIMIT 1")!
-      expect(audit.details).not.toContain('bf-secret-token')
-      expect(audit.details).not.toContain('9876')
+      const allAudit = c.db.all<{ details: string }>('SELECT details FROM audits')
+      for (const row of allAudit) {
+        expect(row.details).not.toContain('bf-resolved-secret')
+        expect(row.details).not.toContain('bf-secret-token')
+      }
+
+      // A backfill custom params attempt to supply the secretRef key is masked on the record and rejected per item.
+      const bad = await backfill.create(
+        'bf-secret',
+        { dates: ['2025-01-01'], slots: ['10:16'], params: { apiKey: 'leak-token', visible: 'x' }, skipExisting: false },
+        'admin',
+      )
+      expect(bad.params).toEqual({ apiKey: '***', visible: 'x' })
+      await backfill.whenDone(bad.id)
+      expect(bad.status).toBe('failed')
+      expect(bad.items[0]!.status).toBe('failed')
+      expect(bad.items[0]!.error).toContain('override_not_allowed')
+      expect(JSON.stringify(bad)).not.toContain('leak-token')
+      const auditsAfter = c.db.all<{ details: string }>('SELECT details FROM audits')
+      for (const row of auditsAfter) expect(row.details).not.toContain('leak-token')
+
+      // Backfill persistence stores only the masked public params snapshot; raw/secret values never reach SQLite.
+      const goodPersisted = JSON.parse(
+        c.db.get<{ params_json: string }>('SELECT params_json FROM backfill_records WHERE id = ?', [record.id])!.params_json,
+      )
+      expect(goodPersisted).toEqual({ visible: 'bf-visible' })
+      expect(goodPersisted).not.toHaveProperty('apiKey')
+      const badPersisted = JSON.parse(
+        c.db.get<{ params_json: string }>('SELECT params_json FROM backfill_records WHERE id = ?', [bad.id])!.params_json,
+      )
+      expect(badPersisted).toEqual({ apiKey: '***', visible: 'x' })
+      const allPersisted = JSON.stringify({
+        records: c.db.all('SELECT * FROM backfill_records'),
+        items: c.db.all('SELECT * FROM backfill_items'),
+      })
+      for (const forbidden of ['bf-resolved-secret', 'leak-token', 'bf-secret-token', 'secret://vault/bf-secret']) {
+        expect(allPersisted).not.toContain(forbidden)
+      }
+      // Completion/failure audits only carry ids/statuses/counts, never param values.
+      const finishRows = c.db.all<{ action: string; details: string }>("SELECT action, details FROM audits WHERE action IN ('backfill.finish', 'backfill.complete', 'backfill.failed')")
+      expect(finishRows.length).toBeGreaterThanOrEqual(4)
+      for (const row of finishRows) {
+        expect(row.details).not.toContain('bf-resolved-secret')
+        expect(row.details).not.toContain('leak-token')
+        expect(row.details).not.toContain('bf-visible')
+      }
     } finally {
       c.dispose()
     }

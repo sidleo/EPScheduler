@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Button, Modal } from 'antd'
 import { ExclamationCircleOutlined } from '@ant-design/icons'
 import { api, errorMessage } from '../api/client'
 import type { JobDetail, JobVariableDef, RunDetail, RunMode } from '../api/types'
 import { formatJson, isPlainObject } from '../utils/format'
-import { maskSecretParams, submitParamsWithSecretMask } from '../utils/jobVariables'
+import {
+  findSecretRefOverrides,
+  prepareRunParamsForDisplay,
+  secretRefVariableKeys,
+  secretVariableKeys,
+  submitParamsWithSecretMask,
+} from '../utils/jobVariables'
 import { JsonField } from './JsonField'
 import { CodeBlock } from './CodeBlock'
 import { LoadingBlock } from './StateBlocks'
@@ -82,7 +88,7 @@ export function RunModal({
       setJob(detail)
       const params = initialParamsRef.current ?? detail.draft.defaultParams ?? {}
       const defs = initialVariableDefsRef.current ?? detail.draft.variableDefs ?? []
-      setParamsValue(maskSecretParams(isPlainObject(params) ? params : {}, defs))
+      setParamsValue(prepareRunParamsForDisplay(isPlainObject(params) ? params : {}, defs))
     } catch (err) {
       if (requestSeq.current !== seq) return
       setJobError(err)
@@ -92,7 +98,15 @@ export function RunModal({
   }, [jobCode])
 
   const variableDefs = initialVariableDefs ?? job?.draft.variableDefs ?? []
-  const hasSecretVariable = variableDefs.some((def) => def && def.secret === true)
+  const secretRefKeys = useMemo(() => secretRefVariableKeys(variableDefs), [variableDefs])
+  const hasLegacySecretVariable = useMemo(() => {
+    const secretKeys = secretVariableKeys(variableDefs)
+    return secretKeys.some((key) => !secretRefKeys.includes(key))
+  }, [variableDefs, secretRefKeys])
+  const secretRefOverrides = useMemo(
+    () => findSecretRefOverrides(paramsValue, variableDefs),
+    [paramsValue, variableDefs],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -175,10 +189,17 @@ export function RunModal({
     return null
   })()
 
-  const blocked = loadingJob || !!jobError || paramsInvalid || !!eligibilityReason || !job
+  const blocked =
+    loadingJob ||
+    !!jobError ||
+    paramsInvalid ||
+    secretRefOverrides.length > 0 ||
+    !!eligibilityReason ||
+    !job
 
   const submitRun = async (): Promise<void> => {
     if (submitting) return
+    if (secretRefOverrides.length > 0) return
     setSubmitting(true)
     setSubmitError(null)
     try {
@@ -344,9 +365,23 @@ export function RunModal({
                 <p className="form-field__help">
                   默认来自作业设置，可临时修改；<code>{'{}'}</code> 表示不额外传参。
                 </p>
-                {hasSecretVariable && (
+                {secretRefKeys.length > 0 && (
+                  <p className="form-field__help" data-testid="run-secret-ref-hint">
+                    密钥引用变量（{secretRefKeys.join('、')}）由服务端密钥注入，不回显，也不能在本次运行参数中覆盖或填写同名 key。
+                  </p>
+                )}
+                {secretRefOverrides.length > 0 && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    title="不能覆盖密钥引用变量"
+                    description={`请从本次运行参数中移除这些 key：${secretRefOverrides.join('、')}。它们的值由服务端密钥引用注入。`}
+                    data-testid="run-secret-ref-error"
+                  />
+                )}
+                {hasLegacySecretVariable && (
                   <p className="form-field__help" data-testid="run-secret-mask-hint">
-                    敏感变量默认显示为 <code>***</code>：保持不变（含未修改的 <code>***</code>）时本次不会提交该变量，由后端使用已保存的默认值；手动输入新值才会提交新值。
+                    仍兼容旧敏感变量的掩码显示 <code>***</code>：保持不变时本次不会提交该变量；建议在作业设置中改为密钥引用（secretRef）。
                   </p>
                 )}
               </div>

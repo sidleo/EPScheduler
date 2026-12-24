@@ -9,11 +9,11 @@ import { ErrorState, LoadingBlock } from './StateBlocks'
 
 /**
  * 内置插件页面宿主（由 App.tsx 依据注册表生成路由，如 jobs 的 /jobs、/jobs/:code（含 /jobs/new 新建模式）、
- * runs 的 /runs 与运行详情、catalog 的 /catalog、plugins 的 /plugins[admin]、admin 的 /system[admin]）：
+ * runs 的 /runs 与运行详情、backfill 的 /batch-runs、alerts 的 /alerts、catalog 的 /catalog、plugins 的 /plugins[admin]、settings 的 /settings）：
  * - 页面可用性来自 GET /api/plugins 中对应内置插件（按派生 id 匹配）的 enabled/status，并检查页面组件 web:<pageId> 的 enabled；
  * - 内置插件停用/缺失或页面不存在 → 不再固定跳 /jobs，改为当前角色第一个可用内置页（按 order；否则外部 iframe 页；
  *   都没有则渲染内核级空态 builtin-pages-empty）；
- * - 角色不满足（如只读用户访问 admin 页面/插件管理页）→ 渲染页面自身负责的无权限视图（不请求插件目录）。
+ * - 角色不满足（如只读用户访问插件管理页）→ 渲染页面自身负责的无权限视图（不请求插件目录）。
  */
 export function BuiltinPageHost({ pluginId, pageId }: { pluginId: string; pageId: string }) {
   const auth = useAuth()

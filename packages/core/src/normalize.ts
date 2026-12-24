@@ -167,7 +167,9 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
         if (raw.key !== undefined) cleaned.key = raw.key
         if (raw.type !== undefined) cleaned.type = raw.type
         cleaned.required = raw.required === undefined ? false : raw.required
-        cleaned.secret = raw.secret === undefined ? false : raw.secret
+        if (raw.secretRef !== undefined) cleaned.secretRef = raw.secretRef
+        // secretRef implies secret=true; otherwise preserve the supplied boolean (or invalid value for validation).
+        cleaned.secret = raw.secretRef !== undefined ? true : raw.secret === undefined ? false : raw.secret
         if (raw.description !== undefined) cleaned.description = raw.description
         return cleaned as unknown as JobVariableDef
       })

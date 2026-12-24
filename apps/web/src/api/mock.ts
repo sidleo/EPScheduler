@@ -17,6 +17,7 @@ import type {
   Issue,
   JobDetail,
   JobDraft,
+  JobVariableDef,
   JobRevision,
   JobSummary,
   NodeRun,
@@ -30,6 +31,7 @@ import type {
   PluginSettingsInfo,
   Role,
   RunDetail,
+  RerunOf,
   RuntimeEnvironments,
   RunMode,
   RunStatus,
@@ -1235,6 +1237,7 @@ interface MockRunRecord {
   order: string[]
   sim: Record<string, SimNode>
   def: JobDraft | null
+  rerunOf?: RerunOf | null
 }
 
 interface MockBackfillRecord {
@@ -1292,6 +1295,9 @@ interface MockState {
   alertsActive: AlertEntry[]
   alertsHistory: AlertEntry[]
   alertsAcked: Record<string, AlertAck>
+  alertsLastTickAt: string | null
+  alertsStale: boolean
+  alertsSource: string
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -1319,6 +1325,26 @@ function baseSchedule(kind: ScheduleSpec['kind'] = 'manual'): ScheduleSpec {
   }
 }
 
+/** 归一化 variableDefs 元数据（仅保留已知字段；secretRef 隐含 secret:true；非法值保留给 validate 报 issue）。 */
+function normalizeMockVariableDefs(raw: unknown): JobVariableDef[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return entry as unknown as JobVariableDef
+    }
+    const e = entry as Record<string, unknown>
+    const cleaned: Record<string, unknown> = {}
+    if (e.key !== undefined) cleaned.key = e.key
+    if (e.type !== undefined) cleaned.type = e.type
+    cleaned.required = e.required === undefined ? false : e.required
+    cleaned.secret =
+      e.secretRef !== undefined ? true : e.secret === undefined ? false : e.secret
+    if (e.description !== undefined) cleaned.description = e.description
+    if (e.secretRef !== undefined) cleaned.secretRef = e.secretRef
+    return clone(cleaned) as unknown as JobVariableDef
+  })
+}
+
 function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
   return {
     name: partial.name,
@@ -1329,7 +1355,7 @@ function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
     schedule: partial.schedule ?? baseSchedule('manual'),
     concurrency: partial.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams: partial.defaultParams ?? {},
-    variableDefs: partial.variableDefs ?? [],
+    variableDefs: normalizeMockVariableDefs(partial.variableDefs),
     retryNum: partial.retryNum ?? 0,
     nodeTimeoutSeconds: partial.nodeTimeoutSeconds ?? 300,
     runTimeoutSeconds: partial.runTimeoutSeconds ?? 3600,
@@ -1953,23 +1979,37 @@ function seedPluginsAndNodes(state: MockState): void {
     {
       name: '@epscheduler/plugin-assets',
       displayName: '代码资源',
-      description: '代码资源存储与版本管理',
+      description: '代码资源存储与编辑器中的读取/写入',
       canDisable: true,
       requires: [],
     },
     {
       name: '@epscheduler/plugin-jobs',
       displayName: '作业管理',
-      description: '作业定义、修订与启停管理',
+      description: '作业管理、在线编辑、发布回滚、导入导出与 Webhook 触发',
       canDisable: true,
       requires: ['nodes', 'assets'],
     },
     {
       name: '@epscheduler/plugin-runs',
       displayName: '运行与历史',
-      description: '作业运行、重试与执行状态管理',
+      description: '运行触发、历史查询、停止重试与节点日志',
       canDisable: true,
       requires: ['nodes', 'assets', 'jobs'],
+    },
+    {
+      name: '@epscheduler/plugin-backfill',
+      displayName: '批量运行',
+      description: '按日期与时段批量创建历史运行（补数中心）',
+      canDisable: true,
+      requires: ['jobs', 'runs'],
+    },
+    {
+      name: '@epscheduler/plugin-alerts',
+      displayName: '告警中心',
+      description: '聚合告警源、告警确认与数据新鲜度',
+      canDisable: true,
+      requires: [],
     },
     {
       name: '@epscheduler/plugin-scheduler',
@@ -1981,21 +2021,28 @@ function seedPluginsAndNodes(state: MockState): void {
     {
       name: '@epscheduler/plugin-catalog',
       displayName: '节点目录',
-      description: '节点类型目录与运行时环境',
+      description: '节点类型目录与运行时环境目录',
       canDisable: true,
       requires: ['nodes'],
     },
     {
       name: '@epscheduler/plugin-plugins',
       displayName: '插件管理',
-      description: '插件安装、启停、版本与卸载管理',
+      description: '内置插件目录与插件管理控制面（管理 API 常驻内核）',
+      canDisable: false,
+      requires: [],
+    },
+    {
+      name: '@epscheduler/plugin-settings',
+      displayName: '设置',
+      description: '设置页壳（系统管理与插件设置分区）',
       canDisable: false,
       requires: [],
     },
     {
       name: ADMIN_PLUGIN,
       displayName: '系统管理',
-      description: '用户管理与系统设置（用户管理、审计查询）',
+      description: '用户管理与审计查询',
       canDisable: true,
       requires: [],
     },
@@ -2022,16 +2069,24 @@ function seedPluginsAndNodes(state: MockState): void {
       { id: 'api:assets', type: 'api', label: 'API assets', enabled: true, canDisable: true, requires: [] },
     ],
     jobs: [
-      { id: 'web:jobs', type: 'web', label: '作业列表', enabled: true, canDisable: true, requires: ['api:jobs'] },
       { id: 'web:job-editor', type: 'web', label: '在线编辑器', enabled: true, canDisable: true, requires: ['api:assets', 'api:catalog', 'api:jobs'] },
+      { id: 'web:jobs', type: 'web', label: '作业列表', enabled: true, canDisable: true, requires: ['api:jobs'] },
       { id: 'api:jobs', type: 'api', label: 'API jobs', enabled: true, canDisable: true, requires: [] },
       { id: 'api:transfer', type: 'api', label: 'API transfer', enabled: true, canDisable: true, requires: [] },
       { id: 'api:webhooks', type: 'api', label: 'API webhooks', enabled: true, canDisable: true, requires: [] },
     ],
     runs: [
-      { id: 'web:runs', type: 'web', label: '运行历史', enabled: true, canDisable: true, requires: ['api:runs'] },
       { id: 'web:run-detail', type: 'web', label: '运行详情', enabled: true, canDisable: true, requires: ['api:runs'] },
+      { id: 'web:runs', type: 'web', label: '运行历史', enabled: true, canDisable: true, requires: ['api:runs'] },
       { id: 'api:runs', type: 'api', label: 'API runs', enabled: true, canDisable: true, requires: [] },
+    ],
+    backfill: [
+      { id: 'web:batch-runs', type: 'web', label: '批量运行', enabled: true, canDisable: true, requires: ['api:backfill'] },
+      { id: 'api:backfill', type: 'api', label: 'API backfill', enabled: true, canDisable: true, requires: [] },
+    ],
+    alerts: [
+      { id: 'web:alerts', type: 'web', label: '告警中心', enabled: true, canDisable: true, requires: ['api:alerts'] },
+      { id: 'api:alerts', type: 'api', label: 'API alerts', enabled: true, canDisable: true, requires: [] },
     ],
     scheduler: [],
     catalog: [
@@ -2039,10 +2094,10 @@ function seedPluginsAndNodes(state: MockState): void {
       { id: 'api:catalog', type: 'api', label: 'API catalog', enabled: true, canDisable: true, requires: [] },
     ],
     plugins: [{ id: 'web:plugins', type: 'web', label: '插件管理', enabled: true, canDisable: false, requires: [] }],
+    settings: [{ id: 'web:settings', type: 'web', label: '设置', enabled: true, canDisable: false, requires: [] }],
     admin: [
-      { id: 'web:system', type: 'web', label: '系统管理', enabled: true, canDisable: true, requires: ['api:audits', 'api:users'] },
-      { id: 'api:users', type: 'api', label: 'API users', enabled: true, canDisable: true, requires: [] },
       { id: 'api:audits', type: 'api', label: 'API audits', enabled: true, canDisable: true, requires: [] },
+      { id: 'api:users', type: 'api', label: 'API users', enabled: true, canDisable: true, requires: [] },
     ],
   }
   state.plugins = [
@@ -2196,6 +2251,8 @@ function seedRuns(state: MockState): void {
         output: nsItem.output ?? (nsItem.status === 'success' ? { ok: true, simulated: true, nodeKey: nsItem.key } : null),
         error: nsItem.error ?? null,
         logs: nsItem.logs ?? (nsItem.status === 'pending' ? [] : [`[系统] 节点状态：${nsItem.status}`]),
+        reused: false,
+        reusedFromRunSeq: null,
       }
     })
     const rec: MockRunRecord = {
@@ -2319,7 +2376,27 @@ function seedRuns(state: MockState): void {
   // weekly-rollup #1 成功
   addRun('weekly-rollup', 1, {
     revNo: 4, mode: 'real', triggerType: 'cron', status: 'success', createdAt: daysAgo(2), startedAt: daysAgo(2), finishedAt: iso(now - 2 * 86_400_000 + 64_000), durationMs: 64_000, error: null,
-    nodeStates: allDone(['collect_weekly', 'rollup_weekly', 'export_weekly']),
+    nodeStates: [
+      { key: 'collect_weekly', status: 'success' },
+      { key: 'rollup_weekly', status: 'success' },
+      {
+        key: 'export_weekly',
+        status: 'success',
+        output: {
+          ok: true,
+          path: '/exports/weekly-rollup.xlsx',
+          artifacts: [
+            {
+              name: '周报文件',
+              url: 'https://example.com/exports/weekly-rollup.xlsx',
+              kind: 'excel',
+              description: '示例导出产物（显式 output.artifacts 声明）',
+              rerun: { nodeKey: 'export_weekly', params: { flag: true } },
+            },
+          ],
+        },
+      },
+    ],
   })
 
   // 子作业运行示例：api-health-check #4 由 daily-metrics #2 的 aggregate_metrics 节点同步调用
@@ -2337,6 +2414,9 @@ function seedRuns(state: MockState): void {
 function seedAlerts(state: MockState): void {
   state.alertsAvailable = true
   state.alertsAcked = {}
+  state.alertsLastTickAt = minutesAgo(1)
+  state.alertsStale = false
+  state.alertsSource = 'watchdogFile'
   state.alertsActive = [
     {
       key: 'missed-daily-metrics-1016',
@@ -2454,6 +2534,9 @@ function buildInitialState(): MockState {
     alertsActive: [],
     alertsHistory: [],
     alertsAcked: {},
+    alertsLastTickAt: null,
+    alertsStale: false,
+    alertsSource: 'watchdogFile',
   }
   seedPluginsAndNodes(state)
   createSeedJobs(state)
@@ -2611,8 +2694,12 @@ function runDetail(rec: MockRunRecord): RunDetail {
   return {
     ...summary,
     params: maskSecretParams(clone(rec.params), rec.def?.variableDefs),
+    rerunOf: rec.rerunOf ? clone(rec.rerunOf) : null,
     nodes: rec.nodes.map((n) => ({
       ...n,
+      reused: n.reused === true,
+      reusedFromRunSeq:
+        n.reused === true && typeof n.reusedFromRunSeq === 'number' ? n.reusedFromRunSeq : null,
       durationMs:
         n.durationMs ??
         (n.startedAt && (n.status === 'running' || n.status === 'pending')
@@ -2783,7 +2870,64 @@ function validateDraftVariables(draft: JobDraft): Issue[] {
         scope: 'graph',
       })
     }
-    if (validKey && validType && typeof key === 'string' && Object.prototype.hasOwnProperty.call(defaults, key)) {
+    const secretRefRaw = def.secretRef
+    if (secretRefRaw === undefined) {
+      if (def.secret === true) {
+        issues.push({
+          level: 'error',
+          code: 'missing_variable_secret_ref',
+          message: `敏感变量「${String(key ?? '')}」必须填写密钥引用（secretRef）`,
+          field: `variableDefs[${index}].secretRef`,
+          scope: 'graph',
+        })
+      }
+    } else {
+      if (
+        typeof secretRefRaw !== 'string' ||
+        secretRefRaw === '' ||
+        /\s/.test(secretRefRaw) ||
+        /[\x00-\x1f\x7f]/.test(secretRefRaw)
+      ) {
+        issues.push({
+          level: 'error',
+          code: 'invalid_variable_secret_ref',
+          message: `变量「${String(key ?? '')}」的 secretRef 必须是非空、无空白/控制字符的字符串`,
+          field: `variableDefs[${index}].secretRef`,
+          scope: 'graph',
+        })
+      } else if (validType && type !== 'string') {
+        issues.push({
+          level: 'error',
+          code: 'invalid_variable_secret_ref',
+          message: `变量「${String(key ?? '')}」的密钥引用仅支持 string 类型`,
+          field: `variableDefs[${index}].secretRef`,
+          scope: 'graph',
+        })
+      }
+      if (
+        typeof secretRefRaw === 'string' &&
+        secretRefRaw !== '' &&
+        validKey &&
+        validType &&
+        typeof key === 'string' &&
+        Object.prototype.hasOwnProperty.call(defaults, key)
+      ) {
+        issues.push({
+          level: 'error',
+          code: 'secret_variable_default_not_allowed',
+          message: `密钥引用变量「${key}」不能设置默认值`,
+          field: `defaultParams.${key}`,
+          scope: 'graph',
+        })
+      }
+    }
+    if (
+      secretRefRaw === undefined &&
+      validKey &&
+      validType &&
+      typeof key === 'string' &&
+      Object.prototype.hasOwnProperty.call(defaults, key)
+    ) {
       if (!isValueOfVariableType(type, defaults[key])) {
         issues.push({
           level: 'error',
@@ -2800,7 +2944,26 @@ function validateDraftVariables(draft: JobDraft): Issue[] {
 
 interface RuntimeVariableIssue {
   key: string
-  reason: 'missing' | 'invalid_type'
+  reason: 'missing' | 'invalid_type' | 'override_not_allowed' | 'secret_unavailable'
+}
+
+function mockSecretRefUnavailable(ref: string): boolean {
+  const name = ref.startsWith('secret://') ? ref.slice('secret://'.length) : ref.startsWith('secret:') ? ref.slice('secret:'.length) : ref
+  // mock 约定：以 missing / unconfigured 开头的密钥引用模拟服务端未配置（用于测试 422 secret_unavailable）
+  return /^(missing|unconfigured)/i.test(name)
+}
+
+function secretRefEntries(definition: JobDraft): Array<{ key: string; secretRef: string }> {
+  const defs = Array.isArray(definition.variableDefs) ? definition.variableDefs : []
+  const entries: Array<{ key: string; secretRef: string }> = []
+  for (const raw of defs) {
+    if (!raw || typeof raw !== 'object') continue
+    const def = raw as unknown as Record<string, unknown>
+    if (typeof def.key !== 'string' || def.key === '') continue
+    if (typeof def.secretRef !== 'string' || def.secretRef === '') continue
+    entries.push({ key: def.key, secretRef: def.secretRef })
+  }
+  return entries
 }
 
 function validateRuntimeVariables(definition: JobDraft, params: Record<string, unknown>): RuntimeVariableIssue[] {
@@ -2811,6 +2974,8 @@ function validateRuntimeVariables(definition: JobDraft, params: Record<string, u
     const def = raw as unknown as Record<string, unknown>
     const key = def.key
     if (typeof key !== 'string' || key === '') continue
+    // 密钥引用变量由服务端密钥注入，不作为普通 params 校验
+    if (typeof def.secretRef === 'string' && def.secretRef !== '') continue
     const value = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined
     if (value === undefined) {
       if (def.required === true) issues.push({ key, reason: 'missing' })
@@ -2821,6 +2986,62 @@ function validateRuntimeVariables(definition: JobDraft, params: Record<string, u
     }
   }
   return issues
+}
+
+/** 校验 secretRef 变量：用户显式传入同名 key → override_not_allowed；引用不可用 → secret_unavailable。 */
+function validateRuntimeSecretRefs(
+  definition: JobDraft,
+  userParams: Record<string, unknown> | null | undefined,
+  checkAvailability = true,
+): RuntimeVariableIssue[] {
+  const issues: RuntimeVariableIssue[] = []
+  const defaults =
+    definition.defaultParams && typeof definition.defaultParams === 'object' && !Array.isArray(definition.defaultParams)
+      ? definition.defaultParams
+      : {}
+  for (const { key, secretRef } of secretRefEntries(definition)) {
+    if (
+      (userParams && Object.prototype.hasOwnProperty.call(userParams, key)) ||
+      Object.prototype.hasOwnProperty.call(defaults, key)
+    ) {
+      issues.push({ key, reason: 'override_not_allowed' })
+      continue
+    }
+    if (checkAvailability && mockSecretRefUnavailable(secretRef)) {
+      issues.push({ key, reason: 'secret_unavailable' })
+    }
+  }
+  return issues
+}
+
+/** 把 secretRef 变量以引用标记写入 run.params（模拟后端 params_json 仅存 secret://<ref>）；响应时由 masking 变成 ***。 */
+function injectMockSecretRefParams(definition: JobDraft, params: Record<string, unknown>): void {
+  for (const { key, secretRef } of secretRefEntries(definition)) {
+    params[key] =
+      secretRef.startsWith('secret://') || secretRef.startsWith('secret:')
+        ? secretRef
+        : `secret://${secretRef}`
+  }
+}
+
+function assertMockRuntimeVariables(
+  definition: JobDraft,
+  mergedParams: Record<string, unknown>,
+  userParams: Record<string, unknown> | null | undefined,
+): void {
+  const issues = [
+    ...validateRuntimeSecretRefs(definition, userParams),
+    ...validateRuntimeVariables(definition, mergedParams),
+  ]
+  if (issues.length > 0) {
+    throw new MockHttpError(
+      422,
+      'variable_validation_failed',
+      `Variable validation failed: ${issues.map((issue) => `${issue.key} (${issue.reason})`).join(', ')}`,
+      { variables: issues },
+    )
+  }
+  injectMockSecretRefParams(definition, mergedParams)
 }
 
 function validateDraft(state: MockState, draft: JobDraft): Issue[] {
@@ -2996,7 +3217,7 @@ function ensureValidDraft(body: Partial<JobDraft>): JobDraft {
       body.defaultParams && typeof body.defaultParams === 'object' && !Array.isArray(body.defaultParams)
         ? body.defaultParams
         : {},
-    variableDefs: Array.isArray(body.variableDefs) ? clone(body.variableDefs) : [],
+    variableDefs: normalizeMockVariableDefs(body.variableDefs),
     retryNum: typeof body.retryNum === 'number' ? body.retryNum : 0,
     nodeTimeoutSeconds: typeof body.nodeTimeoutSeconds === 'number' ? body.nodeTimeoutSeconds : 300,
     runTimeoutSeconds: typeof body.runTimeoutSeconds === 'number' ? body.runTimeoutSeconds : 3600,
@@ -3200,6 +3421,8 @@ function createRunRecord(
       output: null,
       error: null,
       logs: [],
+      reused: false,
+      reusedFromRunSeq: null,
     }
   })
   const rec: MockRunRecord = {
@@ -3222,6 +3445,7 @@ function createRunRecord(
     order: orderedSpecs.map((s) => s.nodeKey),
     sim: {},
     def,
+    rerunOf: null,
   }
   if (opts.nodesSubset) {
     for (const spec of specs) rec.sim[spec.nodeKey] = { remaining: 3, total: 3, forceSuccess: true }
@@ -3297,8 +3521,14 @@ function rerunMockRun(
   }
   // 原 definition 与当前 definition 不一致时不复用（全部节点重新执行）。
   const canReuse = rec.def !== null && JSON.stringify(rec.def) === JSON.stringify(definition)
-  const params = { ...job.draft.defaultParams, ...rec.params, ...(paramsOverride ?? {}) }
-  const newRec = createRunRecord(state, job, rec.mode, 'retry', params, { definition, revisionNo })
+  const params = {
+    ...clone(definition.defaultParams ?? {}),
+    ...rec.params,
+    ...(paramsOverride ?? {}),
+  }
+  assertMockRuntimeVariables(definition, params, paramsOverride ?? {})
+  const newRec = createRunRecord(state, job, rec.mode, 'rerun', params, { definition, revisionNo })
+  newRec.rerunOf = { jobCode: rec.jobCode, runSeq: rec.runSeq, nodeKey, scope }
   if (canReuse) {
     for (const node of newRec.nodes) {
       if (target.has(node.nodeKey)) continue
@@ -3312,6 +3542,8 @@ function rerunMockRun(
       node.output = clone(old.output)
       node.error = old.error
       node.logs = [`[系统] 复用运行 #${rec.runSeq} 的节点结果`, ...old.logs]
+      node.reused = true
+      node.reusedFromRunSeq = rec.runSeq
     }
   }
   advanceRun(newRec, Date.now())
@@ -3404,11 +3636,20 @@ function findExistingBackfillRun(
   let best: MockRunRecord | null = null
   for (const run of state.runs) {
     if (run.jobCode !== job.code) continue
-    if (run.mode !== 'real' || run.status !== 'success' || run.triggerType === 'manual_test') continue
-    const pd = run.params?.date
-    const ph = run.params?.run_hhmm
-    const nd = compactDateValue(pd)
-    const ns = compactSlotValue(ph)
+    if (
+      run.mode !== 'real' ||
+      run.status !== 'success' ||
+      (run.triggerType !== 'cron' && run.triggerType !== 'backfill')
+    ) {
+      continue
+    }
+    const rawBatch = run.params?.batch
+    const batch =
+      rawBatch && typeof rawBatch === 'object' && !Array.isArray(rawBatch)
+        ? (rawBatch as Record<string, unknown>)
+        : null
+    const nd = compactDateValue(batch?.dateCompact)
+    const ns = compactSlotValue(batch?.slotCompact)
     if (nd !== null && ns !== null) {
       if (nd === targetDate && ns === targetSlot && (!best || run.runSeq > best.runSeq)) best = run
       continue
@@ -3562,6 +3803,15 @@ function runMockBackfillItem(state: MockState, rec: MockBackfillRecord, item: Ba
   const revisionNo = rev?.revNo ?? null
   const params = { ...clone(job.draft.defaultParams), ...buildBackfillRunParams(rec.params, item.date, item.slot) }
   const startedAt = iso(Date.now())
+  try {
+    assertMockRuntimeVariables(definition, params, rec.params)
+  } catch (err) {
+    item.status = 'failed'
+    item.startedAt = startedAt
+    item.finishedAt = iso(Date.now())
+    item.error = err instanceof Error ? err.message : '运行参数校验失败'
+    return
+  }
   item.status = 'running'
   item.startedAt = startedAt
   const newRec = createRunRecord(state, job, 'real', 'backfill', params, {
@@ -3642,11 +3892,35 @@ function cancelMockBackfill(state: MockState, id: string, actor: string): MockBa
 }
 
 function alertsView(state: MockState): AlertsResponse {
+  const source = state.alertsSource || 'watchdogFile'
+  const label = source === 'watchdogFile' ? 'Watchdog 状态文件' : source
+  if (!state.alertsAvailable) {
+    return {
+      available: false,
+      active: [],
+      history: [],
+      acked: {},
+      lastTickAt: null,
+      stale: false,
+      source,
+      sources: [{ id: source, label, available: false, lastTickAt: null, stale: false }],
+    }
+  }
+  const lastTickAt = state.alertsLastTickAt ?? state.alertsActive.reduce<string | null>((latest, alert) => {
+    const candidate = alert.lastAt ?? alert.firstAt ?? null
+    if (!candidate) return latest
+    return !latest || candidate > latest ? candidate : latest
+  }, null)
+  const stale = state.alertsStale === true
   return {
-    available: state.alertsAvailable,
+    available: true,
     active: clone(state.alertsActive),
     history: clone(state.alertsHistory),
     acked: clone(state.alertsAcked),
+    lastTickAt,
+    stale,
+    source,
+    sources: [{ id: source, label, available: true, lastTickAt, stale }],
   }
 }
 
@@ -4255,17 +4529,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         ),
         ...params,
       }
-      const variableIssues = validateRuntimeVariables(definition, mergedParams)
-      if (variableIssues.length > 0) {
-        const message = `运行参数校验失败：${variableIssues
-          .map((issue) =>
-            issue.reason === 'missing'
-              ? `变量「${issue.key}」缺少必填值`
-              : `变量「${issue.key}」类型不匹配`,
-          )
-          .join('；')}`
-        throw new MockHttpError(422, 'variable_validation_failed', message, { variables: variableIssues })
-      }
+      assertMockRuntimeVariables(definition, mergedParams, params)
       const rec = createRunRecord(state, job, mode, triggerType, mergedParams, { definition, revisionNo })
       advanceRun(rec, Date.now())
       emitRunUpdated(rec)
@@ -4364,7 +4628,9 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         if (!spec) throw new MockHttpError(409, 'conflict', `失败节点「${fn.nodeKey}」在当前草稿中不存在，无法重试`)
         subset.push({ ...spec })
       }
-      const newRec = createRunRecord(state, job, rec.mode, 'retry', rec.params, {
+      const retryParams = clone(rec.params)
+      assertMockRuntimeVariables(definition, retryParams, {})
+      const newRec = createRunRecord(state, job, rec.mode, 'retry', retryParams, {
         definition,
         revisionNo,
         nodesSubset: subset,
@@ -4759,17 +5025,7 @@ export function startMockRunForTesting(
     ),
     ...params,
   }
-  const variableIssues = validateRuntimeVariables(definition, mergedParams)
-  if (variableIssues.length > 0) {
-    const message = `运行参数校验失败：${variableIssues
-      .map((issue) =>
-        issue.reason === 'missing'
-          ? `变量「${issue.key}」缺少必填值`
-          : `变量「${issue.key}」类型不匹配`,
-      )
-      .join('；')}`
-    throw new MockHttpError(422, 'variable_validation_failed', message, { variables: variableIssues })
-  }
+  assertMockRuntimeVariables(definition, mergedParams, params)
   const rec = createRunRecord(stateRef, job, mode, triggerType, mergedParams, { definition, revisionNo })
   advanceRun(rec, Date.now())
   return runDetail(rec)
@@ -4908,6 +5164,12 @@ export function ackMockAlertForTesting(key: string, actor = 'admin'): { key: str
   return ackMockAlert(stateRef, key, actor)
 }
 
+/** 仅供测试/演示：设置 mock 告警数据新鲜度（stale/lastTickAt），用于验证过期提示。 */
+export function setMockAlertsStaleForTesting(stale: boolean, lastTickAt?: string | null): void {
+  stateRef.alertsStale = stale === true
+  if (lastTickAt !== undefined) stateRef.alertsLastTickAt = lastTickAt
+}
+
 /** 仅供单元测试：切换 mock 告警可用状态（用于演示 available=false 空态）。 */
 export function setMockAlertsAvailableForTesting(available: boolean): void {
   stateRef.alertsAvailable = available
@@ -4984,6 +5246,8 @@ export function installMock(): void {
     clearThirdPartyPlugins: () => clearMockThirdPartyPluginsForTesting(),
     setExtensionSettings: (items: PluginSettingsInfo[]) => setMockExtensionSettingsForTesting(items),
     setExtensionSettingsFail: (fail: boolean) => setMockExtensionSettingsFailForTesting(fail),
+    setAlertsAvailable: (available: boolean) => setMockAlertsAvailableForTesting(available),
+    setAlertsStale: (stale: boolean, lastTickAt?: string | null) => setMockAlertsStaleForTesting(stale, lastTickAt),
   }
 
   window.setInterval(() => {

@@ -86,6 +86,7 @@ CREATE TABLE runs (
   finished_at TEXT,
   duration_ms INTEGER,
   error TEXT,
+  rerun_of_json TEXT,
   PRIMARY KEY (job_code, run_seq)
 );
 CREATE INDEX idx_runs_job ON runs(job_code, run_seq DESC);
@@ -106,6 +107,8 @@ CREATE TABLE node_runs (
   output_json TEXT,
   error TEXT,
   logs_json TEXT NOT NULL DEFAULT '[]',
+  reused INTEGER NOT NULL DEFAULT 0,
+  reused_from_run_seq INTEGER,
   PRIMARY KEY (job_code, run_seq, node_key),
   FOREIGN KEY (job_code, run_seq) REFERENCES runs(job_code, run_seq) ON DELETE CASCADE
 );
@@ -181,6 +184,67 @@ export function ensureRunParentColumns(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_job_code, parent_run_seq)')
 }
 
+/**
+ * Idempotent provenance columns for rerun/reuse: `runs.rerun_of_json` and
+ * `node_runs.reused` / `node_runs.reused_from_run_seq`. Applied on every open so old
+ * databases gain nullable/defaulted columns without a new versioned migration.
+ */
+export function ensureRunProvenanceColumns(db: DatabaseSync): void {
+  const runsTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get()
+  if (runsTable) {
+    const runColumns = new Set(
+      (db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+    )
+    if (!runColumns.has('rerun_of_json')) db.exec('ALTER TABLE runs ADD COLUMN rerun_of_json TEXT')
+  }
+  const nodeRunsTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'node_runs'").get()
+  if (nodeRunsTable) {
+    const nodeColumns = new Set(
+      (db.prepare('PRAGMA table_info(node_runs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+    )
+    if (!nodeColumns.has('reused')) db.exec('ALTER TABLE node_runs ADD COLUMN reused INTEGER NOT NULL DEFAULT 0')
+    if (!nodeColumns.has('reused_from_run_seq')) db.exec('ALTER TABLE node_runs ADD COLUMN reused_from_run_seq INTEGER')
+  }
+}
+
+/**
+ * Idempotent backfill persistence tables (no versioned migration): records keep their public
+ * (masked) params only; items live in a child table keyed by (backfill_id, item_index).
+ * Applied on every open so old databases gain the tables without changing schema_migrations.
+ */
+export function ensureBackfillTables(db: DatabaseSync): void {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS backfill_records (
+  id TEXT PRIMARY KEY,
+  job_code TEXT NOT NULL,
+  status TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  dates_json TEXT NOT NULL,
+  slots_json TEXT NOT NULL,
+  params_json TEXT NOT NULL DEFAULT '{}',
+  skip_existing INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_backfill_records_created ON backfill_records(created_at DESC);
+CREATE TABLE IF NOT EXISTS backfill_items (
+  backfill_id TEXT NOT NULL REFERENCES backfill_records(id) ON DELETE CASCADE,
+  item_index INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  slot TEXT NOT NULL,
+  status TEXT NOT NULL,
+  existing_run_seq INTEGER,
+  reason TEXT,
+  run_seq INTEGER,
+  error TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  PRIMARY KEY (backfill_id, item_index)
+);
+`)
+}
+
 export function runMigrations(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -210,6 +274,8 @@ export function runMigrations(db: DatabaseSync): void {
     }
   }
   ensureRunParentColumns(db)
+  ensureRunProvenanceColumns(db)
+  ensureBackfillTables(db)
 }
 
 export class Db implements DbService {

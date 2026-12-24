@@ -29,12 +29,12 @@ const router = createBrowserRouter([
     children: [
       // 根路径：按当前角色 + 插件启用状态选择第一个可用页面（无硬编码 /jobs；无可用页显示内核空态）
       { index: true, element: <LandingPage /> },
-      // 业务页面统一由内置插件页注册表生成（jobs/runs/catalog/plugins/admin），App.tsx 不再硬编码页面组件
+      // 业务页面统一由内置插件页注册表生成（jobs/runs/backfill/alerts/catalog/assets/plugins/settings），App.tsx 不再硬编码页面组件
       ...builtinRouteEntries().map((entry) => ({
         path: entry.path,
         element: <BuiltinPageHost pluginId={entry.pluginId} pageId={entry.pageId} />,
       })),
-      // 旧 /system 深链兼容：重定向到 /settings（保留查询参数与 hash）；设置页不可用时由 BuiltinPageHost 兜底
+      // 旧 /system 深链兼容：重定向到 /settings（保留查询参数与 hash）；设置页由独立 settings 插件承载，不可用时由 BuiltinPageHost 兜底
       { path: 'system', element: <LegacySystemRedirect /> },
       // 旧 /backfill 深链兼容：重定向到 /batch-runs（保留查询参数与 hash）
       { path: 'backfill', element: <LegacyBackfillRedirect /> },

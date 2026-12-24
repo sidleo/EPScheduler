@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { safeTestId } from '../src/utils/plugins'
 import {
   SETTINGS_BUILTIN_SECTIONS,
+  availableSettingsBuiltinSections,
   legacySystemRedirectTarget,
   normalizePluginSettings,
   pluginSettingsTabKey,
@@ -161,5 +163,102 @@ describe('设置页角色与外部导航隐藏（task-94）', () => {
     expect(keys.has(settingsExternalPageKey('demo-accounts', 'other'))).toBe(false)
     expect(keys.has(settingsExternalPageKey('other-plugin', 'accounts'))).toBe(false)
     expect(settingsBackedExternalPageKeys([]).size).toBe(0)
+  })
+})
+
+
+describe('设置页独立于 admin：系统分区可用性与活动分区解析（task-150）', () => {
+  const systemSections = async () => {
+    const { getMockPluginsForTesting } = await import('../src/api/mock')
+    return getMockPluginsForTesting()
+  }
+
+  it('availableSettingsBuiltinSections：非 admin 恒为空；admin 停用只返回空；api:users/api:audits 分别控制用户/审计分区', async () => {
+    const plugins = (await systemSections()).filter((p) => p.builtin)
+    const keys = (sections: Array<{ key: string }>) => sections.map((section) => section.key)
+    expect(keys(availableSettingsBuiltinSections(plugins, false))).toEqual([])
+    expect(keys(availableSettingsBuiltinSections(null, true))).toEqual([])
+    expect(keys(availableSettingsBuiltinSections(plugins, true))).toEqual(['info', 'users', 'audit'])
+
+    const adminOff = plugins.map((p) =>
+      p.name === '@epscheduler/plugin-admin' ? { ...p, enabled: false, status: 'disabled' as const } : p,
+    )
+    expect(keys(availableSettingsBuiltinSections(adminOff, true))).toEqual([])
+    // 停用 admin 不影响其它内置插件（settings 仍在）
+    expect(adminOff.some((p) => p.name === '@epscheduler/plugin-settings' && p.enabled && p.status === 'active')).toBe(true)
+
+    const usersOff = plugins.map((p) =>
+      p.name === '@epscheduler/plugin-admin'
+        ? {
+            ...p,
+            components: p.components.map((c) => (c.id === 'api:users' ? { ...c, enabled: false } : c)),
+          }
+        : p,
+    )
+    expect(keys(availableSettingsBuiltinSections(usersOff, true))).toEqual(['info', 'audit'])
+
+    const auditsOff = plugins.map((p) =>
+      p.name === '@epscheduler/plugin-admin'
+        ? {
+            ...p,
+            components: p.components.map((c) => (c.id === 'api:audits' ? { ...c, enabled: false } : c)),
+          }
+        : p,
+    )
+    expect(keys(availableSettingsBuiltinSections(auditsOff, true))).toEqual(['info', 'users'])
+
+    const bothOff = plugins.map((p) =>
+      p.name === '@epscheduler/plugin-admin'
+        ? {
+            ...p,
+            components: p.components.map((c) => ({ ...c, enabled: false })),
+          }
+        : p,
+    )
+    expect(keys(availableSettingsBuiltinSections(bothOff, true))).toEqual(['info'])
+  })
+
+  it('resolveSettingsTabForRole 支持传入可用系统分区：仅插件分区/空分区时 admin 也能落到插件设置或空态', () => {
+    const pluginKeys = ['plugin:acme:notify']
+    // 默认（兼容调用 3 个参数）：admin 仍可解析 info/users/audit 或插件分区
+    expect(resolveSettingsTabForRole(null, pluginKeys, true)).toBe('info')
+    // admin 插件停用（可用系统分区为空）→ 回退到第一个插件分区；没有插件分区返回 null（显示空态）
+    expect(resolveSettingsTabForRole(null, pluginKeys, true, [])).toBe(pluginKeys[0])
+    expect(resolveSettingsTabForRole('users', pluginKeys, true, [])).toBe(pluginKeys[0])
+    expect(resolveSettingsTabForRole('audit', pluginKeys, true, [])).toBe(pluginKeys[0])
+    expect(resolveSettingsTabForRole(null, [], true, [])).toBeNull()
+    expect(resolveSettingsTabForRole('users', [], true, [])).toBeNull()
+    // 部分分区可用：users 不可用时回退到第一个可用系统分区（info）或有效插件分区
+    expect(resolveSettingsTabForRole('users', pluginKeys, true, ['info', 'audit'])).toBe('info')
+    expect(resolveSettingsTabForRole('audit', pluginKeys, true, ['info', 'audit'])).toBe('audit')
+    expect(resolveSettingsTabForRole(pluginKeys[0], pluginKeys, true, ['info', 'audit'])).toBe(pluginKeys[0])
+    // 信息分区也不可用（仅 audit）时的回退
+    expect(resolveSettingsTabForRole('info', pluginKeys, true, ['audit'])).toBe('audit')
+    // 非 admin 即使传系统分区也只允许插件分区
+    expect(resolveSettingsTabForRole('info', pluginKeys, false, ['info', 'users', 'audit'])).toBe(pluginKeys[0])
+    expect(resolveSettingsTabForRole(null, [], false, ['info'])).toBeNull()
+  })
+
+  it('SystemPage/AppShell 接线：设置页由 settings 插件承载；SystemPage 按 admin 角色 + 插件/组件过滤系统分区与请求；不依赖 admin 的 web:system', () => {
+    const systemPage = readFileSync(new URL('../src/pages/SystemPage.tsx', import.meta.url), 'utf8')
+    expect(systemPage).toContain('availableSettingsBuiltinSections')
+    expect(systemPage).toContain('usePluginCatalog')
+    expect(systemPage).toContain('systemSections.map')
+    expect(systemPage).toContain('activeSystemSection')
+    expect(systemPage).not.toContain('SETTINGS_BUILTIN_SECTIONS.map')
+    expect(systemPage).not.toContain('web:system')
+    expect(systemPage).toContain('settings-empty')
+    expect(systemPage).toContain('settings-admin-loading')
+    const shell = readFileSync(new URL('../src/components/AppShell.tsx', import.meta.url), 'utf8')
+    expect(shell).toContain("pluginId === 'settings' && page.id === 'settings'")
+    expect(shell).not.toContain("pluginId === 'admin' && page.id === 'system'")
+    expect(shell).not.toContain('web:system')
+    const registry = readFileSync(new URL('../src/plugins/builtinRegistry.tsx', import.meta.url), 'utf8')
+    expect(registry).toContain("pluginId: 'settings'")
+    expect(registry).toContain("id: 'settings'")
+    expect(registry).toContain("pluginId: 'backfill'")
+    expect(registry).toContain("id: 'batch-runs'")
+    expect(registry).toContain("pluginId: 'alerts'")
+    expect(registry).not.toContain("pluginId: 'admin'")
   })
 })

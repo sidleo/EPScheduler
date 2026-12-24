@@ -67,7 +67,10 @@ Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token
 | `/api/system/info`、`/api/system/stats`、`GET /api/events` | 内核（`ctx.api`） | 始终可用 |
 | `/api/assets/code`（`GET`/`PUT`/`DELETE`，`read`）、`/api/assets/code/files`（`GET`，`read`） | 内置 `@epscheduler/plugin-assets`（id `assets`） | 可停用且受 `api:assets` 门控；停用期间对所有调用者 404；每个用户只能访问自己的个人作用域 |
 | `/api/jobs*`、`/api/transfer/import/*`、`/webhook/:token`、`/api/webhooks/:token`、`/api/hooks/:token` | 内置 `@epscheduler/plugin-jobs`（id `jobs`，requires `nodes`、`assets`） | 可停用；停用期间 404；`runs` 停用而 `jobs` 启用时公开 webhook 返回 409 `plugin.dependency_unavailable` |
-| `POST /api/jobs/:code/runs`、`/api/runs*`、`/api/jobs/:code/backfill*`、`/api/backfills*`、`/api/alerts*` | 内置 `@epscheduler/plugin-runs`（id `runs`，requires `nodes`、`assets`、`jobs`） | 可停用；停用期间对所有调用者 404 |
+| `POST /api/jobs/:code/runs`、`/api/runs*` | 内置 `@epscheduler/plugin-runs`（id `runs`，requires `nodes`、`assets`、`jobs`） | 可停用；停用期间对所有调用者 404 |
+| `/api/jobs/:code/backfill*`、`/api/backfills*` | 内置 `@epscheduler/plugin-backfill`（id `backfill`，requires `jobs`、`runs`） | 可停用；停用期间 404；管理器关闭后新建返回 503 `backfill_unavailable` |
+| `/api/alerts*` | 内置 `@epscheduler/plugin-alerts`（id `alerts`，requires 无） | 可停用；停用期间对所有调用者 404 |
+| 无 HTTP 路由（编译页面 `web:settings`） | 内置 `@epscheduler/plugin-settings`（id `settings`） | 始终启用（`canDisable: false`）；独立于 `admin` |
 | `/api/nodetypes*`、`/api/runtime-environments` | 内置 `@epscheduler/plugin-catalog`（id `catalog`，requires `nodes`） | 可停用；停用期间对所有调用者 404 |
 | 无 HTTP 路由（仅调度） | 内置 `@epscheduler/plugin-scheduler`（id `scheduler`，requires `jobs`、`runs`） | 可停用 |
 | 无 HTTP 路由（控制面元数据） | 内置 `@epscheduler/plugin-plugins`（id `plugins`） | 始终活跃（只读）；插件管理 API 留在内核 |
@@ -243,11 +246,12 @@ interface Issue {
 
 ### 作业变量
 
-作业变量只声明元数据，值仍保存在 `defaultParams` 与运行时 `params` 中，不搬移值。`variableDefs` 是可选字段：旧草稿与旧修订缺少该字段时归一化为 `[]`，保持可比较（不会变为 dirty），无需数据库迁移；YAML 导出/导入会保留 `variableDefs`（缺少该字段的旧 YAML 导入为 `[]`）。声明的变量可以不设默认值，`defaultParams` 仍是默认值来源。校验规则如下：
+作业变量只声明元数据，普通变量的值仍保存在 `defaultParams` 与运行时 `params` 中。`variableDefs` 是可选字段：旧草稿与旧修订缺少该字段时归一化为 `[]`，保持可比较（不会变为 dirty），无需数据库迁移；YAML 导出/导入会保留 `variableDefs`（缺少该字段的旧 YAML 导入为 `[]`）。普通变量声明可以不设默认值，`defaultParams` 仍是默认值来源。校验规则：
 
 - `key` 必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`；重复 key 被拒绝。以下保留名不能声明：内置变量（`date`、`sdate`、`yesterday`、`edate`、`today_dash`、`yyyymm`、`yyyy`、`mm`、`dd`、`now`、`ts`、`job_code`、`run_seq`、`trigger_type`）、命名空间 `params`、`run`、`_eps`，以及图中任意节点键。
 - `type` 必须是 `string`、`number`、`boolean` 或 `json`；`required` 与 `secret` 为可选布尔值；`description` 为可选字符串。
-- 存在 `defaultParams[key]` 时，其值必须严格匹配声明类型：`string` 要求字符串，`number` 要求有限数字，`boolean` 要求布尔值，`json` 接受任意 JSON 值（含 `null`、数组与对象）。不做隐式字符串/数字转换。
+- `secretRef` 是可选的服务器密钥名，通过 `ctx.secrets.require(ref)` 解析（会规范化 `secret://`/`secret:` 前缀；环境变量形式为 `EPS_SECRET_<NORMALIZED_NAME>`）。它必须是非空、无空白或控制字符的字符串，隐含 `secret: true`，仅支持 `type: "string"`，且声明 `secret: true` 时必须提供。`secretRef` 变量不得在 `defaultParams` 中有明文条目。
+- 普通变量存在 `defaultParams[key]` 时，其值必须严格匹配声明类型：`string` 要求字符串，`number` 要求有限数字，`boolean` 要求布尔值，`json` 接受任意 JSON 值（含 `null`、数组与对象）。不做隐式字符串/数字转换。
 - 引用仍使用 `${params.key}` 与 `${key}` 语法（可解析时支持嵌套路径）。已在 `variableDefs` 声明的 key 即使没有 `defaultParams` 条目也算已定义；引用未声明的参数/节点/内置变量仍在校验时报告 `unknown_variable`。
 
 校验在 `POST /api/jobs/:code/validate` 中报告以下 issue 错误码（scope 为 `graph`，`field` 指向出错位置）；发布时失败返回 422 `validation_failed` 与 `details.issues`：
@@ -262,12 +266,15 @@ interface Issue {
 | `invalid_variable_type` | 不支持的类型 | `variableDefs[i].type` |
 | `invalid_variable_required` | `required` 不是布尔值 | `variableDefs[i].required` |
 | `invalid_variable_secret` | `secret` 不是布尔值 | `variableDefs[i].secret` |
+| `invalid_variable_secret_ref` | `secretRef` 非法，或用于非字符串类型 | `variableDefs[i].secretRef` |
+| `missing_variable_secret_ref` | `secret: true` 但未提供 `secretRef` | `variableDefs[i].secretRef` |
+| `secret_variable_default_not_allowed` | `secretRef` 变量在 `defaultParams` 中提供了明文默认值 | `defaultParams.<key>` |
 | `invalid_variable_description` | `description` 不是字符串 | `variableDefs[i].description` |
-| `invalid_variable_default` | 默认值与声明类型不匹配 | `defaultParams.<key>` |
+| `invalid_variable_default` | 普通默认值与声明类型不匹配 | `defaultParams.<key>` |
 
-运行时校验：`startRun`（手动/cron/webhook/子作业）、`retryFailed` 与 `rerunFromNode` 先合并参数（`defaultParams ← 请求/旧运行/覆盖参数`，沿用现有重试/重跑合并规则），再按有效定义的 `variableDefs` 校验合并后的参数（test 运行使用当前草稿并先通过草稿校验；real 运行使用最新已发布的干净修订）。`required: true` 的变量缺失或为 `undefined` 时报告 `missing`；值存在但类型错误报告 `invalid_type`。失败返回 **422 `variable_validation_failed`**，`details: {variables: [{key, reason: "missing" | "invalid_type"}]}`，消息列出失败 key，并且不创建运行或 `run.start`/`run.retry`/`run.rerun` 审计记录。额外未声明参数仍允许传入；没有 `variableDefs` 的旧作业继续使用 `defaultParams` 运行。
+运行时通过 `prepareRunParams` 校验：普通变量按 `defaultParams ← 旧运行参数 ← 覆盖参数` 合并（沿用重试/重跑规则）；`secretRef` key 永不接受明文默认值或运行时覆盖，旧运行持久化的标记会被忽略并在每次启动/重试/重跑时通过 `ctx.secrets.require(ref)` 重新解析。启动（手动/cron/webhook/子作业）、重试失败运行与按节点重跑都按有效定义的 `variableDefs` 校验（test 使用已校验的当前草稿，real 使用最新已发布的干净修订）。失败返回 **422 `variable_validation_failed`**，`details: {variables: [{key, reason}]}`，不创建运行或 `run.start`/`run.retry`/`run.rerun` 审计。`reason` 为：`missing`（`required: true` 且缺失/undefined）、`invalid_type`（普通变量值存在但类型不符）、`override_not_allowed`（为 `secretRef` key 提供了明文默认值或运行时覆盖）、`secret_unavailable`（`secretRef` 非法或 `ctx.secrets.require` 失败/未解析为字符串）。额外未声明参数仍允许；没有 `variableDefs` 的旧作业继续使用 `defaultParams`。错误消息列出失败 key 与原因。
 
-敏感变量掩码：对 `secret: true` 且存在值的变量，读取时把该值替换为字符串 `'***'`（不添加缺失键，不改变非敏感键）。掩码范围包括 `RunDetail`/`getRun` 的 `params`（含启动/停止/重试/重跑响应）、`run.updated` SSE 的 `params`、`GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` 与 `log` SSE 行（对日志文本中的敏感字符串/数字值做擦除；忽略空字符串、优先替换更长值）、`run.start` 审计的 `params`，以及 `POST /api/jobs/:code/backfill`、`GET /api/backfills`、`GET /api/backfills/:id`、`POST /api/backfills/:id/cancel` 返回的补数记录 `params`。执行与内部重试/重跑/批量运行逻辑保留内存/运行存储中的原始值。**限制：** `GET /api/jobs`、`GET /api/jobs/:code`、修订端点与 YAML 导出中的作业草稿/修订 `defaultParams` 仍为明文——不要把真实凭据设为敏感默认值，应在运行时传入。节点 `output` 不会自动掩码或脱敏，不要把密钥写入输出字段。
+密钥处理：`runs.params_json` 对 `secretRef` 变量只保存 `secret://<ref>` 标记，绝不保存解析后的值。执行、钩子、模板与日志擦除在内存中通过 `ctx.secrets` 解析标记；日志与 SSE `log` 行把实际解析的字符串值替换为 `***`（长值优先）。所有读取面把存在值的敏感变量（`secret: true` 或带 `secretRef`）显示为 `'***'`：`RunDetail`/`getRun` params（启动/停止/重试/重跑响应）、`run.updated` SSE params、`GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log`、`run.start` 审计 params，以及 `POST /api/jobs/:code/backfill`、`GET /api/backfills`、`GET /api/backfills/:id`、`POST /api/backfills/:id/cancel` 返回的批量运行记录 params。仅有旧 `secret: true` 而缺少 `secretRef` 的草稿/修订在校验中失败，需迁移为 `secretRef`。作业草稿、修订与 YAML 导出只包含变量定义（`secretRef` 名称），不含密钥值；来自密钥存储的 `secretRef` 值绝不写入数据库、审计或作业 YAML。**限制：** 普通非敏感 `defaultParams` 在草稿/修订/YAML 与 `GET /api/jobs` 中仍为明文；节点 `output` 不会自动掩码或脱敏。不要把真实凭据设为明文默认值或写入输出字段。
 
 ## 运行
 
@@ -276,6 +283,9 @@ type RunStatus =
   | "pending" | "running" | "success" | "failed" | "cancelled" | "interrupted"
 type NodeStatus =
   | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled"
+type RunTriggerType =
+  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill"
+type RerunScope = "node" | "downstream"
 ```
 
 - `POST /api/jobs/:code/runs` 请求体 `{mode: "test" | "real", params?: object}` → 201 `RunDetail`。运行异步执行；请轮询或订阅 `/api/events`。
@@ -295,19 +305,19 @@ type NodeStatus =
     `GET /api/runs?parent_job_code=daily-metrics&parent_run_seq=42`。
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`。
-- `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail`（新模式同旧运行；test 使用当前草稿，real 要求最新已发布修订为干净状态）。只有 `failed`、`cancelled` 或 `interrupted` 的运行可以重试；`pending` 与 `running` 的运行返回 409。
-- `POST /api/runs/:jobCode/:runSeq/rerun` 请求体 `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "retry"`）。从 `nodeKey` 节点重跑：默认 `scope: "downstream"` 重跑目标及其全部传递下游节点；`scope: "node"` 仅重跑目标节点。有效定义与旧运行定义一致时，其余此前已终态的节点原样复用；定义变化时所有节点重新执行。参数按 `defaultParams ← 旧运行 params ← params 覆盖` 合并。test 重跑校验并执行当前草稿，使用重跑用户的执行身份；real 重跑要求最新已发布修订干净、校验宿主版本与插件钉住，并作为修订发布者身份执行。错误：400 `invalid_request`（`nodeKey` 缺失或为空、`scope` 非法、`params` 非对象）；404 `run_not_found`、`job_not_found`、`node_not_found`（details `{jobCode, nodeKey}`）；旧运行仍为 `pending`/`running` 时 409 `conflict`（details `{reason: "run_not_terminal", status}`）；测试草稿非法返回 422 `validation_failed`；real 重跑同启动运行返回 `revision_missing`/`revision_dirty`/`host_version_mismatch`/`plugin_version_mismatch`/`plugin_unavailable`。审计动作 `run.rerun`，target 为 `<jobCode>/<newRunSeq>`，details 为 `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo, paramsOverride}`。
+- `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "retry"`，`rerunOf: null`；test 使用当前草稿，real 要求最新已发布修订干净）。只有 `failed`、`cancelled` 或 `interrupted` 的运行可以重试；`pending` 与 `running` 返回 409。重试在复用条件满足时也复用旧运行已终态节点行，并用 `reused`/`reusedFromRunSeq` 标记。
+- `POST /api/runs/:jobCode/:runSeq/rerun` 请求体 `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "rerun"`，`rerunOf: {jobCode, runSeq, nodeKey, scope}`）。默认 `scope: "downstream"` 重跑目标及其全部传递下游；`scope: "node"` 仅重跑目标节点（下游节点会被复用，并在 Web 中显示陈旧复用提示）。复用旧运行其余已终态节点行（成功的输出，或终态失败/跳过/取消结果原样复制，标记 `reused: true`、`reusedFromRunSeq`）必须同时满足：归一化有效定义与旧运行定义相同、插件 pins 相同、`hostVersion` 相同。若覆盖参数影响了将被复用节点所引用的顶层参数（保守扫描节点配置模板中的 `${params.x}` / `${x}` / `${params}` 引用），则整图重新执行；未被引用的覆盖参数仍允许复用。整图 fresh 回退时所有节点为 `reused: false`、`reusedFromRunSeq: null`。参数按 `defaultParams ← 旧运行参数 ← 覆盖参数` 合并，`secretRef` 重新解析且不可覆盖。test 重跑校验并执行当前草稿，使用重跑用户身份；real 重跑要求最新已发布修订干净、校验宿主版本与插件钉住，并作为修订发布者身份执行。新节点行 `reused: false`、`reusedFromRunSeq: null`；旧响应的缺失值映射为 false/null。错误：400 `invalid_request`（`nodeKey` 缺失/为空、`scope` 非法、`params` 非对象）；404 `run_not_found`、`job_not_found`、`node_not_found`（details `{jobCode, nodeKey}`）；旧运行仍为 `pending`/`running` 时 409 `conflict`（details `{reason: "run_not_terminal", status}`）；测试草稿非法 422 `validation_failed`；变量失败 422 `variable_validation_failed`（见[作业变量](#作业变量)）；runner 关闭中 503 `runner_shutdown`；real 重跑同启动运行返回 `revision_missing`/`revision_dirty`/`host_version_mismatch`/`plugin_version_mismatch`/`plugin_unavailable`。审计动作 `run.rerun`，target 为 `<jobCode>/<newRunSeq>`，details 为 `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo, paramsOverride（覆盖参数键列表）}`。`retryFailed` 仍是独立的 `triggerType: "retry"` 路径，`rerunOf` 为 null。
 - `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` → `{text: string}`。
 
-运行定义规则：
+运行规则：
 
 - `mode: "test"` 始终执行当前草稿，不要求已发布修订。其 `revisionNo` 为 `null`；除节点自身测试通道语义外，它绝不会触发带有外部副作用的作业级成功/失败 hooks。
-- `mode: "real"`、cron 与 webhook 运行执行最新已发布修订。不存在修订时返回 409 `revision_missing`，当前草稿与修订不一致时返回 409 `revision_dirty`。
+- `mode: "real"`、cron、webhook 与批量运行项执行最新已发布修订。不存在修订时返回 409 `revision_missing`，当前草稿与修订不一致时返回 409 `revision_dirty`。
 - 启动前，修订实际使用的每个提供方（节点与 hooks）都必须匹配其固定的 version/SHA-256。否则启动返回 409 `plugin_version_mismatch` 或 `plugin_unavailable`；已安装但未使用的插件不受影响。
 - real 运行还会检查记录的 `hostVersion` 主版本。不同的主版本会以 `host_version_mismatch` 拒绝；minor/patch 差异允许，仅为可追溯性记录。
-- `retry-failed` 创建新的运行序号；不会修改旧运行。
+- 启动、重试与重跑在创建运行前按作业 `variableDefs` 校验合并后的参数（见[作业变量](#作业变量)）；失败返回 422 `variable_validation_failed` 与 `details.variables`。
+- runner 关闭时（`closed`）新运行返回 503 `runner_shutdown`；活动运行以 shutdown 原因中止。
 - 取消对进程内节点代码通过 `AbortSignal` 协作完成，对子进程节点会杀死进程树。启动时遗留为 `running`/`pending` 的运行会变为 `interrupted`。
-- 启动、重试与重跑在创建运行前按作业 `variableDefs` 校验合并后的参数；失败返回 422 `variable_validation_failed` 与 `details.variables`（见[作业变量](#作业变量)）。
 
 ```ts
 interface RunSummary {
@@ -315,7 +325,7 @@ interface RunSummary {
   runSeq: number
   revisionNo: number | null
   mode: "test" | "real"
-  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "backfill"
+  triggerType: RunTriggerType
   status: RunStatus
   createdAt: string
   startedAt: string | null
@@ -340,17 +350,41 @@ interface NodeRun {
   output: unknown
   error: string | null
   logs: string[]
+  /** 本行是否从旧运行复制而非在本次执行。 */
+  reused: boolean
+  /** 复用行的来源 runSeq；新执行节点与旧响应为 null。 */
+  reusedFromRunSeq: number | null
+}
+
+interface RerunOf {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+  scope: "node" | "downstream"
 }
 
 interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+  /** rerunFromNode 新建运行的来源；其他运行（含 retry）为 null。 */
+  rerunOf: RerunOf | null
+}
+
+/** 节点 `output.artifacts` 数组的可选条目；节点输出原样存储，宿主不校验 URL、不存文件。 */
+interface NodeArtifact {
+  name: string
+  url: string
+  kind?: string
+  description?: string
+  rerun?: { nodeKey: string; params?: Record<string, unknown> }
 }
 ```
 
+运行输出产物：节点可返回 `output.artifacts: NodeArtifact[]`；宿主原样存储节点输出，不做产物校验或持久化。Web 控制台只读取这个显式数组（`url` 仅接受 http/https、`name` 非空；非法条目丢弃；重复 URL 只保留首个），以新窗口打开链接，并按声明的 `rerun.nodeKey` 与可选 `rerun.params` 提供重跑动作；不猜测 `report_url`、`portal_report_url` 或 `url` 字段，也没有硬编码 `force_resend` 参数。`dataDir` 下没有 core 产物存储。
+
 ## 批量运行
 
-批量运行（Batch runs，界面标签「批量运行」）由内置 runs 插件在内存中管理（`ctx.backfill`）：计划与记录不写入 SQLite，服务重启后丢失；内存中最多保留最近 50 条记录，按最新在前。全部路由属于 runs 插件，插件停用期间返回 404；`GET` 使用 `read`，`plan`/创建/取消使用 `run`。API 路径、类型、运行触发类型与审计动作名仍保留 `backfill` 标识（`/api/jobs/:code/backfill*`、`/api/backfills*`、`BackfillRequest`/`BackfillRecord`、`triggerType: "backfill"`、`backfill.start`、`backfill.cancel`），仅用户可见标签为「批量运行」。
+批量运行（界面标签「批量运行」；路由仍为 `/api/backfills*`，插件/服务/触发标识仍为 `backfill`）由内置 `@epscheduler/plugin-backfill` 插件管理（`ctx.backfill`；`GET` 使用 `read`，plan/创建/取消使用 `run`）。记录与明细持久化到 SQLite 表 `backfill_records` 与 `backfill_items`（启动时幂等建表；不新增 migration 版本，`schema_migrations` 仍为 `[1, 2, 3]`）。`params_json` 只保存 masked 公开参数快照（`secretRef`/敏感值为 `'***'` 或不存，不持久化明文密钥）。DB 在保留策略内保留全部记录（不因 50 条窗口删除），而 `Backfill.list()` / `GET /api/backfills` 仍返回最近 50 条、最新在前，`get(id)` / `GET /api/backfills/:id` 仍可回查更早记录。每次状态变化/终态在事务内 upsert 记录并重建 items；持久化失败只记日志不崩溃。该插件可独立停用（requires `jobs`、`runs`）；停用期间路由 404，管理器关闭后新建批次返回 503 `backfill_unavailable`。
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
@@ -402,17 +436,20 @@ interface BackfillRecord {
 ```
 
 - 请求校验针对结构：`dates` 必须是 1–31 个字符串的数组，`slots` 为 1–12 个字符串的数组，`params` 为可 JSON 序列化的普通对象，`skipExisting` 为布尔值（默认 `true`）。不合法返回 400 `invalid_request`；作业不存在返回 404 `job_not_found`。
-- 计划按输入顺序展开：`dates` 在外层、`slots` 在内层（日期优先）。非法日历日期、晚于作业时区（草稿 `schedule.timezone`，否则 `UTC`）今天的日期、非法档位会逐项成为 `invalid`，`reason` 分别为 `invalid_date`、`future_date`、`invalid_slot`（日期错误优先）。`skipExisting` 为 true 且该日期/档位已有成功 real 运行时，有效项成为 `skipped` 并带 `existingRunSeq`，否则为 `pending`。已有运行匹配取最新一次成功 real 运行（`runSeq` 最大；忽略 test/manual_test 与失败运行），优先使用 `params.date` + `params.run_hhmm`（支持 `YYYYMMDD`/`YYYY-MM-DD` 与 `HHMM`/`HH:MM`），否则把运行的 `createdAt` 转换到作业时区后匹配。
+- 计划按输入顺序展开：`dates` 在外层、`slots` 在内层（日期优先）。非法日历日期、晚于作业时区（草稿 `schedule.timezone`，否则 `UTC`）今天的日期、非法档位会逐项成为 `invalid`，`reason` 分别为 `invalid_date`、`future_date`、`invalid_slot`（日期错误优先）。`skipExisting` 为 true 且已有匹配成功 real 运行时有效项成为 `skipped` 并带 `existingRunSeq`，否则为 `pending`。已有档位只考虑 `mode: "real"`、`status: "success"`、`trigger_type IN ("cron", "backfill")`（取 `runSeq` 最大者）。匹配优先使用注入的 `params.batch.dateCompact` + `params.batch.slotCompact`（合法 `YYYYMMDD` / `HHMM`），否则把运行的 `createdAt` 转换到作业时区。不解析旧顶层 `params.date` / `params.run_hhmm`，忽略 `deploy`、`send_card` 等字段。
 - `POST /api/jobs/:code/backfill/plan` 请求体 `BackfillRequest` → 200 `BackfillPlan`（`{items: BackfillPlanItem[]}`），不创建运行。
-- `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数为 `date`（`YYYYMMDD`）、`run_hhmm`（`HHMM`）、`run_ts`（`YYYYMMDDHHMM`）与 `run_date`（`YYYY-MM-DD`）。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义键覆盖注入键。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。
-- 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前（内存上限 50 条）。`GET /api/backfills/:id` → `BackfillRecord`，不存在或已被淘汰返回 404 `backfill_not_found`。
-- `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`。运行中的记录会请求取消、通过 runner 停止当前活动运行、把 `pending` 项标为 `cancelled`并等待执行循环结束，返回最终记录；取消已终态记录原样返回（幂等）。不存在返回 404 `backfill_not_found`。
+- `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数命名空间为 **`params.batch`**：`{date: "YYYY-MM-DD", dateCompact: "YYYYMMDD", slot: "HH:MM", slotCompact: "HHMM", runTs: "YYYYMMDDHHMM"}`；不再注入旧顶层 `date`、`run_hhmm`、`run_ts`、`run_date`。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义顶层键覆盖注入顶层键（自定义 `batch` 对象整体替换注入的 `batch` 对象，浅合并）。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。自定义参数中的敏感变量在运行时以 `override_not_allowed` 拒绝，读取面把敏感值掩码为 `'***'`。
+- 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前，只返回最近 50 条；`GET /api/backfills/:id` → `BackfillRecord`，可回查任意已持久化记录（含 50 条列表窗口之外的旧记录），不存在返回 404 `backfill_not_found`。
+- 重启恢复：构造管理器时先恢复仍为 `status: "running"` 的记录：整批成为 `failed`、`finishedAt = now`；`running` 项变为 `failed`，`pending` 项变为 `cancelled`，均带 `error: "Interrupted by server restart"` 与 `finishedAt = now`；其他 item 状态不变。恢复结果写回 DB（再次重启不会重复恢复），不自动续跑，也不修改 `runs` 表（普通运行由 runner `recoverInterrupted` 处理）。随后加载最近 50 条记录到内存。
+- `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`。运行中的记录会请求取消、中止等待循环、通过 runner 停止当前活动运行、把 `pending` 项标为 `cancelled`并等待执行循环结束，返回最终记录；取消已终态记录原样返回（幂等）。不存在返回 404 `backfill_not_found`。插件卸载/服务关闭调用 `dispose`：拒绝新批次（503 `backfill_unavailable`）、中止等待并取消运行循环，不再发起新项；`cancelAll` 只取消当前批次而不关闭管理器。
 - 所有返回的批量运行记录都会把 `params` 中存在的敏感变量值掩码为 `'***'`（见[作业变量](#作业变量)）；执行内部使用原始值。
-- 审计：`backfill.start` target 为批量运行 id，details `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`；`backfill.cancel` target 为 id，details `{backfillId, jobCode, status}`。
+- 审计：`backfill.start` 保持 `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`。每个终态批次写一次 `backfill.finish`，details 为 `{backfillId, jobCode, status, itemCount, pendingCount, runningCount, successCount, failedCount, cancelledCount, skippedCount, invalidCount}`（重启恢复额外带 `{interrupted: true, reason: "Interrupted by server restart"}` 且 `actor: "system"`）。`completed` 写 `backfill.complete`；`failed`（含恢复）写 `backfill.failed`；两者 details 同 finish，actor 为批次 actor（恢复为 `system`）。显式取消额外写 `backfill.cancel`，actor 为取消操作者，details 含 `{backfillId, jobCode, status, ...counts}`；dispose/cancelAll 的取消由 finish 路径写一次、actor 为批次创建者。因此一次显式取消会产生 `backfill.cancel` + `backfill.finish`；completed/failed 产生 `backfill.finish` + `backfill.complete`/`backfill.failed`。审计事件不含 params 或密钥值。
 
 ## 告警
 
-告警 API 读取外部 watchdog 状态文件，并且只在同目录维护确认记录；绝不写入或修改状态文件。状态文件解析顺序：非空 `EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`（`dataDir` 为配置的服务数据目录，否则依次回退 `EPS_DATA_DIR` 或 `./data`）。确认记录位于同目录 `acks.json`，首次确认时创建。两个路由属于 runs 插件（停用期间 404）；`GET` 使用 `read`，`POST` 确认使用 `run`。
+告警由内置 `@epscheduler/plugin-alerts` 插件提供（id `alerts`，requires 无，`canDisable: true`，config `dataDir`）：提供 `ctx.alerts`（`AlertsService`）与 `/api/alerts*` 路由（插件停用期间 404；`GET` 使用 `read`，`POST` 确认使用 `run`）。默认 provider `watchdogFile` 读取外部 watchdog 状态文件；API 绝不写入或修改该状态文件。状态文件解析顺序：非空 `EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`（`dataDir` 为配置的服务数据目录，否则依次回退 `EPS_DATA_DIR` 或 `./data`）。默认确认记录位于同目录 `acks.json`，首次确认时创建。
+
+服务是 provider 注册表：`ctx.alerts.registerProvider(provider)` 接受 `{id, label?, read(), ack?(key, by)}`，返回幂等 disposer；参数非法返回 400 `invalid_request`，重复 id 返回 409 `alert_provider_conflict`；provider 的 `read` 可为异步。`read({provider?})` 聚合全部已注册 provider（或按 id 查询单个）；`ack(key, by, {provider?})` 把确认路由到匹配 provider（见下）。
 
 ```ts
 interface AlertEntry {
@@ -429,16 +466,43 @@ interface AlertEntry {
   [key: string]: unknown
 }
 interface AlertAck { by: string; at: string }
+interface AlertSourceInfo {
+  id: string
+  label: string
+  available: boolean
+  lastTickAt: string | null
+  stale: boolean
+}
+interface AlertFeed {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
+  lastTickAt?: string | null
+  stale?: boolean
+}
+interface AlertProvider {
+  id: string
+  label?: string
+  read(): AlertFeed | Promise<AlertFeed>
+  ack?(key: string, by: string): AlertAck | Promise<AlertAck>
+}
 interface AlertsResponse {
   available: boolean
   active: AlertEntry[]
   history: AlertEntry[]
   acked: Record<string, AlertAck>
+  lastTickAt: string | null
+  stale: boolean
+  /** 单个 provider id（如 `watchdogFile`）、多个为 `aggregate`、零个为 `none`。 */
+  source: string
+  sources: AlertSourceInfo[]
 }
 ```
 
-- `GET /api/alerts` → `AlertsResponse`。状态文件缺失、不可读、损坏或不是对象时返回 `{available: false, active: [], history: [], acked: {}}`，不暴露路径或错误。有效状态返回 `available: true`；`active` 来自 `state.alerts`（数组原样返回，对象取其值，否则为空），`history` 在 `state.history` 为数组时原样返回（否则为空），`acked` 来自 `acks.json`（缺失/损坏/非对象时为 `{}`）。状态文件条目原样返回。
-- `POST /api/alerts/:key/ack` → 200 `{key, ack: {by, at}}`。`key` 必须非空（不能仅空白）且不超过 200 个字符（否则 400 `invalid_request`）；在路径中需 URL 编码。处理器把 `{by: 当前用户名, at: ISO-8601}` 合并写入 `acks.json`，保留其他键，同一 key 覆盖为最新操作者与时间；通过同目录临时文件 + 原子重命名写入（失败不留临时文件）。写入失败返回 500 `alert_ack_failed` 与通用错误信息（不暴露路径）。审计：动作 `alert.ack`，target 为 `key`，details `{key, by, at}`。
+- `GET /api/alerts?provider=<id>` → `AlertsResponse`。不带 `provider` 时并行读取全部已注册 provider；抛出错误/不可用的 provider 贡献 `available: false`，不会导致聚合失败。只要至少一个目标 provider 可用，`available` 为 true；`active`/`history` 按 provider 顺序拼接可用 feed；`acked` 合并可用 feed（重复 key 以后者为准）；`lastTickAt` 取可用 feed 中最新时间戳；任一可用 feed 过期则 `stale` 为 true；`sources` 列出每个目标 provider 的 `{id, label, available, lastTickAt, stale}`；`source` 在单目标时为 provider id，多目标为 `aggregate`，零目标为 `none`。未知 `provider` 返回 404 `alert_provider_not_found`；空 `provider` 查询值视为未提供。
+- 默认 `watchdogFile` provider（`label: "Watchdog 状态文件"`）在状态文件缺失、不可读、损坏或非对象时返回 `{available: false, active: [], history: [], acked: {}, lastTickAt: null, stale: false}`。否则 `active` 来自 `state.alerts`（数组原样，对象取值，否则空），`history` 在 `state.history` 为数组时原样，`acked` 来自同目录 `acks.json`（缺失/损坏/非对象 → `{}`）。状态条目（`kind` 与全部额外字段）原样透传；API 不限制 `kind` 取值。`lastTickAt` 依次读取 `lastTickAt`、`last_tick_at`、`lastRunAt`、`last_run_at`、`tickAt`、`tick_at`、`updatedAt`、`updated_at`、`generatedAt` 中首个有效时间戳。新鲜度：显式布尔 `state.stale` 优先；否则有 `lastTickAt` 时超过阈值即 stale；否则由状态文件 mtime 决定 `stale`，此时 `lastTickAt` 仍为 `null`。阈值默认 180 秒，可用插件 `staleAfterSeconds`/`staleAfterMs` 或环境变量 `EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` / `EPS_ALERTS_STALE_MS`（按此顺序，仅正有限值）覆盖。
+- `POST /api/alerts/:key/ack?provider=<id>` → 200 `{key, ack: {by, at}}`。`key` 必须非空（不能仅空白）且不超过 200 个字符（否则 400 `invalid_request`）；路径中需 URL 编码。指定 `provider` 时选中该 provider（不存在返回 404 `alert_provider_not_found`）；未指定时依次选择：首个 active/history 含该 key 的可用 provider → 首个提供 `ack()` 的 provider → `watchdogFile` → 首个已注册 provider。provider 有 `ack()` 时使用它（结果须为 `{by, at}`；失败转 500 `alert_ack_failed`，已有 `AppError` 原样抛出）；否则（或默认 watchdog provider 无 `ack`）把 `{by: 当前用户名, at: ISO-8601}` 合并写入默认 `acks.json`（同目录临时文件 + 原子重命名）。写入失败返回 500 `alert_ack_failed` 与通用错误信息（不暴露路径）。审计：动作 `alert.ack`，target 为 `key`，details `{key, by, at}`。
 
 ## 节点目录
 
@@ -483,7 +547,7 @@ JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与�
 
 `GET /api/plugins` 要求 `read`（任意活跃会话可读；匿名请求返回 401）。其余插件管理端点都要求 `admin`。
 
-- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。默认内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
+- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。默认 12 个内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-backfill`（order 45、`canDisable: true`，requires `jobs`、`runs`，组件 `web:batch-runs`+`api:backfill`）、`@epscheduler/plugin-alerts`（order 47、`canDisable: true`，requires `[]`，组件 `web:alerts`+`api:alerts`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）、`@epscheduler/plugin-settings`（order 75、`canDisable: false`，metadata-only，组件 `web:settings`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`，仅 `api:users`/`api:audits`，无 `web:system`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
 - `POST /api/plugins/resolve` 请求体 `{url, ref?}` → `PluginResolveResult`：`{release: {tag, commit, url}, plugins: PluginCandidate[]}`。`release.commit` 是作为 `expected.commit` 使用的权威完整 commit。
 - `POST /api/plugins/install` 请求体 `{url, ref?, package, confirm: true, expected: {commit, sha256}}` → `PluginInfo`。`expected` 将安装绑定到 resolve 展示的精确发布与 tarball；发布、commit、摘要或清单发生变化都会被拒绝。若安装会激活该包，激活后校验插件级 `requires` 与启用组件的 `requires`；失败会停用并返回 409 `plugin.dependency_unavailable`（见[插件组件](#插件组件)）。`install-bundle` 与 `install-upload` 使用相同的激活路径与校验。
 - `POST /api/plugins/resolve-bundle` 请求体 `{path}` → 针对服务端本地离线 bundle 的 `PluginResolveResult`。bundle 索引中的 commit 作为 `release.commit` 上报（`tag` 为其发布序列名）。
@@ -544,7 +608,7 @@ interface PluginInfo {
   installedAt: string
   /** True for server-provided plugins registered in memory; false for installed external packages. */
   builtin: boolean
-  /** Whether enable/disable operations are allowed. Built-ins set this per plugin (general, nodes and plugins are false; assets, jobs, runs, scheduler, catalog and admin are true); rollback/remove are never allowed for built-ins. */
+  /** Whether enable/disable operations are allowed. Built-ins set this per plugin (general, nodes, plugins and settings are false; assets, jobs, runs, backfill, alerts, scheduler, catalog and admin are true); rollback/remove are never allowed for built-ins. */
   canDisable: boolean
   /** Plugin ids (derived ids) that must be active for this plugin; built-ins declare this and external plugins expose optional manifest `epscheduler.requires` (default []). */
   requires: string[]
@@ -563,10 +627,10 @@ interface PluginInfo {
 启用期间存在。内置插件不可回滚或移除。
 
 停用的内置插件释放其派生插件 id。不同包名但派生 id 相同的外部包（例如 `@acme/plugin-jobs`
-→ `jobs`）此时可以安装并激活；列表同时显示停用的内置条目与活动的外部插件，且该状态跨
-重启保持。替换插件只在该 id 的扩展贡献上接管：它的 `/api/ext/api/<id>/*` 路由、
-`/ext/<id>/*` 页面与 `eps ext` CLI 命令；它不提供内置插件原有的宿主路由或编译进控制台的
-页面。内置插件启用时安装同 id 外部包返回 409 `plugin.extension_id_conflict`，安装失败记录
+→ `jobs`）此时可以在扩展面上接替它；列表同时显示停用的内置条目与活动的外部插件，且该状态跨
+重启保持。替换插件只接管该 id 的扩展贡献：它的 `/api/ext/api/<id>/*` 路由、
+`/ext/<id>/*` 页面与 `eps ext` CLI 命令；它绝不能接管内置插件原有的宿主路由（如
+`/api/jobs*`、`/api/runs*`）或编译进控制台的页面。“可停用/扩展面可替换”不等于内置插件整体可替换。内置插件启用时安装同 id 外部包返回 409 `plugin.extension_id_conflict`，安装失败记录
 保留为 `status: "failed"` 且 `enabled: false`（可移除），停用内置插件后可以重试。活动外部
 插件占用同一 id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，details 为
 `{name, id, owner}`。安装与内置插件同包名的外部包（无论内置启用与否）仍返回 409
@@ -622,10 +686,13 @@ true；`canDisable: false` 的组件只读且始终启用。每个组件固定�
   `api:jobs`、`api:transfer`、`api:webhooks` 的 requires 为 `[]`；
 - runs：`web:runs`（「运行历史」）与 `web:run-detail`（「运行详情」）requires
   `['api:runs']`；`api:runs` 为 `[]`；
+- backfill：`web:batch-runs`（「批量运行」）requires `['api:backfill']`；`api:backfill` 为 `[]`；
+- alerts：`web:alerts`（「告警中心」）requires `['api:alerts']`；`api:alerts` 为 `[]`；
 - catalog：`web:catalog`（「节点目录」）requires `['api:catalog']`；`api:catalog` 为 `[]`；
 - plugins：`web:plugins`（「插件管理」，`canDisable: false`，`requires: []`）；
-- admin：`web:system`（「系统管理」）requires `['api:audits', 'api:users']`；
-  `api:audits`、`api:users` 为 `[]`。
+- settings：`web:settings`（「设置」，`canDisable: false`，`requires: []`）；
+- admin：`api:audits`、`api:users`（均为 `[]`）；无 Web 组件（原 `web:system` 已移除，
+  设置页归 `@epscheduler/plugin-settings` 所有并独立于 admin）。
 
 外部插件从节点目录与实时扩展注册推断组件；例如页面 `accounts`、API 路由 `/accounts`、
 CLI 命令 `accounts` 与节点定义会生成 `web:accounts`、`api:accounts`、`cli:accounts` 与
@@ -741,8 +808,9 @@ interface PluginSettingsInfo {
 被引用页面，使用与插件 Web 页面相同的沙箱属性
 （`allow-scripts allow-same-origin allow-forms allow-popups allow-downloads`，不发送
 referrer）。Web 控制台在设置页（`/settings`；旧 `/system` 重定向至此并保留查询串与
-hash）展示这些分区。设置页对所有已登录角色可用，前提是 `admin` 内置插件及其
-`web:system` 组件启用（内部页面 id 仍为 `system`，归 admin 插件所有）。admin 看到内置
+hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-settings`（`web:settings`，不可停用）
+提供，对所有已登录角色可用，独立于 `admin` 插件（设置页本身不是 admin 组件）。停用
+`admin` 只会移除 `/api/users*` 与 `/api/system/audits` 路由，设置页保持可用。admin 看到内置
 系统分区系统概览（`info`）、用户管理（`users`）、操作记录（`audit`）与插件分区；
 非 admin 只看到插件分区，默认选中第一个插件分区，`?tab=info|users|audit`（以及未知或
 已隐藏的 tab）回退到第一个插件分区；没有任何插件分区时显示 `settings-empty` 状态
@@ -751,7 +819,7 @@ hash）展示这些分区。设置页对所有已登录角色可用，前提是 
 「管理个人设置与插件提供的设置。」。
 
 被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件 Web 页面，在设置页可用
-且设置列表成功加载后隐藏于主侧栏导航。设置请求失败或 admin 插件 / `web:system` 不可用时，
+且设置列表成功加载后隐藏于主侧栏导航。设置请求失败或设置页不可用时，
 外部导航 fail-open（入口保持可见）；直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面不受
 导航可见性影响，未被设置分区引用的外部页面仍显示在导航中。插件生命周期/组件操作与用户
 切换后会刷新设置与扩展页面缓存。插件提供的账号设置通过「设置 → 账号设置」进入，而不再
@@ -771,7 +839,7 @@ hash）展示这些分区。设置页对所有已登录角色可用，前提是 
 ## 系统与用户
 
 - `GET /api/health`（公开）→ `{status:"ok", version, uptimeSeconds}`。
-- `GET /api/system/info` → `{version, node, cordis, uptimeSeconds, plugins, nodes}`，其中 `plugins` 是活动插件数量（包含内置插件；默认 9 个，随内置或外部插件启停变化），`nodes` 是可用已注册节点类型数量，从内置 nodes 节点注册表惰性读取（不可用时为 0）。
+- `GET /api/system/info` → `{version, node, cordis, uptimeSeconds, plugins, nodes}`，其中 `plugins` 是活动插件数量（包含内置插件；默认 12 个，随内置或外部插件启停变化），`nodes` 是可用已注册节点类型数量，从内置 nodes 节点注册表惰性读取（不可用时为 0）。
 - `GET /api/system/stats` → `{jobs, enabledJobs, runs, plugins, users?}`；`plugins` 统计数据库中记录的已安装外部插件数量（不包含内置插件）；`users` 仅对 admin 出现。
 
 以下用户与审计端点是由内置 `@epscheduler/plugin-admin` 拥有的宿主路由。它们要求 `admin`，保留原有的 RBAC、CSRF 与审计行为；admin 插件停用期间对任何调用者（包括未认证请求）返回 404 `not_found`，重新启用后恢复。
@@ -1035,7 +1103,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。
 - **反向代理。** 仅当请求经由受信任的反向代理到达时才设置 `EPS_TRUST_PROXY=1`（或 Fastify 接受的受信任代理 CIDR/列表），以便登录节流与审计记录使用真实的客户端 IP。成功登录会清除该用户与来源 IP 的失败计数桶。
-- **作业变量敏感值。** `secret: true` 在运行 API/日志文本/`run.start` 审计/批量运行响应中把存在的敏感值掩码为 `'***'`，但作业草稿、修订与 YAML 导出中的 `defaultParams` 仍为明文，节点 `output` 也不会自动脱敏；不要把真实凭据放进默认值或输出，应在运行时传入。详见[作业变量](#作业变量)。
+- **作业变量敏感值。** `secretRef` 变量通过 `ctx.secrets`（`EPS_SECRET_*` / 内存密钥）解析真实凭据；`runs.params_json` 只保存 `secret://<ref>` 标记，草稿、修订与 YAML 不含密钥值。明文默认值/覆盖会被拒绝，读取面/日志/`run.start` 审计/批量运行响应把值掩码为 `'***'`；节点 `output` 不会自动脱敏，普通非敏感 `defaultParams` 仍为明文。详见[作业变量](#作业变量)。
 - **子进程节点** 以服务账号与服务器环境运行。资产根目录与工作目录检查用于防止配置导致的意外路径逃逸；它们不是操作系统沙箱。
 
 ## 旧版兼容性

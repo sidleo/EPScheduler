@@ -33,7 +33,13 @@ import {
 } from '../utils/format'
 import { runParentOf, runPath } from '../utils/runTree'
 import { extractRunArtifacts } from '../utils/artifacts'
-import { ARTIFACT_RERUN_PARAMS_TEXT, canRerunTerminalRun, parseRerunParamsOverride } from '../utils/rerun'
+import {
+  RERUN_PARAMS_PLACEHOLDER,
+  canRerunTerminalRun,
+  formatArtifactRerunParams,
+  parseRerunParamsOverride,
+  reusedNodeLabel,
+} from '../utils/rerun'
 import { RunDag } from './runs/RunDag'
 import { LogViewer } from './runs/LogViewer'
 
@@ -434,6 +440,9 @@ export function RunDetailPage() {
   const childRuns = childRunsRes.data?.items ?? []
   const artifacts = extractRunArtifacts(detail.nodes)
   const canRerunRun = canRerunTerminalRun(detail.status, canRun)
+  const reusedNodes = detail.nodes.filter((node) => node.reused === true)
+  const rerunOf = detail.rerunOf ?? null
+  const selectedReusedLabel = reusedNodeLabel(selectedNode)
 
   const statusAlert =
     detail.status === 'failed' ? (
@@ -545,6 +554,17 @@ export function RunDetailPage() {
 
       {statusAlert}
 
+      {reusedNodes.length > 0 && (
+        <Alert
+          className="run-reused-notice"
+          type="warning"
+          showIcon
+          title="本运行复用了历史节点输出；下游可能未重算/未使用最新变量"
+          description={`共 ${reusedNodes.length} 个节点复用自历史运行，这些节点不会重新执行；本次实际重跑的节点以运行流程中的状态为准。`}
+          data-testid="run-reused-notice"
+        />
+      )}
+
       {refreshError !== null && (
         <div className="inline-error" role="alert">
           <span>刷新失败，当前显示的可能不是最新状态。请稍后重试。</span>
@@ -601,8 +621,25 @@ export function RunDetailPage() {
         </details>
       </section>
 
-      {(parentRef || childRuns.length > 0) && (
+      {(parentRef || childRuns.length > 0 || rerunOf) && (
         <section className="card run-relations" aria-label="运行关系" data-testid="run-relations">
+          {rerunOf && (
+            <div className="run-relation-line" data-testid="run-rerun-of">
+              <span className="run-relations__label">重跑来源</span>
+              <Link
+                to={runPath(rerunOf.jobCode, rerunOf.runSeq)}
+                className="run-relations__link"
+                data-testid="run-rerun-of-link"
+              >
+                <span className="mono">{rerunOf.jobCode}</span>
+                <span className="mono">#{rerunOf.runSeq}</span>
+              </Link>
+              <span className="run-relations__node">
+                节点 <code className="mono" data-testid="run-rerun-of-node">{rerunOf.nodeKey}</code> ·{' '}
+                {rerunOf.scope === 'downstream' ? '重跑该节点及下游' : '仅重跑该节点'}
+              </span>
+            </div>
+          )}
           {parentRef && (
             <div className="run-relation-line">
               <span className="run-relations__label">父运行</span>
@@ -707,6 +744,14 @@ export function RunDetailPage() {
                     <span className="run-node-list__title" title={node.title}>
                       {node.title}
                     </span>
+                    {reusedNodeLabel(node) && (
+                      <span
+                        className="run-node-list__reused"
+                        data-testid={`run-node-list-reused-${node.nodeKey}`}
+                      >
+                        {reusedNodeLabel(node)}
+                      </span>
+                    )}
                     <NodeStatusTag status={node.status} />
                   </button>
                 ))}
@@ -731,6 +776,14 @@ export function RunDetailPage() {
                   <h2 className="card__title run-side__title" title={selectedNode.title}>
                     {selectedNode.title}
                   </h2>
+                  {selectedReusedLabel && (
+                    <span
+                      className="run-node-reused-badge"
+                      data-testid={`run-node-reused-${selectedNode.nodeKey}`}
+                    >
+                      {selectedReusedLabel}
+                    </span>
+                  )}
                 </div>
                 <NodeStatusTag status={selectedNode.status} />
               </div>
@@ -924,11 +977,16 @@ export function RunDetailPage() {
                   >
                     打开预览/下载
                   </a>
-                  {canRerunRun && artifact.rerunNodeKey && (
+                  {canRerunRun && artifact.rerun && (
                     <Button
                       size="small"
                       onClick={() =>
-                        openRerun(artifact.rerunNodeKey!, 'node', ARTIFACT_RERUN_PARAMS_TEXT, 'artifact')
+                        openRerun(
+                          artifact.rerun!.nodeKey,
+                          'node',
+                          formatArtifactRerunParams(artifact.rerun),
+                          'artifact',
+                        )
                       }
                       data-testid={`run-artifact-rerun-${index}`}
                     >
@@ -998,7 +1056,7 @@ export function RunDetailPage() {
             )}
             {rerunDialog.reason === 'artifact' && (
               <p className="hint-text">
-                已为本次重跑预填参数覆盖 <code>force_resend: true</code>；可在下方查看或修改。
+                已根据产物声明的 <code>rerun</code> 预填参数覆盖；可在下方查看或修改，留空表示不覆盖。
               </p>
             )}
             <div className="form-field">
@@ -1013,7 +1071,7 @@ export function RunDetailPage() {
                 onChange={(event) =>
                   setRerunDialog({ ...rerunDialog, paramsText: event.target.value })
                 }
-                placeholder='例如 {"force_resend": true}'
+                placeholder={`例如 ${RERUN_PARAMS_PLACEHOLDER}`}
                 disabled={rerunPending}
                 data-testid="rerun-params-input"
               />

@@ -20,7 +20,7 @@ const admin = () => adminOf(ctx)
 const SETTINGS_KEYS = [
   'description', 'id', 'order', 'pageId', 'path', 'pluginDisplayName', 'pluginId', 'pluginName', 'pluginVersion', 'title', 'url', 'label',
 ].sort()
-const SETTINGS_PLUGIN = '@fixture/plugin-settings'
+const SETTINGS_PLUGIN = '@fixture/plugin-prefs'
 const PAGE_HTML = {
   'web/index.html': '<html><body>settings-home</body></html>',
   'web/explicit.html': '<html><body>settings-explicit</body></html>',
@@ -122,11 +122,11 @@ function expectSettingKeys(item: any): void {
 }
 
 describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/settings）', () => {
-  it('PluginInfo 字段回归：group 已移除（17 键、无 group 键）；9 内置与外部通用 fixture 均 17 键；匿名 401/viewer 200', async () => {
+  it('PluginInfo 字段回归：group 已移除（17 键、无 group 键）；12 内置与外部通用 fixture 均 17 键；匿名 401/viewer 200', async () => {
     const res = await admin().get('/api/plugins')
     expect(res.status, describeResponse(res)).toBe(200)
     const items = res.body.items
-    expect(items.slice(0, 9).map((p: any) => p.name)).toEqual(BUILTIN_SPECS.map((s) => s.name))
+    expect(items.slice(0, BUILTIN_SPECS.length).map((p: any) => p.name)).toEqual(BUILTIN_SPECS.map((s) => s.name))
     expect(PLUGIN_INFO_KEYS).toHaveLength(17)
     expect(PLUGIN_INFO_KEYS).not.toContain('group')
     for (const spec of BUILTIN_SPECS) {
@@ -195,7 +195,7 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
       expect(items.map((i: any) => i.id)).toEqual(['first', 'explicit', 'alias', 'main', 'temp', 'default-order'])
       for (const item of items) expectSettingKeys(item)
       expect(items[0], 'first 字段完整').toEqual({
-        pluginId: 'settings',
+        pluginId: 'prefs',
         pluginName: SETTINGS_PLUGIN,
         pluginVersion: '1.0.0',
         pluginDisplayName: '设置夹具插件',
@@ -204,8 +204,8 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
         description: '',
         order: -5,
         pageId: 'home',
-        url: '/api/ext/assets/settings/index.html?v=1.0.0',
-        path: '/ext/settings/home',
+        url: '/api/ext/assets/prefs/index.html?v=1.0.0',
+        path: '/ext/prefs/home',
         label: '账号主页面',
       })
       const alias = items.find((i: any) => i.id === 'alias')
@@ -214,22 +214,22 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
       const defaultOrder = items.find((i: any) => i.id === 'default-order')
       const explicitItem = items.find((i: any) => i.id === 'explicit')
       // trim title/description + description 缺省 '' + order 缺省 100
-      expect(main).toMatchObject({ title: '主设置', description: '主设置描述', order: 20, pageId: 'home', url: '/api/ext/assets/settings/index.html?v=1.0.0', path: '/ext/settings/home', label: '账号主页面' })
+      expect(main).toMatchObject({ title: '主设置', description: '主设置描述', order: 20, pageId: 'home', url: '/api/ext/assets/prefs/index.html?v=1.0.0', path: '/ext/prefs/home', label: '账号主页面' })
       expect(alias).toMatchObject({ title: '同页别名', description: '', order: 20, pageId: 'home' })
       expect(temp).toMatchObject({ order: 30, description: '' })
       expect(defaultOrder).toMatchObject({ order: 100, description: '' })
       expect(alias.url, '同页多 section 均列出且 url/path/label 相同').toBe(main.url)
       expect(alias.path).toBe(main.path)
       expect(alias.label).toBe(main.label)
-      expect(explicitItem).toMatchObject({ order: 15, pageId: 'explicit', url: '/api/ext/assets/settings/explicit.html?v=1.0.0', path: '/ext/settings/explicit', label: '显式组件页', title: '显式组件设置' })
+      expect(explicitItem).toMatchObject({ order: 15, pageId: 'explicit', url: '/api/ext/assets/prefs/explicit.html?v=1.0.0', path: '/ext/prefs/explicit', label: '显式组件页', title: '显式组件设置' })
       expect(items.some((i: any) => i.id === 'late'), '页面未注册时 late section 不返回').toBe(false)
       // /api/ext/ui 保持原字段且仍列 home/explicit 页面
       const ui = (await admin().get('/api/ext/ui')).body
       expect(ui.items.map((p: any) => p.id).sort()).toEqual(['explicit', 'home'])
-      expect(ui.items.find((p: any) => p.id === 'home')).toMatchObject({ url: '/api/ext/assets/settings/index.html?v=1.0.0', path: '/ext/settings/home', label: '账号主页面' })
+      expect(ui.items.find((p: any) => p.id === 'home')).toMatchObject({ url: '/api/ext/assets/prefs/index.html?v=1.0.0', path: '/ext/prefs/home', label: '账号主页面' })
 
       // 校验/重复/owner 错误（插件内部尝试通过 probe route 暴露）
-      const probe = await admin().get('/api/ext/api/settings/settings/probe')
+      const probe = await admin().get('/api/ext/api/prefs/settings/probe')
       expect(probe.status, `probe：${describeResponse(probe)}`).toBe(200)
       const captured = probe.body.captured as any[]
       const byName = Object.fromEntries(captured.map((c) => [c.name, c]))
@@ -252,19 +252,19 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'explicit', 'alias', 'main', 'temp', 'default-order'])
 
       // 页面后注册：加入 late 页面后 section 自动可见（order 10 → first 后、explicit 前）
-      const addLate = await admin().get('/api/ext/api/settings/settings/add-late')
+      const addLate = await admin().get('/api/ext/api/prefs/settings/add-late')
       expect(addLate.status, `add-late：${describeResponse(addLate)}`).toBe(200)
       items = await settings(admin())
       expect(items.map((i: any) => i.id)).toEqual(['first', 'late', 'explicit', 'alias', 'main', 'temp', 'default-order'])
       expect(items.find((i: any) => i.id === 'late')).toMatchObject({
         title: '后置页面设置', order: 10, pageId: 'late',
-        url: '/api/ext/assets/settings/late.html?v=1.0.0', path: '/ext/settings/late', label: '后置页面',
+        url: '/api/ext/assets/prefs/late.html?v=1.0.0', path: '/ext/prefs/late', label: '后置页面',
       })
 
       // disposer 幂等：temp 消失一次后重复调用无副作用，其余保留
-      expect((await admin().get('/api/ext/api/settings/settings/dispose-temp')).status).toBe(200)
+      expect((await admin().get('/api/ext/api/prefs/settings/dispose-temp')).status).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'late', 'explicit', 'alias', 'main', 'default-order'])
-      expect((await admin().get('/api/ext/api/settings/settings/dispose-temp')).status).toBe(200)
+      expect((await admin().get('/api/ext/api/prefs/settings/dispose-temp')).status).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'late', 'explicit', 'alias', 'main', 'default-order'])
 
       // web:home 组件禁用 → 引用 home 的 sections 隐藏（first/alias/main/default-order），late/explicit 仍在；恢复
@@ -280,10 +280,10 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
       expect(disExplicit.status, `禁用 api:settings：${describeResponse(disExplicit)}`).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'late', 'alias', 'main', 'default-order'])
       expect((await admin().get('/api/ext/ui')).body.items.map((p: any) => p.id).sort()).toEqual(['home', 'late'])
-      expect((await admin().get('/api/ext/api/settings/settings/probe')).status).toBe(404)
+      expect((await admin().get('/api/ext/api/prefs/settings/probe')).status).toBe(404)
       expect((await admin().post('/api/plugins/components/enable', { name: SETTINGS_PLUGIN, component: 'api:settings' })).status).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'late', 'explicit', 'alias', 'main', 'default-order'])
-      expect((await admin().get('/api/ext/api/settings/settings/probe')).status).toBe(200)
+      expect((await admin().get('/api/ext/api/prefs/settings/probe')).status).toBe(200)
 
       // 插件停用 → 全部 settings/页面隐藏；启用恢复（重新 apply 后 temp 重新出现；late 页面需重新注册）
       expect((await admin().post('/api/plugins/disable', { name: SETTINGS_PLUGIN })).status).toBe(200)
@@ -291,7 +291,7 @@ describe('PluginInfo 字段（无 group）与插件设置贡献（/api/ext/setti
       expect((await admin().get('/api/ext/ui')).body.items).toEqual([])
       expect((await admin().post('/api/plugins/enable', { name: SETTINGS_PLUGIN })).status).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id), '重新启用恢复基础 sections（temp 重新注册、late 页面未重注册）').toEqual(['first', 'explicit', 'alias', 'main', 'temp', 'default-order'])
-      expect((await admin().get('/api/ext/api/settings/settings/add-late')).status).toBe(200)
+      expect((await admin().get('/api/ext/api/prefs/settings/add-late')).status).toBe(200)
       expect((await settings(admin())).map((i: any) => i.id)).toEqual(['first', 'late', 'explicit', 'alias', 'main', 'temp', 'default-order'])
 
       // 卸载清理 → settings 空

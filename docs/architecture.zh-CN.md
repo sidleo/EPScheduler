@@ -32,46 +32,59 @@
 | `ctx.api` | 内核 | Fastify HTTP 服务器、内核/扩展路由、动态宿主路由分发、静态 Web 托管与 SPA 回退 |
 | `ctx.nodes` | 内置 nodes | 节点类型注册表；插件在此注册节点定义；停用的节点组件会被隐藏 |
 | `ctx.assets` | 内置 assets | `EPS_ASSETS_DIR` 下的旧版共享资产作用域，以及用于代码/脚本编辑、文件管理与运行时执行的按用户个人作用域（`users/<userId>/`） |
-| `ctx.graph` | 内置 jobs | 图归一化、变量/引用分析与校验 |
+| `ctx.graph` | 内置 jobs | 图归一化、作业变量/引用分析及校验（含 secretRef 规则） |
 | `ctx.jobs` | 内置 jobs | 作业、草稿、不可变修订、发布与版本钉住 |
-| `ctx.secrets` | 内置 runs | 凭据引用解析；值永不进入存储或审计 |
-| `ctx.process` | 内置 runs | 有界子进程执行与进程树终止 |
-| `ctx.runner` | 内置 runs | DAG 执行、重试、按节点/下游重跑与旧运行复用、超时、取消、钩子与资源闸门 |
-| `ctx.backfill` | 内置 runs | 可选的内存态批量运行管理器：计划、串行执行、取消与最近 50 条记录（不持久化） |
-| `ctx.scheduler` | 内置 scheduler | 持久化的数据库支撑 cron/interval/date 调度与 webhook 分发 |
+| `ctx.secrets` | 内核（根引导） | 凭据引用解析（`EPS_SECRET_*` / 内存）；由组合根加载，不归可停用的 runs 插件所有；值永不进入存储或审计 |
+| `ctx.process` | 内核（根引导） | 有界子进程执行与进程树终止；由组合根加载，独立于可停用的 runs 插件 |
+| `ctx.runner` | 内置 runs | DAG 执行、重试、按节点/下游重跑（triggerType `rerun`、来源记录、保守旧节点复用）、超时、取消、钩子、资源闸门与优雅关闭（503 `runner_shutdown`） |
+| `ctx.backfill` | 内置 backfill | 可选的内存态批量运行管理器：计划、串行执行、cancel/cancelAll/dispose、AbortSignal 与最近 50 条记录（本波不持久化） |
+| `ctx.scheduler` | 内置 scheduler | 持久化的数据库支撑 cron/interval/date 调度；scheduler 插件启用时自启动、禁用再启用后自动恢复 tick、fiber 释放时停止；服务启动 `start()` 幂等 |
+| `ctx.alerts` | 内置 alerts | provider 注册表、聚合读取/新鲜度（`lastTickAt`/`stale`/`sources`）与确认路由；默认 `watchdogFile` provider；`ctx.alerts.registerProvider()` SPI |
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
 内核路由为 `GET /api/health`、`/api/auth/*`、`/api/plugins*`、`/api/ext/*`、
 `/api/system/info`、`/api/system/stats` 与 `/api/events`。其余 API 路由都是由内置插件
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
-节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；scheduler 无路由，plugins 仅元数据）。
+节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；`/api/jobs/:code/backfill*` 与
+`/api/backfills*` 属于 backfill；`/api/alerts*` 属于 alerts；scheduler 与 settings 无路由，
+plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`，核心功能拆分为
+`feature-*.ts`（assets/jobs/runs/backfill/alerts/catalog/shared），由插件管理器统一装配
+元数据与配置。`ctx.secrets` 与 `ctx.process` 在组合根引导，不随 runs 插件停用。
 
-### 作业变量与敏感值掩码
+### 作业变量、secretRef 与掩码
 
 `JobDraft.variableDefs?: JobVariableDef[]` 声明作业级变量（`key`、`type`
-`string|number|boolean|json`，可选 `required`、`secret`、`description`），值仍保存在
-`defaultParams` 与运行时参数中；声明变量可以不设默认值。`normalizeForComparison`
-把缺失的 `variableDefs` 归一化为 `[]`，因此旧草稿与旧修订不会变为 dirty；该字段保存在
-现有草稿/修订 JSON 与 YAML 导出中（无数据库迁移）。`Graph.validate` 校验定义结构、
-key 格式（`^[A-Za-z_][A-Za-z0-9_]*$`）、重复、保留名（内置变量、`params`/`run`/`_eps`
-与节点键）、支持类型、布尔/字符串元数据，以及严格的默认值类型，报告
-`invalid_variable_*`、`duplicate_variable_key` 与 `reserved_variable_key`；发布时以 422
-`validation_failed` 拒绝。已声明的 key 即使没有默认值也算已定义，可被
-`${params.key}` / `${key}` 引用；未声明引用仍报告 `unknown_variable`。运行时
-`startRun`、`retryFailed` 与 `rerunFromNode` 按有效定义校验合并后的参数，失败时在创建
-运行或审计前返回 422 `variable_validation_failed`，`details.variables` 为
-`[{key, reason: "missing" | "invalid_type"}]`。
+`string|number|boolean|json`，可选 `required`、`secret`、`description` 与 `secretRef`）；
+普通变量的值仍保存在 `defaultParams` 与运行时参数中，声明可不设默认值。`normalizeForComparison`
+把缺失的 `variableDefs` 归一化为 `[]`，旧草稿/修订不变 dirty；字段保存在现有草稿/修订
+JSON 与 YAML 导出中（无数据库迁移）。`Graph.validate` 校验定义结构、key 格式、重复、
+保留名（内置变量、`params`/`run`/`_eps`、节点键）、类型、布尔/字符串元数据、普通默认值
+严格类型与 secretRef 规则，报告 `invalid_variable_*`、`duplicate_variable_key`、
+`reserved_variable_key`、`missing_variable_secret_ref` 与
+`secret_variable_default_not_allowed`；发布时以 422 `validation_failed` 拒绝。已声明 key
+即使没有默认值也算已定义，可被 `${params.key}` / `${key}` 引用；未声明引用仍为
+`unknown_variable`。
 
-敏感变量（`secret: true`）的存在值在读取面上替换为 `'***'`：`RunDetail`/`getRun`
-params、`run.updated` SSE params、节点日志文本（`getNodeLog` 与 log SSE 行擦除敏感字符串/
-数字值）、`run.start` 审计 params，以及 API 返回的批量运行记录。执行与内部重试/重跑/
-批量运行状态保留原始值。这不是通用防泄漏机制：作业草稿、修订与 YAML 导出中的
-`defaultParams` 仍为明文，节点 `output` 也不会自动掩码——不要把真实凭据设为默认值或写入
-输出，应在运行时传入。
+`secretRef` 是真实凭据路径：非空、无空白/控制字符，隐含 `secret: true`，仅支持 `string`
+类型，`secret: true` 时必须提供，且禁止在 `defaultParams` 中出现明文值。`prepareRunParams`
+（startRun、retryFailed、rerunFromNode 共用）对 secretRef key 的明文默认值/覆盖返回
+`override_not_allowed`，忽略旧运行持久化标记，并通过 `ctx.secrets.require(ref)` 解析
+实际值（失败为 `secret_unavailable`）。`runs.params_json` 只保存 `secret://<ref>` 标记；
+执行、钩子与模板在内存中解析实际字符串。失败返回 422 `variable_validation_failed`，
+`details.variables` 为 `[{key, reason: "missing" | "invalid_type" |
+"override_not_allowed" | "secret_unavailable"}]`，且在创建运行/审计之前拒绝。
+
+读取面把敏感变量（`secret: true` 或 `secretRef`）的存在值掩码为 `'***'`：
+`RunDetail`/`getRun` params、`run.updated` SSE params、节点日志文本（`getNodeLog` 与
+log SSE 行擦除解析后的密钥字符串，长值优先）、`run.start` 审计 params，以及 API 返回的
+批量运行记录。草稿、修订与 YAML 只包含 `secretRef` 定义，不包含来自密钥存储的值。
+限制：普通非敏感 `defaultParams` 在草稿/修订/YAML/`GET /api/jobs` 中仍为明文；节点
+`output` 不会自动掩码——不要把真实凭据放入明文默认值或输出。
 
 ## 内置插件
 
-组装根通过 `ctx.plugins.registerBuiltin(input)` 在内存中注册内置插件：`input` 为
+组装根从单一清单 `apps/server/src/builtin-manifest.ts` 通过
+`ctx.plugins.registerBuiltin(input)` 在内存中注册 12 个内置插件：`input` 为
 `{name, version, displayName, description, permissions, nodes, canDisable?, component?, config?, order?, requires?, components?}`。
 带 `component` 的内置插件由插件管理器在子 fiber 中应用
 （`config` 与 `{epsPlugin}` 运行时信息合并，`builtin: true`）：在 `init()`/`enable()`
@@ -81,10 +94,11 @@ params、`run.updated` SSE params、节点日志文本（`getNodeLog` 与 log SS
 重启后恢复，无记录表示启用，`canDisable: false` 的内置插件忽略已存状态。
 `PluginInfo` 共 17 个字段；Web 插件列表的分组是固定界面呈现（单一内置折叠组与扁平的
 第三方列表），不是插件元数据。
-`canDisable: false` 的内置插件（general、nodes、plugins）对
+`canDisable: false` 的内置插件（general、nodes、plugins、settings）对
 enable/disable/rollback/remove 返回 409 `plugin.builtin_readonly`；`canDisable: true`
-（assets、jobs、runs、scheduler、catalog、admin）允许 enable/disable，但
-rollback/remove 仍返回 409 `plugin.builtin_readonly`。
+（assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）允许 enable/disable，
+但 rollback/remove 仍返回 409 `plugin.builtin_readonly`。设置壳独立于 admin：
+`@epscheduler/plugin-settings` 提供 `web:settings`，admin 只保留 `api:users`/`api:audits`。
 
 依赖通过 `requires` 声明派生插件 id。缺少活动依赖时启用返回 409
 `plugin.dependency_unavailable`，details 为 `{name, requires, missing}`；仍被活动内置或
@@ -106,19 +120,23 @@ rollback/remove 仍返回 409 `plugin.builtin_readonly`。
 空集合）覆盖缓存，升级/回滚不会残留幽灵组件；非活跃 owner 保留最近缓存。v3 之后不再新增
 migration。
 默认静态 Web 组件为 assets `web:files`（「文件管理」）、jobs `web:jobs`/`web:job-editor`、
-runs `web:runs`/`web:run-detail`、catalog `web:catalog`、plugins `web:plugins`（`canDisable: false`）
-与 admin `web:system`；API 组件分组为 `api:assets`、`api:jobs`、`api:transfer`、`api:webhooks`、
-`api:runs`、`api:catalog`、`api:users` 与 `api:audits`。内置依赖矩阵：assets `web:files` →
+runs `web:runs`/`web:run-detail`、backfill `web:batch-runs`/`api:backfill`、alerts
+`web:alerts`/`api:alerts`、catalog `web:catalog`、plugins `web:plugins`（`canDisable: false`）
+与 settings `web:settings`（`canDisable: false`）；API 组件分组为 `api:assets`、`api:jobs`、
+`api:transfer`、`api:webhooks`、`api:runs`、`api:backfill`、`api:alerts`、`api:catalog`、
+`api:users` 与 `api:audits`。admin 无 `web:system` 组件。内置依赖矩阵：assets `web:files` →
 `['api:assets']`；jobs `web:jobs` → `['api:jobs']`、`web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`；
-runs `web:runs`/`web:run-detail` → `['api:runs']`；catalog `web:catalog` →
-`['api:catalog']`；admin `web:system` → `['api:audits', 'api:users']`；API 组、assets
-`api:assets`、plugins `web:plugins` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API 与错误码见
+runs `web:runs`/`web:run-detail` → `['api:runs']`；backfill `web:batch-runs` →
+`['api:backfill']` 且插件 `requires: ['jobs', 'runs']`；alerts `web:alerts` → `['api:alerts']`；
+catalog `web:catalog` → `['api:catalog']`；API 组、assets `api:assets`、plugins `web:plugins`、
+settings `web:settings` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API 与错误码见
 [api-contract.md](api-contract.zh-CN.md#插件组件)。
 
 停用的内置插件释放其派生插件 id，因此不同包名但相同派生 id 的外部包（例如
-`@acme/plugin-jobs` → `jobs`）可以替换它。替换插件与停用的内置插件同时出现在列表中，
-状态跨重启保持；它接管 `/api/ext/api/<id>/*`、`/ext/<id>/*` 页面与 `eps ext` 命令，
-但不提供内置宿主路由或编译进控制台的页面。内置插件启用时安装同 id 外部包返回 409
+`@acme/plugin-jobs` → `jobs`）只能在扩展面上接替它。替换插件与停用的内置插件同时出现在
+列表中，状态跨重启保持；它接管 `/api/ext/api/<id>/*`、`/ext/<id>/*` 页面与 `eps ext` 命令，
+但绝不能接管内置宿主路由（`/api/jobs*`、`/api/runs*` 等）或编译进控制台的页面；
+“可停用/扩展面可替换”不等于内置插件整体可替换。内置插件启用时安装同 id 外部包返回 409
 `plugin.extension_id_conflict`，并保留可移除的 failed 记录；活动外部插件占用该 id 时
 启用内置插件同样返回 409 `plugin.extension_id_conflict`，details 为
 `{name, id, owner}`。安装与内置插件同包名的外部包仍返回 409
@@ -139,21 +157,33 @@ runs `web:runs`/`web:run-detail` → `['api:runs']`；catalog `web:catalog` →
   提供 `ctx.graph` 与 `ctx.jobs`，注册作业、修订、导入导出与公开 webhook 宿主路由。
 - `@epscheduler/plugin-runs`（id `runs`，显示名「运行与历史」，order 40，
   `canDisable: true`，`requires: ['nodes', 'assets', 'jobs']`）— `runsFeaturePlugin`
-  组件；提供 `ctx.process`、`ctx.secrets`、`ctx.runner` 与可选的内存态 `ctx.backfill`，
-  注册 `POST /api/jobs/:code/runs`、`/api/runs*`、`/api/jobs/:code/backfill*`、
-  `/api/backfills*` 与 `/api/alerts*`。
+  组件；提供 `ctx.runner`，注册 `POST /api/jobs/:code/runs` 与 `/api/runs*`，声明
+  `web:runs`/`web:run-detail`（requires `api:runs`）。`ctx.secrets`/`ctx.process` 由根
+  引导，不归 runs 所有。
+- `@epscheduler/plugin-backfill`（id `backfill`，显示名「批量运行」，order 45，
+  `canDisable: true`，`requires: ['jobs', 'runs']`）— `backfillFeaturePlugin`；提供
+  `ctx.backfill`，注册 `/api/jobs/:code/backfill*`、`/api/backfills*`；组件
+  `web:batch-runs`（批量运行，requires `api:backfill`）与 `api:backfill`。
+- `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
+  `canDisable: true`，`requires: []`）— `alertsFeaturePlugin`（config `dataDir`）；提供
+  `ctx.alerts`（provider 注册/聚合/新鲜度/确认）与 `/api/alerts*`；组件 `web:alerts` 与
+  `api:alerts`。
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）— `schedulerPlugin` 组件；提供
-  `ctx.scheduler`，没有 HTTP 路由。
+  `ctx.scheduler`，启用期间自启动 ticker（disabled 配置保持空闲）、禁用再启用后自动恢复、
+  dispose 时停止，没有 HTTP 路由。
 - `@epscheduler/plugin-catalog`（id `catalog`，显示名「节点目录」，order 60，
   `canDisable: true`，`requires: ['nodes']`）— `catalogFeaturePlugin` 组件；注册
   `/api/nodetypes*` 与 `/api/runtime-environments`。
 - `@epscheduler/plugin-plugins`（id `plugins`，显示名「插件管理」，order 70，
   `canDisable: false`，`requires: []`）— 仅元数据的控制面条目；插件管理 API 留在内核。
+- `@epscheduler/plugin-settings`（id `settings`，显示名「设置」，order 75，
+  `canDisable: false`，`requires: []`）— metadata-only 设置壳，提供编译页面
+  `web:settings`（不可停用）；设置页独立于 admin。
 - `@epscheduler/plugin-admin`（id `admin`，显示名「系统管理」，order 80，
-  `canDisable: true`，`requires: []`）— `adminPlugin` 组件，注册用户与审计宿主路由
-  （`/api/users*`、`/api/system/audits`）。停用会释放组件并立即移除这些路由，启用后
-  恢复。
+  `canDisable: true`，`requires: []`）— `adminPlugin` 组件，只注册用户与审计宿主路由
+  （`/api/users*`、`/api/system/audits`，组件 `api:users`/`api:audits`，无 `web:system`）。
+  停用只移除这些 API，设置页保持可用。
 
 `GET /api/plugins` 对所有已认证角色可读（`read`）；其余插件管理端点要求 `admin`。
 
@@ -179,7 +209,9 @@ hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填
 ## 持久化
 
 SQLite 是作业定义、修订、运行、用户与已安装插件的唯一事实来源。
-运行产物与日志位于配置的数据目录下。数据库模式由有序 SQL 迁移创建：v1 是初始模式，
+运行状态与节点日志保存在 SQLite（JSON 负载）中；数据目录下没有 core 产物存储——节点可在
+输出中声明显式 `output.artifacts` 外链，宿主原样保存节点输出，Web 仅把它作为 http/https
+外链展示。数据库模式由有序 SQL 迁移创建：v1 是初始模式，
 v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`），用于保存
 可停用内置插件的启停状态；v3 创建 `plugin_component_state`（`plugin_name`、
 `component_id`、`enabled` CHECK 0/1、`updated_at`，主键
@@ -190,14 +222,25 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
 模式兼容步骤，`schema_migrations` 仍为 `[1, 2, 3]`，历史运行的父字段读回为 `null`。
 
-批量运行状态不存入 SQLite：runs 插件在内存中保存计划与记录（`ctx.backfill`），最多保留最近
-50 条记录、最新在前，并按串行方式以 `triggerType: "backfill"` 启动真实运行；服务重启后
-批量运行记录丢失。API 路径与标识仍为 `/api/backfills*` 与 `backfill.*`。告警数据也位于外部：`GET /api/alerts` 读取 watchdog 状态文件
-（`EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`）及同目录
-`acks.json`，确认记录通过同目录临时文件与原子重命名合并写入。API 绝不修改 watchdog
-状态文件，也不新增数据库迁移。作业变量同样不新增表或迁移：`variableDefs` 保存在现有
-草稿/修订 JSON 与 YAML 中，旧数据归一化为 `[]`；`defaultParams` 的值（包括 `secret`
-变量的默认值）在这些位置仍为明文。
+批量运行记录与明细持久化到 SQLite（`backfill_records` 与 `backfill_items`，启动时幂等建表；
+不新增 migration 版本，`schema_migrations` 仍为 `[1, 2, 3]`），`params_json` 只保存 masked
+公开参数快照。每次状态变化/终态在事务内写入记录并重建 items（持久化失败只记日志，不崩溃）。
+DB 保留全部记录；`Backfill.list()`/`GET /api/backfills` 仍返回最近 50 条、最新在前，
+`get(id)` 可回查更早的持久化记录。启动时先恢复仍为 `running` 的批次：整批成为 `failed`，
+其中 `running` 项变为 `failed`、`pending` 项变为 `cancelled`，均带
+`error: "Interrupted by server restart"`/`finishedAt = now`，其他状态不变；恢复结果写回 DB
+且不自动续跑，也不修改 `runs` 表；随后加载最近 50 条。终态批次写一次 `backfill.finish`，
+并写 `backfill.complete`/`backfill.failed`；显式取消额外写 `backfill.cancel`；审计 details
+只含 id/状态/计数，不含 params/密钥。API 路径与标识仍为 `/api/backfills*` 与 `backfill.*`；
+`dispose`/`cancelAll` 会中止循环并以 503 `backfill_unavailable` 拒绝新批次。
+告警数据位于外部且基于 provider（`ctx.alerts`）：默认 `watchdogFile` provider 读取
+watchdog 状态文件（`EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`）及
+同目录 `acks.json`，确认记录通过同目录临时文件与原子重命名合并写入；自定义 provider 可
+提供自己的 `read`/`ack`。API 绝不修改 watchdog 状态文件，也不新增数据库迁移。作业变量
+同样不新增表或迁移：`variableDefs`（含 `secretRef` 名称）保存在现有草稿/修订 JSON 与
+YAML 中，旧数据归一化为 `[]`；密钥值从 `ctx.secrets` 解析，`runs.params_json` 只保存
+`secret://<ref>` 标记，`secretRef` 值绝不进入草稿、修订、YAML、审计或日志。普通非敏感
+`defaultParams` 在这些位置仍为明文。
 
 扩展是作为 `ctx.extensions` 提供的内存态注册表：活动插件以其运行时身份
 （`config.epsPlugin`）注册 Web 页面、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
@@ -256,13 +299,20 @@ failed/disabled；
 比较存储的修订与草稿时使用归一化后的定义，因此新增带默认值的可选字段
 不得把既有修订标记为脏。
 
-按节点重跑（`POST /api/runs/:jobCode/:runSeq/rerun`）会在旧运行的模式下创建一条新的
-`triggerType: "retry"` 运行。默认 `scope: "downstream"` 重跑目标节点及其全部传递下游，
-`scope: "node"` 仅重跑目标节点。有效定义与旧运行定义一致时，其余已终态节点行按原样复用
-（输出、状态与耗时），选中节点重新执行；定义变化时所有节点重新执行。覆盖参数合并到旧
-运行参数与修订默认参数之上。test 重跑使用当前草稿与重跑用户身份；real 重跑要求最新修订
-干净、校验宿主版本与插件钉住，并以修订发布者身份执行。重跑记录 `run.rerun` 审计，
-包含 `fromRunSeq`、`nodeKey`、`scope`、`mode`、`revisionNo` 与 `paramsOverride`（覆盖参数键列表）。
+按节点重跑（`POST /api/runs/:jobCode/:runSeq/rerun`）在旧运行模式下创建
+`triggerType: "rerun"` 的新运行（`RunDetail.rerunOf = {jobCode, runSeq, nodeKey, scope}`）；
+`retryFailed` 仍为独立的 `triggerType: "retry"` 路径且 `rerunOf: null`。默认
+`scope: "downstream"` 重跑目标及全部传递下游；`scope: "node"` 仅重跑目标并复用下游节点
+（Web 显示陈旧复用提示）。其余来自旧运行的已终态节点行只有在归一化有效定义、插件 pins
+与 `hostVersion` 全部相同时才原样复制（`NodeRun.reused = true`、`reusedFromRunSeq` = 旧
+runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（保守扫描节点配置模板中的
+`${params.x}` / `${x}` / `${params}`），整图重新执行；未使用的覆盖参数保留复用。fresh
+节点为 `reused: false`、`reusedFromRunSeq: null`。参数合并为 `defaultParams ← 旧运行参数
+← 覆盖参数`，`secretRef` 重新解析且不可覆盖。test 重跑使用当前草稿与重跑用户身份；real
+重跑要求最新修订干净、校验宿主版本与插件钉住，并以修订发布者身份执行。重跑记录
+`run.rerun` 审计，包含 `fromRunSeq`、`nodeKey`、`scope`、`mode`、`revisionNo` 与
+`paramsOverride`（覆盖参数键列表）。runner 关闭中会以 503 `runner_shutdown` 拒绝新运行
+（含重试/重跑），并以 shutdown 原因中止活动运行。
 
 调度器的 `kind: "cron"` 使用 croner：支持标准 5 段（分 时 日 月 周）与 croner 可选的
 6 段含秒格式，按作业时区计算；7 段或非法表达式以 `invalid_cron` 失败。校验、发布与启用
@@ -280,25 +330,32 @@ failed/disabled；
 
 - jobs：`/jobs`（导航，order 10），以及由 `/jobs/new` 与 `/jobs/:code` 共用的作业编辑器
   （不在导航中）；
-- runs：`/runs`（导航，order 20）、`/runs/:jobCode/:runSeq`（不在导航中）、
-  `/batch-runs`（批量运行，导航 order 22；内部页面 id 仍为 `backfill`；旧 `/backfill`
-  兼容跳转到 `/batch-runs`，保留查询参数与 hash）与 `/alerts`（告警中心，导航 order 24）；列表
-  提供 **仅顶层运行**（`rootOnly`）开关；详情页可跳转到子运行的父运行/所在节点，列出
-  子作业运行，支持按节点/下游重跑并可选覆盖参数，并从节点输出（`output.artifacts`
-  与常见 `*_url` 字段，仅 http/https）提取产物；
+- runs：`/runs`（导航，order 20）与 `/runs/:jobCode/:runSeq`（不在导航中），属于可停用的
+  `runs` 插件（`web:runs`/`web:run-detail`/`api:runs`）；列表提供 **仅顶层运行**
+  （`rootOnly`）开关；详情页可跳转父运行/所在节点、列出子作业运行、支持按节点/下游重跑
+  并可选覆盖参数、对复用节点显示 `复用自 #N`、对 `scope:"node"` 的下游复用给出陈旧提示，
+  并展示显式输出产物；
+- backfill：`/batch-runs`（批量运行，导航 order 22；内部页面 id 仍为 `backfill`，属于可停用的
+  `backfill` 插件；组件 `web:batch-runs` requires `api:backfill`；旧 `/backfill` 兼容跳转到
+  `/batch-runs`，保留查询参数与 hash）；
+- alerts：`/alerts`（告警中心，导航 order 24，属于可停用的 `alerts` 插件；组件 `web:alerts`，
+  内部页面 id `alerts`）；
 - catalog：`/catalog`（导航，order 30）；
 - assets：`/files`（导航「文件管理」，order 35，所有已登录角色，属于可停用的 `assets` 内置
   插件；内部页面 id `files`，组件 `web:files` requires `api:assets`）；
 - plugins：`/plugins`（导航，order 40，仅 admin，只读内置）；
-- admin：`/settings`（导航「设置」，order 50，所有已登录角色可用，可停用；内部页面 id 仍为
-  `system`，组件 `web:system`，SPA 路径 `/settings`；页内系统分区仍仅 admin 可见）。
+- settings：`/settings`（导航「设置」，order 50，所有已登录角色，属于不可停用的 `settings`
+  插件；内部页面 id `settings`，组件 `web:settings`；独立于 `admin`，admin 现仅暴露
+  `api:users`/`api:audits`）。
 
 作业编辑器的作业设置把**作业变量**以行式管理（变量名、类型、默认值或不设默认值、必填、
-敏感、说明），覆盖 `variableDefs` 中声明的变量；没有定义的旧 `defaultParams` 按值推断类型
-显示为行，并在未编辑时原样保留。变量选择器列出全部已声明变量（含无默认值的声明），并
-标注类型/必填/敏感/说明（不预览敏感默认值）。运行弹窗仍以 JSON 编辑本次运行参数
-（本次运行参数（高级）），对已声明的敏感变量默认预填 `***`，未修改的 `***` 在提交时省略，
-由后端使用已保存默认值或旧值。
+secretRef、说明），覆盖 `variableDefs` 中声明的变量；没有定义的旧 `defaultParams` 按值
+推断类型显示为行，并在未编辑时原样保留。`secretRef` 变量必须填写服务器密钥名、仅支持
+string 且不能设默认值；缺少 `secretRef` 的旧 `secret: true` 会在校验中失败。变量选择器
+列出全部已声明变量（含无默认值的声明），标注类型/必填/敏感/说明（不预览敏感默认值；
+secretRef 变量仅显示引用名）。运行弹窗仍以 JSON 编辑本次运行参数（本次运行参数（高级））；
+secretRef 变量由服务端注入、不回显，若输入同名覆盖 key 会被拒绝；旧敏感值仍掩码为 `***`
+（未修改的 `***` 提交时省略）。
 
 导航顺序为作业 10、运行历史 20、批量运行 22、告警中心 24、节点目录 30、文件管理 35、
 插件 40、设置 50，其后是外部 iframe 页面（1000+）。导航可见性与路由守卫依据 `GET /api/plugins` 中内置插件的 `enabled`/`status`
@@ -306,13 +363,16 @@ failed/disabled；
 可用兼容），再加上页面角色限制：内置插件或页面组件停用后隐藏其页面，直接访问重定向到
 当前角色第一个可用内置导航页；没有可用内置页时选第一个外部 iframe 页；全部没有时渲染
 内核空态（`builtin-pages-empty`：「当前没有可用的功能页面，请联系管理员启用或安装插件。」）。
-`web:jobs` 与 `web:job-editor` 独立开关，`web:runs`/`web:run-detail`、`web:catalog`、
-`web:files` 与 `web:system` 同理；`web:files` requires `api:assets`（需先停用 `web:files`
-再停用 `api:assets`）；`web:plugins` 只读。批量运行（`/batch-runs`）与告警中心（`/alerts`）页面没有独立的后端
-组件条目，随 `runs` 插件启用即可用（缺少 `web:<pageId>` 组件按可用兼容）。旧 `/system` 路径重定向到 `/settings`（保留查询串
-与 hash），因此 `?tab=info|users|audit` 深链继续有效。设置页在 `admin` 插件及其
-`web:system` 组件启用时对所有已登录角色可用；页头说明在 admin 下为「管理用户、查看操作
-记录，并配置插件。」，其他角色为「管理个人设置与插件提供的设置。」。admin 看到固定顺序
+`web:jobs` 与 `web:job-editor` 独立开关，`web:runs`/`web:run-detail`、`web:batch-runs`、
+`web:alerts`、`web:catalog`、`web:files` 与 `web:settings` 同理；`web:batch-runs` requires
+`api:backfill`（需先启用 `api:backfill`）；`web:alerts` requires `api:alerts`；`web:files`
+requires `api:assets`（需先停用 `web:files` 再停用 `api:assets`）；`web:plugins` 与
+`web:settings` 只读。停用 `backfill` 或 `alerts` 插件会同时移除其路由与页面。
+旧 `/system` 路径重定向到 `/settings`（保留查询串与 hash），因此 `?tab=info|users|audit`
+深链继续有效。设置页由始终启用的 `@epscheduler/plugin-settings`（`web:settings`）提供，
+对所有已登录角色可用并独立于 `admin`；页头说明在 admin 下为「管理用户、查看操作记录，并
+配置插件。」，其他角色为「管理个人设置与插件提供的设置。」。停用 admin 只会移除
+`/api/users*` 与 `/api/system/audits`，设置壳保持可用。admin 看到固定顺序
 的内置分区系统概览（`info`）、用户管理（`users`）与操作记录（`audit`），以及「插件设置」
 组列出的 `GET /api/ext/settings` 插件分区；非 admin 只看到插件分区，默认选中第一个插件
 分区，`?tab=info|users|audit` 或任何未知/隐藏 tab 都回退到第一个插件分区，且不发起任何管理
@@ -327,7 +387,7 @@ referrer）在 iframe 中嵌入被引用页面；宿主不在 iframe 之外执�
 生命周期：父插件非 active、被引用页面不存在或其 Web 组件被停用时立即隐藏。
 被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，仅在设置页可用且
 设置列表成功加载时隐藏于主侧栏；首次设置请求进行中外部入口等待结果，设置请求失败或
-admin 插件/`web:system` 不可用时外围导航 fail-open（入口保持显示）。直接访问
+设置页不可用时外围导航 fail-open（入口保持显示）。直接访问
 `/ext/<pluginId>/<pageId>` 与 iframe 页面不受导航隐藏影响，未被引用的外部页面仍在导航中；
 插件生命周期/组件操作或用户切换后刷新扩展页面与设置缓存。插件提供的账号设置（如「账号
 设置」）通过「设置 → 账号设置」进入，不新增主导航账号入口，也不新增数据库、密钥或账号迁移；
@@ -351,7 +411,7 @@ basename 规则，≤512 KiB 有效 UTF-8 且无 NUL），同名覆盖使用读�
 不是针对受信任插件/服务端代码的沙箱。
 
 插件页面（`/plugins`，属于只读的 `plugins` 内置插件，仅 admin）只有一个可折叠的
-「内置插件」分组，包含全部九个内置插件的扁平列表（按包名排序）；该分组每次页面加载默认
+「内置插件」分组，包含全部十二个内置插件的扁平列表（按包名排序）；该分组每次页面加载默认
 收起（展开状态仅本地、不持久化），折叠按钮使用 `aria-expanded`/`aria-controls`。其他
 插件在其下方直接渲染为扁平、始终可见的列表（按包名排序），没有单独标题、分组或空区块；
 没有时显示轻量提示「还没有安装其他插件」（「安装后会显示在这里。」）。概览文案为
@@ -502,8 +562,9 @@ Cookie 认证写请求的 CSRF 校验，并且只从活动插件的 `web/` 目�
 只读内置插件（general、nodes、plugins）不能通过 API 停用；可停用内置插件（assets、
 jobs、runs、scheduler、catalog、admin）可以启停，选择持久化在 `builtin_plugin_state`，
 停用期间其宿主路由与编译进控制台的页面消失。停用的内置插件释放其派生插件 id：不同包名
-但相同派生 id 的外部插件可替换它，但仅接管扩展路由、iframe 页面与 CLI 命令；内置宿主
-路由与编译页面不会恢复，直到重新启用内置插件（需先停用或移除冲突的外部插件）。
+但相同派生 id 的外部插件只能接管扩展面（`/api/ext/api/<id>/*`、iframe 页面与 CLI 命令），
+绝不能接管内置宿主路由或编译页面；“可停用/扩展面可替换”不等于内置插件整体可替换。
+内置宿主路由与编译页面只会在重新启用内置插件后恢复（需先停用或移除冲突的外部插件）。
 组件级启停是仅 admin 可用、带审计的可用性门控（`POST /api/plugins/components/*`），不是
 沙箱：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或
 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会

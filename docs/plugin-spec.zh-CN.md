@@ -193,17 +193,18 @@ Web 页面由包的 `web/` 目录提供，位于 `/api/ext/assets/<pluginId>/*`�
 `png`、`jpg`、`jpeg`、`ico`、`woff2`、`txt`），响应带
 `Cache-Control: no-cache`，拒绝路径穿越与符号链接，其余情况返回 404
 `not_found`。插件页面本身仅管理员可访问（其他角色看到无权限视图）；
-`GET /api/plugins` 仍对所有已认证角色可读。控制台中的九个内置插件全部以扁平列表放在单一可折叠的「内置插件」分组中，
+`GET /api/plugins` 仍对所有已认证角色可读。控制台中的十二个内置插件全部以扁平列表放在单一可折叠的「内置插件」分组中，
 每次页面加载默认收起；其他插件直接渲染为扁平、始终可见的列表（无单独标题或分组），没有
 时显示轻量提示「还没有安装其他插件」。概览文案为「共 N 个插件（内置 M 个）」（有失败时
 追加「，有插件暂不可用」）。设置页（`/settings`；旧 `/system` 重定向至此并保留查询串/
-hash）在 admin 插件及其 `web:system` 组件启用时对所有已登录角色可用；admin 看到内置系统
-分区与插件设置分区，非 admin 只看到插件设置分区，默认选中第一个插件分区，`?tab=info|users|audit`
-（或未知/隐藏 tab）回退到第一个插件分区；没有插件分区时显示 `settings-empty` 状态
-（「暂无可配置的设置」/「目前没有可配置的插件设置。」）且不发起任何管理 API 调用。被活动
-设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，仅在设置页可用且设置列表
-成功加载时隐藏于主导航；设置加载失败或 admin 插件 / `web:system` 不可用时外部导航
-fail-open。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可用，未被引用的外部页面仍在
+hash）由始终启用的 `@epscheduler/plugin-settings`（`web:settings`，不可停用）拥有，对所有
+已登录角色可用，独立于 admin 插件；停用 admin 只移除 `/api/users*` 与
+`/api/system/audits`。admin 看到内置系统分区与插件设置分区，非 admin 只看到插件设置分区，
+默认选中第一个插件分区，`?tab=info|users|audit`（或未知/隐藏 tab）回退到第一个插件分区；
+没有插件分区时显示 `settings-empty` 状态（「暂无可配置的设置」/「目前没有可配置的插件设置。」）
+且不发起任何管理 API 调用。被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部
+插件页面，仅在设置页可用且设置列表成功加载时隐藏于主导航；设置加载失败或设置页不可用时
+外部导航 fail-open。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可用，未被引用的外部页面仍在
 导航中；插件操作或用户切换后刷新设置与扩展页面缓存。插件提供的账号设置通过
 「设置 → 账号设置」进入；不新增主导航账号入口，也不新增数据库、密钥或账号迁移。完整 HTTP 规则见
 [api-contract.md](api-contract.zh-CN.md#插件扩展)。
@@ -269,24 +270,28 @@ requires 合并声明值与默认推断：同插件存在 `api:<suffix>` 时 `we
 `node:*` 依赖同插件的全部 `api:*` 组件；API/CLI 默认 `[]`。内置依赖矩阵：assets
 `web:files` → `['api:assets']`；jobs `web:jobs` → `['api:jobs']`、`web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`、
 API 组 `[]`；runs `web:runs` 与 `web:run-detail` → `['api:runs']`、`api:runs` `[]`；
-catalog `web:catalog` → `['api:catalog']`、`api:catalog` `[]`；admin `web:system` →
-`['api:audits', 'api:users']`、`api:audits` 与 `api:users` `[]`；assets `api:assets`
-`[]`；plugins `web:plugins` `[]`；general 的 13 个 `node:*` `[]`；nodes 与 scheduler 无
-组件。默认静态 Web 组件为 assets `web:files`（「文件管理」）、jobs `web:jobs`（「作业列表」）
-与 `web:job-editor`（「在线编辑器」）、runs `web:runs`（「运行历史」）与
-`web:run-detail`（「运行详情」）、catalog `web:catalog`（「节点目录」）、plugins
-`web:plugins`（「插件管理」，`canDisable: false`）与 admin `web:system`（「系统管理」）；
-内置 API 组件为 assets `api:assets`、jobs
-`api:jobs`/`api:transfer`/`api:webhooks`、runs `api:runs`、catalog `api:catalog`、
-admin `api:users`/`api:audits`。组件启停受依赖与占用校验保护（`plugin.component_required_by`、
+backfill `web:batch-runs` → `['api:backfill']`、`api:backfill` `[]`，插件 `requires: ['jobs', 'runs']`；
+alerts `web:alerts` → `['api:alerts']`、`api:alerts` `[]`；catalog `web:catalog` →
+`['api:catalog']`、`api:catalog` `[]`；admin 无 `web:system`，仅 `api:audits`/`api:users` `[]`；
+assets `api:assets` `[]`；backfill、alerts、settings 插件独立；plugins `web:plugins` `[]`；
+settings `web:settings`（`canDisable: false`）`[]`；general 的 13 个 `node:*` `[]`；
+nodes 与 scheduler 无组件。默认静态 Web 组件为 assets `web:files`（「文件管理」）、
+jobs `web:jobs`（「作业列表」）与 `web:job-editor`（「在线编辑器」）、runs `web:runs`
+（「运行历史」）与 `web:run-detail`（「运行详情」）、backfill `web:batch-runs`
+（「批量运行」）、alerts `web:alerts`（「告警中心」）、catalog `web:catalog`（「节点目录」）、
+plugins `web:plugins`（「插件管理」，`canDisable: false`）与 settings `web:settings`
+（「设置」，`canDisable: false`）；内置 API 组件为 assets `api:assets`、jobs
+`api:jobs`/`api:transfer`/`api:webhooks`、runs `api:runs`、backfill `api:backfill`、
+alerts `api:alerts`、catalog `api:catalog`、admin `api:users`/`api:audits`。组件启停受依赖与占用校验保护（`plugin.component_required_by`、
 `plugin.component_dependency_unavailable`、`plugin.component_in_use`），插件级启停也会考虑
 组件依赖；完整 API、错误顺序与门控规则见
 [api-contract.md](api-contract.zh-CN.md#插件组件)。
 
 停用的内置插件释放其派生插件 id。不同包名但派生 id 相同的外部包（例如 `@acme/plugin-jobs`
-→ `jobs`）此时可以安装并激活；列表同时显示停用的内置插件与活动的外部插件，且该状态跨
+→ `jobs`）此时只能在扩展面上接替它；列表同时显示停用的内置插件与活动的外部插件，且该状态跨
 重启保持。替换插件只接管该 id 的扩展贡献：它的 `/api/ext/api/<id>/*` 路由、
-`/ext/<id>/*` 页面与 `eps ext` CLI 命令；内置宿主路由与编译进控制台的页面不会恢复。
+`/ext/<id>/*` 页面与 `eps ext` CLI 命令；它绝不能接管内置宿主路由或编译进控制台的页面——
+“可停用/扩展面可替换”不等于内置插件整体可替换。
 内置插件启用时安装同 id 外部包返回 409 `plugin.extension_id_conflict`，安装失败记录
 （`status: "failed"`、`enabled: false`，可移除）保留以便稍后重试；活动外部插件占用同一
 id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，details 为
@@ -311,20 +316,37 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
   校验、发布、回滚、webhook-token、导出、transfer 导入与公开 webhook 路由。
 - `@epscheduler/plugin-runs`（id `runs`，显示名「运行与历史」，order 40，
   `canDisable: true`，`requires: ['nodes', 'assets', 'jobs']`）：组件为
-  `runsFeaturePlugin`，配置 `{hostVersion}`；提供 `ctx.process`、`ctx.secrets` 与
-  `ctx.runner`，并注册 `POST /api/jobs/:code/runs` 与 `/api/runs*`。
+  `runsFeaturePlugin`，配置 `{hostVersion}`；提供 `ctx.runner`，并注册
+  `POST /api/jobs/:code/runs` 与 `/api/runs*`；`web:runs`/`web:run-detail` requires
+  `api:runs`。`ctx.secrets`/`ctx.process` 由组合根引导，不归 runs 所有。
+- `@epscheduler/plugin-backfill`（id `backfill`，显示名「批量运行」，order 45，
+  `canDisable: true`，`requires: ['jobs', 'runs']`）：组件为 `backfillFeaturePlugin`；
+  提供 `ctx.backfill`，注册 `/api/jobs/:code/backfill*` 与 `/api/backfills*`；组件
+  `web:batch-runs`（requires `api:backfill`）与 `api:backfill`。
+  记录/明细持久化到 SQLite 表 `backfill_records`/`backfill_items`（幂等建表，不新增
+  migration 版本；`schema_migrations` 仍为 `[1, 2, 3]`），启动时把遗留 `running` 批次
+  恢复为 `failed`（`pending` 项为 `cancelled`），列表窗口外仍可回查旧记录，终态审计写
+  `backfill.finish` 及 `backfill.complete`/`backfill.failed`/`backfill.cancel`。
+- `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
+  `canDisable: true`，`requires: []`）：组件为 `alertsFeaturePlugin`（config `dataDir`）；
+  提供 `ctx.alerts`（provider 注册表、聚合读取/新鲜度、确认路由；默认 `watchdogFile`
+  provider）与 `/api/alerts*`；组件 `web:alerts` 与 `api:alerts`。
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）：组件为 `schedulerPlugin`，配置
-  `{tickMs, disabled}`；提供调度能力，没有 HTTP 路由。
+  `{tickMs, disabled}`；提供调度能力，启用时自启动 ticker、禁用再启用后自动恢复、dispose
+  时停止；没有 HTTP 路由。
 - `@epscheduler/plugin-catalog`（id `catalog`，显示名「节点目录」，order 60，
   `canDisable: true`，`requires: ['nodes']`）：组件为 `catalogFeaturePlugin`；注册
   `/api/nodetypes*` 与 `/api/runtime-environments`。
 - `@epscheduler/plugin-plugins`（id `plugins`，显示名「插件管理」，order 70，
   `canDisable: false`，`requires: []`）：仅元数据的控制面条目；插件管理 API 留在内核。
+- `@epscheduler/plugin-settings`（id `settings`，显示名「设置」，order 75，
+  `canDisable: false`，`requires: []`）：metadata-only 设置壳，提供 `web:settings`
+  （不可停用），独立于 admin。
 - `@epscheduler/plugin-admin`（id `admin`，显示名「系统管理」，版本 `1.0.0`，order 80，
-  `canDisable: true`，`requires: []`）：组件为 `adminPlugin`，注册用户与审计宿主路由
-  （`/api/users*`、`/api/system/audits`）。停用会释放组件并立即移除这些路由，启用后
-  恢复。
+  `canDisable: true`，`requires: []`）：组件为 `adminPlugin`，只注册用户与审计宿主路由
+  （`/api/users*`、`/api/system/audits`；组件 `api:users`/`api:audits`，无 `web:system`）。
+  停用只移除这些 API，设置页保持可用。
 
 `GET /api/plugins` 要求 `read`（所有已认证用户可读；匿名请求返回 401）；其余插件管理
 端点要求 `admin`。响应包含每个插件的 `source` 与 `error`，因此插件元数据与错误文本

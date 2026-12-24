@@ -7547,6 +7547,34 @@ textarea.ant-input:focus-visible,
   margin: 0;
 }
 
+.run-reused-notice {
+  margin: 0;
+}
+
+.run-node-reused-badge,
+.run-node-list__reused,
+.run-node__reused {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--color-warning-soft, var(--color-bg-subtle));
+  border: 1px solid var(--color-warning-border, var(--color-border));
+  color: var(--color-warning-text, var(--color-text));
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.run-node-reused-badge {
+  flex: none;
+}
+
+.run-node-list__reused {
+  margin-left: auto;
+}
+
 @media (max-width: 640px) {
   .run-artifact__actions {
     width: 100%;

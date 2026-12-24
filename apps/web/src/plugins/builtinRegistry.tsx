@@ -24,14 +24,16 @@ import { pageRoutePatterns, routePathFromPagePath } from '../utils/builtinPlugin
 
 /**
  * 内置 Web 插件页面贡献（宿主只保留最小内核：登录/布局导航/插件页守卫/外部 iframe 页宿主/NotFound/空态）。
- * 细分内置插件（与 core task-66 对齐）：
+ * 细分内置插件（与 core 第二波对齐）：
  * - jobs（作业管理）：作业列表 + 在线编辑器（/jobs、/jobs/:code；/jobs/new 走 code='new' 新建模式）
- * - runs（运行与历史）：运行历史 + 运行详情
+ * - runs（运行与历史）：只保留运行历史 + 运行详情
+ * - backfill（批量运行，canDisable:true）：/batch-runs（组件 web:batch-runs；旧 /backfill 重定向）
+ * - alerts（告警中心，canDisable:true）：/alerts（组件 web:alerts）
  * - catalog（节点目录）：节点目录页面
  * - assets（代码资源，canDisable:true）：个人文件管理页面（/files，所有已登录角色可管理自己的文件）
  * - plugins（插件管理，只读控制面，canDisable:false，仅 admin）：插件列表/详情/启停/安装向导
- * - admin（系统管理，canDisable:true，仅 admin）：设置页（/settings；page id 仍为 system、组件 web:system；旧 /system 重定向）
- * 页面是否显示/可访问由统一插件状态（GET /api/plugins 中对应内置插件的 enabled/status）过滤；
+ * - settings（设置，canDisable:false）：/settings（组件 web:settings；旧 /system 重定向）；系统分区由 SystemPage 根据 admin 插件组件单独门控
+ * 页面是否显示/可访问由统一插件状态（GET /api/plugins 中对应内置插件的 enabled/status 与组件）过滤；
  * 后续替换内置插件（外部插件同派生 id）时无需改注册表：只要对应 id 的插件处于启用状态，页面即可用。
  */
 export interface BuiltinPageContribution {
@@ -121,8 +123,15 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
         order: 20.1,
         nav: false,
       },
+    ],
+  },
+  {
+    pluginId: 'backfill',
+    displayName: '批量运行',
+    canDisable: true,
+    pages: [
       {
-        id: 'backfill',
+        id: 'batch-runs',
         label: '批量运行',
         title: '批量运行',
         path: '/batch-runs',
@@ -131,6 +140,13 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
         order: 22,
         testId: 'nav-backfill',
       },
+    ],
+  },
+  {
+    pluginId: 'alerts',
+    displayName: '告警中心',
+    canDisable: true,
+    pages: [
       {
         id: 'alerts',
         label: '告警中心',
@@ -196,22 +212,20 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
     ],
   },
   {
-    pluginId: 'admin',
-    displayName: '系统管理',
-    canDisable: true,
+    pluginId: 'settings',
+    displayName: '设置',
+    canDisable: false,
     pages: [
       {
-        // 设置页：内部 page id 保持 system（与 core 的 web:system 组件 id 对齐），路由/导航改为 /settings / 设置；
-        // 旧 /system 由 App.tsx 的 LegacySystemRedirect 重定向到 /settings（保留 ?tab= 与 hash）。
-        id: 'system',
+        // 设置页壳：独立 settings 插件提供（组件 web:settings，不可禁用）；旧 /system 由 App.tsx 重定向到 /settings。
+        // 设置页对所有已登录角色开放；系统概览/用户管理/操作记录由 SystemPage 按 admin 角色与 admin 插件组件单独门控。
+        id: 'settings',
         label: '设置',
         title: '设置',
         path: '/settings',
         component: SystemPage,
         icon: <SettingOutlined aria-hidden />,
         order: 50,
-        // 设置页对所有已登录角色开放（非 admin 只渲染插件设置分区；系统概览/用户管理/操作记录仍仅 admin，
-        // 由 SystemPage 内部做角色隔离，确保非 admin 不请求任何管理 API）
         testId: 'nav-settings',
       },
     ],

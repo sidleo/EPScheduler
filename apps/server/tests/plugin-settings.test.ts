@@ -6,7 +6,7 @@ import { startServer, type RunningServer } from '../src/app.js'
 import { buildRelease } from '../../../tests/helpers/plugin-fixtures.js'
 
 const ADMIN_PASS = 'Settings-Pass-2026!'
-const PLUGIN = '@set/plugin-settings'
+const PLUGIN = '@set/plugin-prefs'
 const cleanup: string[] = []
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -136,14 +136,14 @@ describe('plugin settings contributions and /api/ext/settings', () => {
     expect(plugins.body.items.find((p: any) => p.name === PLUGIN)).toMatchObject({ enabled: true, status: 'active' })
     const ui = await api(server.url, viewer.token, 'GET', '/api/ext/ui')
     expect(ui.status).toBe(200)
-    expect(ui.body.items.map((p: any) => `${p.pluginId}:${p.id}`).sort()).toEqual(['settings:other', 'settings:prefs'])
+    expect(ui.body.items.map((p: any) => `${p.pluginId}:${p.id}`).sort()).toEqual(['prefs:other', 'prefs:prefs'])
 
     for (const creds of [admin, viewer, editor, operator]) {
       const res = await listSettings(creds)
       expect(res.status).toBe(200)
       expect(res.body.items.map((s: any) => s.id)).toEqual(['more-settings', 'general-settings'])
       expect(res.body.items[0]).toEqual({
-        pluginId: 'settings',
+        pluginId: 'prefs',
         pluginName: PLUGIN,
         pluginVersion: '1.0.0',
         pluginDisplayName: 'Settings Demo',
@@ -152,12 +152,12 @@ describe('plugin settings contributions and /api/ext/settings', () => {
         description: '',
         order: 10,
         pageId: 'prefs',
-        url: '/api/ext/assets/settings/prefs.html?v=1.0.0',
-        path: '/ext/settings/prefs',
+        url: '/api/ext/assets/prefs/prefs.html?v=1.0.0',
+        path: '/ext/prefs/prefs',
         label: '偏好设置页',
       })
       expect(res.body.items[1]).toEqual({
-        pluginId: 'settings',
+        pluginId: 'prefs',
         pluginName: PLUGIN,
         pluginVersion: '1.0.0',
         pluginDisplayName: 'Settings Demo',
@@ -166,8 +166,8 @@ describe('plugin settings contributions and /api/ext/settings', () => {
         description: '通用设置说明',
         order: 20,
         pageId: 'prefs',
-        url: '/api/ext/assets/settings/prefs.html?v=1.0.0',
-        path: '/ext/settings/prefs',
+        url: '/api/ext/assets/prefs/prefs.html?v=1.0.0',
+        path: '/ext/prefs/prefs',
         label: '偏好设置页',
       })
       for (const item of res.body.items) {

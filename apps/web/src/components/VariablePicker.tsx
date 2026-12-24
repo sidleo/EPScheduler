@@ -72,7 +72,9 @@ export function VariablePicker({ groups, onPick }: VariablePickerProps) {
                         <span className="variable-picker__tag">{VARIABLE_TYPE_LABEL[option.type]}</span>
                       )}
                       {option.required && <span className="variable-picker__tag variable-picker__tag--required">必填</span>}
-                      {option.secret && <span className="variable-picker__tag variable-picker__tag--secret">敏感</span>}
+                      {option.secret && (
+                        <span className="variable-picker__tag variable-picker__tag--secret">密钥引用</span>
+                      )}
                     </span>
                   </span>
                   {option.description && <span className="variable-picker__desc">{option.description}</span>}

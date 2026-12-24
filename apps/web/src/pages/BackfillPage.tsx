@@ -101,7 +101,7 @@ interface StartTarget {
 }
 
 /**
- * 批量运行（/batch-runs，runs 内置插件页）：
+ * 批量运行（/batch-runs，独立 backfill 内置插件页，组件 web:batch-runs）：
  * - 选作业 + 日期范围/日期列表（≤31）+ 档位（HH:MM，≤12，默认按 cron 推断）+ 自定义参数 JSON + 跳过已有成功档；
  * - 生成计划（date-major：先日期外层、再档位内层）→ 确认后开始批量运行；轮询进度（2s）直到终态或离开页面；可取消；
  * - 最近批量运行列表来自 GET /api/backfills；无操作员及以上角色只读（不显示开始/取消）。
@@ -609,7 +609,7 @@ export function BackfillPage() {
                 <Input.TextArea
                   id="backfill-params"
                   rows={3}
-                  placeholder='例如 {"force_resend": true, "region": "全部"}'
+                  placeholder='例如 {"flag": true, "region": "全部"}'
                   value={paramsText}
                   onChange={(event) => {
                     setParamsText(event.target.value)
@@ -618,7 +618,7 @@ export function BackfillPage() {
                   data-testid="backfill-params"
                 />
                 <span className="form-field__help">
-                  必须是 JSON 对象；可用占位符 {'{{date}}'}（YYYY-MM-DD）、{'{{date_compact}}'}、{'{{slot}}'}、{'{{slot_compact}}'}、{'{{run_ts}}'}。
+                  必须是 JSON 对象；每项注入 {'params.batch'} = {'{ date, dateCompact, slot, slotCompact, runTs }'}；可用占位符 {'{{date}}'}（YYYY-MM-DD）、{'{{date_compact}}'}、{'{{slot}}'}、{'{{slot_compact}}'}、{'{{run_ts}}'}。
                 </span>
               </div>
               <div className="form-field">

@@ -101,11 +101,12 @@ function AppShell() {
   const extensionPagesState = useExtensionPages(location.pathname)
   const extensionPages = sortUiExtensionPages(extensionPagesState.pages ?? [])
   // 插件设置分区（GET /api/ext/settings，cap read）：用于隐藏「已由设置页承载」的外部插件页面入口。
-  // 失败/加载中不隐藏（fail-open），设置页不可用（admin 插件或 web:system 停用）时也不隐藏，保证外部页面仍可达。
+  // 失败/加载中不隐藏（fail-open），设置页不可用（settings 插件/web:settings 不可用）时也不隐藏，保证外部页面仍可达。
+  // 设置页独立于 admin：admin 停用不影响设置页与插件设置分区。
   const settingsState = usePluginSettings(location.pathname)
   const user = auth.user
   // 内置插件页面状态源（GET /api/plugins 的 builtin 启用状态，core cap read，所有已登录角色可读）：
-  // 只要当前角色可能看到某个内置导航页就请求；角色不允许的页面（如非 admin 的插件/系统页）不会命中。
+  // 只要当前角色可能看到某个内置导航页就请求；角色不允许的页面（如非 admin 的插件页）不会命中。
   const builtinPages = registeredBuiltinPages()
   const needsBuiltinCatalog = Boolean(
     user &&
@@ -117,7 +118,7 @@ function AppShell() {
   const pluginCatalog = usePluginCatalog({ enabled: needsBuiltinCatalog, refreshKey: location.pathname })
   if (!user) return null
 
-  // 导航全部来自注册表：workspace（作业/运行历史/节点目录/插件）与 admin（系统），按内置插件启用状态 + 角色过滤
+  // 导航全部来自注册表：业务页（作业/运行/批量运行/告警/节点目录/文件）与插件/设置页，按内置插件/组件启用状态 + 角色过滤
   const builtinNavItems: NavItem[] = builtinPages
     .filter(
       ({ pluginId, canDisable, page }) =>
@@ -132,7 +133,7 @@ function AppShell() {
       order: page.order,
       testId: page.testId ?? `nav-builtin-${pluginId}-${page.id}`,
     }))
-  const settingsEntry = builtinPages.find(({ pluginId, page }) => pluginId === 'admin' && page.id === 'system')
+  const settingsEntry = builtinPages.find(({ pluginId, page }) => pluginId === 'settings' && page.id === 'settings')
   const settingsPageAvailable = Boolean(
     settingsEntry &&
       isBuiltinPageAvailable(pluginCatalog.plugins, settingsEntry, settingsEntry.page, user.role),

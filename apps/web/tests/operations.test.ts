@@ -10,10 +10,18 @@ import {
   planMockBackfillForTesting,
   rerunMockRunForTesting,
   setMockAlertsAvailableForTesting,
+  setMockAlertsStaleForTesting,
   startMockBackfillForTesting,
 } from '../src/api/mock'
 import { BUILTIN_WEB_PLUGINS } from '../src/plugins/builtinRegistry'
-import { alertAckOf, alertRunPath, normalizeAlertsResponse } from '../src/utils/alerts'
+import {
+  alertAckOf,
+  alertKindLabel,
+  alertKindTone,
+  alertRunPath,
+  alertSourceLabel,
+  normalizeAlertsResponse,
+} from '../src/utils/alerts'
 import { extractRunArtifacts, isHttpUrl } from '../src/utils/artifacts'
 import {
   backfillProgress,
@@ -31,9 +39,11 @@ import {
 } from '../src/utils/backfill'
 import { TRIGGER_TYPE_LABEL } from '../src/utils/format'
 import {
-  ARTIFACT_RERUN_PARAMS_TEXT,
+  RERUN_PARAMS_PLACEHOLDER,
   canRerunTerminalRun,
+  formatArtifactRerunParams,
   parseRerunParamsOverride,
+  reusedNodeLabel,
 } from '../src/utils/rerun'
 
 afterEach(() => {
@@ -49,91 +59,158 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('运行产物提取（artifacts）', () => {
-  it('仅接受 http/https；提取 output.artifacts 与常见 URL 字段，声明条目优先且只有声明条目带 nodeKey 才可重跑', () => {
-    expect(isHttpUrl('https://example.com/a')).toBe(true)
-    expect(isHttpUrl('http://example.com/a')).toBe(true)
-    expect(isHttpUrl('javascript:alert(1)')).toBe(false)
-    expect(isHttpUrl('/relative/path')).toBe(false)
-    expect(isHttpUrl('')).toBe(false)
-    expect(isHttpUrl(123)).toBe(false)
-
+  it('只读取显式 output.artifacts，不猜 report_url/portal_report_url/url 等旧字段', () => {
     const artifacts = extractRunArtifacts([
       {
         nodeKey: 'notify',
-        title: '发送通知',
+        title: '通知节点',
         output: {
+          report_url: 'https://example.com/report.pdf',
+          portal_report_url: 'https://example.com/portal',
+          url: 'https://example.com/other',
           artifacts: [
             {
-              name: '日报卡片',
-              url: 'https://example.com/report/card',
+              name: '卡片',
+              url: 'https://example.com/card',
               kind: 'card',
-              description: '每日经营日报',
-              nodeKey: 'notify',
+              description: '说明',
+              rerun: { nodeKey: 'notify', params: { retry_delivery: true } },
             },
-            { url: 'javascript:alert(1)', name: '坏链接' },
-            { url: '/relative', name: '相对地址' },
-            { url: 'http://example.com/no-name', kind: 'pdf' },
+            { name: '卡片重复', url: ' https://example.com/card ' },
+            { name: '坏链接', url: 'javascript:alert(1)' },
+            { name: '相对地址', url: '/relative' },
+            { url: 'https://example.com/no-name' },
+            { name: '', url: 'https://example.com/empty-name' },
+            { name: '无 rerun nodeKey', url: 'https://example.com/rerun-invalid', rerun: { params: { x: 1 } } },
+            {
+              name: 'rerun params 非对象',
+              url: 'https://example.com/rerun-bad-params',
+              rerun: { nodeKey: 'notify', params: ['bad'] },
+            },
+            { name: '共享链接', url: 'https://example.com/shared' },
             'invalid-entry',
           ],
-          report_url: 'https://example.com/report.pdf',
-          portal_report_url: 'ftp://example.com/portal',
-          url: 'https://example.com/other',
         },
       },
       {
         nodeKey: 'export',
-        title: '导出报表',
+        title: '仅旧字段',
         output: {
           report_url: 'https://example.com/report.pdf',
           portal_report_url: 'https://example.com/portal',
-          url: 'https://example.com/report.pdf',
+          url: 'https://example.com/other',
+          artifacts: [{ name: '共享链接重复', url: 'https://example.com/shared' }],
         },
+      },
+      {
+        nodeKey: 'export2',
+        title: '导出附件',
+        output: { artifacts: [{ name: '附件', url: 'http://example.com/file.pdf', kind: 'pdf' }] },
       },
       { nodeKey: 'empty', title: '空节点', output: null },
       { nodeKey: 'text', title: '文本输出', output: 'not-an-object' },
+      { nodeKey: 'bad-shape', title: '非数组 artifacts', output: { artifacts: { name: 'x', url: 'https://x.test' } } },
     ])
-
     expect(artifacts.map((item) => `${item.nodeKey}:${item.name}:${item.url}`)).toEqual([
-      'notify:日报卡片:https://example.com/report/card',
-      'notify:pdf:http://example.com/no-name',
-      'notify:报表:https://example.com/report.pdf',
-      'notify:链接:https://example.com/other',
-      'export:报表:https://example.com/report.pdf',
-      'export:门户报表:https://example.com/portal',
+      'notify:卡片:https://example.com/card',
+      'notify:无 rerun nodeKey:https://example.com/rerun-invalid',
+      'notify:rerun params 非对象:https://example.com/rerun-bad-params',
+      'notify:共享链接:https://example.com/shared',
+      'export2:附件:http://example.com/file.pdf',
     ])
-    const card = artifacts[0]!
-    expect(card).toMatchObject({
-      declared: true,
+    expect(artifacts[0]).toMatchObject({
+      name: '卡片',
+      url: 'https://example.com/card',
       kind: 'card',
-      description: '每日经营日报',
-      rerunNodeKey: 'notify',
-      nodeTitle: '发送通知',
+      description: '说明',
+      nodeKey: 'notify',
+      nodeTitle: '通知节点',
+      rerun: { nodeKey: 'notify', params: { retry_delivery: true } },
     })
-    const pdf = artifacts[1]!
-    expect(pdf.declared).toBe(true)
-    expect(pdf.rerunNodeKey).toBeNull()
-    // 常见 URL 字段不提供重跑目标
-    expect(artifacts[2]).toMatchObject({ declared: false, rerunNodeKey: null, kind: null })
+    expect(typeof artifacts[0]!.id).toBe('string')
+    expect(artifacts[1]).toMatchObject({ name: '无 rerun nodeKey', kind: null, description: null, rerun: null })
+    expect(artifacts[2]).toMatchObject({ rerun: { nodeKey: 'notify' } })
+    expect(artifacts[2]!.rerun).not.toHaveProperty('params')
+    expect(artifacts[3]).toMatchObject({ rerun: null })
+    expect(artifacts[4]).toMatchObject({ kind: 'pdf', description: null, rerun: null, nodeKey: 'export2' })
+    // 只有旧 URL 字段、没有显式 artifacts 时不再猜测产物
+    expect(
+      extractRunArtifacts([
+        { nodeKey: 'n', title: 'N', output: { report_url: 'https://example.com/a', portal_report_url: 'https://example.com/b', url: 'https://example.com/c' } },
+      ]),
+    ).toEqual([])
     expect(extractRunArtifacts([])).toEqual([])
     expect(extractRunArtifacts(null)).toEqual([])
+  })
+
+  it('isHttpUrl 仅接受 http/https 绝对地址', () => {
+    expect(isHttpUrl('https://example.com/a')).toBe(true)
+    expect(isHttpUrl('http://example.com/a')).toBe(true)
+    expect(isHttpUrl('javascript:alert(1)')).toBe(false)
+    expect(isHttpUrl('data:text/html,hi')).toBe(false)
+    expect(isHttpUrl('/relative/path')).toBe(false)
+    expect(isHttpUrl('')).toBe(false)
+    expect(isHttpUrl(123)).toBe(false)
+  })
+  it('mock 示例运行（weekly-rollup #1）输出显式 artifacts 声明，可直接驱动 artifact.rerun', () => {
+    const run = getMockRunDetailForTesting('weekly-rollup', 1)!
+    const artifacts = extractRunArtifacts(run.nodes)
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]).toMatchObject({
+      name: '周报文件',
+      url: 'https://example.com/exports/weekly-rollup.xlsx',
+      kind: 'excel',
+      nodeKey: 'export_weekly',
+      nodeTitle: '导出周报',
+      rerun: { nodeKey: 'export_weekly', params: { flag: true } },
+    })
+    expect(run.rerunOf).toBeNull()
+    expect(run.nodes.every((node) => node.reused === false && node.reusedFromRunSeq === null)).toBe(true)
   })
 })
 
 describe('重跑参数与权限（RunDetail 重跑弹窗逻辑）', () => {
-  it('parseRerunParamsOverride：留空不覆盖；只接受 JSON 对象；非法 JSON / 数组 / null 给出明确错误', () => {
+  it('parseRerunParamsOverride：留空不覆盖；只接受 JSON 对象；占位示例为中性参数，不绑定业务 key', () => {
+    expect(RERUN_PARAMS_PLACEHOLDER).toBe('{"param": "value"}')
     expect(parseRerunParamsOverride('   ')).toEqual({ ok: true, params: undefined })
-    expect(parseRerunParamsOverride('{"force_resend": true}')).toEqual({
+    expect(parseRerunParamsOverride(RERUN_PARAMS_PLACEHOLDER)).toEqual({
       ok: true,
-      params: { force_resend: true },
+      params: { param: 'value' },
     })
-    expect(parseRerunParamsOverride(ARTIFACT_RERUN_PARAMS_TEXT)).toEqual({
+    expect(parseRerunParamsOverride('{"retry_delivery": true}')).toEqual({
       ok: true,
-      params: { force_resend: true },
+      params: { retry_delivery: true },
     })
     expect(parseRerunParamsOverride('{bad')).toMatchObject({ ok: false, error: expect.stringContaining('JSON') })
     expect(parseRerunParamsOverride('[1,2]')).toMatchObject({ ok: false, error: expect.stringContaining('JSON 对象') })
     expect(parseRerunParamsOverride('null')).toMatchObject({ ok: false, error: expect.stringContaining('JSON 对象') })
     expect(parseRerunParamsOverride('"text"')).toMatchObject({ ok: false })
+    expect(parseRerunParamsOverride('[]')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(RERUN_PARAMS_PLACEHOLDER),
+    })
+  })
+
+  it('formatArtifactRerunParams：来自 artifact.rerun.params 的预填与解析往返；无参数留空', () => {
+    expect(formatArtifactRerunParams(null)).toBe('')
+    expect(formatArtifactRerunParams(undefined)).toBe('')
+    expect(formatArtifactRerunParams({})).toBe('')
+    expect(formatArtifactRerunParams({ params: undefined })).toBe('')
+    expect(formatArtifactRerunParams({ params: {} })).toBe('{}')
+    const text = formatArtifactRerunParams({ params: { retry_delivery: true, nested: { a: [1, 2] } } })
+    expect(text).toContain('"retry_delivery": true')
+    expect(parseRerunParamsOverride(text)).toEqual({
+      ok: true,
+      params: { retry_delivery: true, nested: { a: [1, 2] } },
+    })
+  })
+
+  it('reusedNodeLabel：节点复用徽标文案与回退', () => {
+    expect(reusedNodeLabel({ reused: true, reusedFromRunSeq: 3 })).toBe('复用自 #3')
+    expect(reusedNodeLabel({ reused: true, reusedFromRunSeq: null })).toBe('复用自历史节点')
+    expect(reusedNodeLabel({ reused: true })).toBe('复用自历史节点')
+    expect(reusedNodeLabel({ reused: false, reusedFromRunSeq: 3 })).toBeNull()
+    expect(reusedNodeLabel(null)).toBeNull()
   })
 
   it('canRerunTerminalRun：需要操作员及以上角色且运行已到终态', () => {
@@ -216,18 +293,21 @@ describe('批量运行工具（日期/档位/cron 推断/参数占位/终态）'
 
   it('自定义参数 JSON 校验与批量运行项参数注入/占位符递归替换/自定义覆盖', () => {
     expect(parseBackfillParams('')).toEqual({ ok: true, value: undefined })
-    expect(parseBackfillParams('{"force_resend": true}')).toEqual({
+    expect(parseBackfillParams('{"flag": true}')).toEqual({
       ok: true,
-      value: { force_resend: true },
+      value: { flag: true },
     })
     expect(parseBackfillParams('[1]')).toMatchObject({ ok: false })
     expect(parseBackfillParams('{bad')).toMatchObject({ ok: false })
 
     expect(buildBackfillRunParams(undefined, '2026-12-24', '10:16')).toEqual({
-      date: '20261224',
-      run_hhmm: '1016',
-      run_ts: '202612241016',
-      run_date: '2026-12-24',
+      batch: {
+        date: '2026-12-24',
+        dateCompact: '20261224',
+        slot: '10:16',
+        slotCompact: '1016',
+        runTs: '202612241016',
+      },
     })
     expect(
       buildBackfillRunParams(
@@ -235,19 +315,23 @@ describe('批量运行工具（日期/档位/cron 推断/参数占位/终态）'
           label: '{{date}} {{ slot }} {{date_compact}} {{slot_compact}} {{run_ts}}',
           nested: { list: ['{{date}}', { slot: '{{slot}}' }] },
           region: '全部',
-          run_hhmm: '0000',
+          flag: true,
         },
         '2026-12-24',
         '10:16',
       ),
     ).toEqual({
-      date: '20261224',
-      run_hhmm: '0000',
-      run_ts: '202612241016',
-      run_date: '2026-12-24',
+      batch: {
+        date: '2026-12-24',
+        dateCompact: '20261224',
+        slot: '10:16',
+        slotCompact: '1016',
+        runTs: '202612241016',
+      },
       label: '2026-12-24 10:16 20261224 1016 202612241016',
       nested: { list: ['2026-12-24', { slot: '10:16' }] },
       region: '全部',
+      flag: true,
     })
     expect(backfillReasonLabel('invalid_date')).toBe('日期格式无效')
     expect(backfillReasonLabel('future_date')).toBe('不能补未来日期')
@@ -301,35 +385,58 @@ describe('批量运行工具（日期/档位/cron 推断/参数占位/终态）'
 })
 
 describe('mock 重跑（rerunFromNode）', () => {
-  it('scope=node 仅重跑目标节点并复用其余成功节点；params 覆盖合并进新运行；triggerType=retry', () => {
+  it('scope=node 仅重跑目标节点并复用其余成功节点；params 覆盖合并进新运行；triggerType=rerun、rerunOf 与 reused 字段', () => {
     const before = getMockRunDetailForTesting('weekly-rollup', 1)!
+    expect(before.rerunOf).toBeNull()
+    expect(before.nodes.every((node) => node.reused === false && node.reusedFromRunSeq === null)).toBe(true)
     const rerun = rerunMockRunForTesting('weekly-rollup', 1, {
       nodeKey: 'rollup_weekly',
       scope: 'node',
-      params: { force_resend: true },
+      params: { retry_delivery: true },
     })
     expect(rerun.jobCode).toBe('weekly-rollup')
     expect(rerun.runSeq).toBeGreaterThan(1)
     expect(rerun.mode).toBe('real')
-    expect(rerun.triggerType).toBe('retry')
+    expect(rerun.triggerType).toBe('rerun')
+    expect(TRIGGER_TYPE_LABEL.rerun).toBe('重跑')
     expect(rerun.revisionNo).toBe(4)
-    expect(rerun.params).toMatchObject({ ...before.params, force_resend: true })
+    expect(rerun.params).toMatchObject({ ...before.params, retry_delivery: true })
+    expect(rerun.rerunOf).toEqual({
+      jobCode: 'weekly-rollup',
+      runSeq: 1,
+      nodeKey: 'rollup_weekly',
+      scope: 'node',
+    })
     const collect = rerun.nodes.find((node) => node.nodeKey === 'collect_weekly')!
     expect(collect.status).toBe('success')
     expect(collect.logs[0]).toContain('复用运行 #1')
+    expect(collect).toMatchObject({ reused: true, reusedFromRunSeq: 1 })
     const exportNode = rerun.nodes.find((node) => node.nodeKey === 'export_weekly')!
     expect(exportNode.status).toBe('success')
+    expect(exportNode).toMatchObject({ reused: true, reusedFromRunSeq: 1 })
     const target = rerun.nodes.find((node) => node.nodeKey === 'rollup_weekly')!
     expect(target.status).not.toBe('success')
+    expect(target).toMatchObject({ reused: false, reusedFromRunSeq: null })
   })
 
-  it('scope=downstream / 默认 scope：目标与其后代重新执行，其他成功节点复用', () => {
+  it('scope=downstream / 默认 scope：目标与其后代重新执行，其他成功节点复用并标记 reused', () => {
     const rerun = rerunMockRunForTesting('weekly-rollup', 1, { nodeKey: 'rollup_weekly' })
-    expect(rerun.nodes.find((node) => node.nodeKey === 'collect_weekly')!.status).toBe('success')
-    expect(rerun.nodes.find((node) => node.nodeKey === 'collect_weekly')!.logs[0]).toContain('复用运行')
-    expect(rerun.nodes.find((node) => node.nodeKey === 'rollup_weekly')!.logs[0]).not.toContain('复用运行')
+    const collect = rerun.nodes.find((node) => node.nodeKey === 'collect_weekly')!
+    expect(collect.status).toBe('success')
+    expect(collect.logs[0]).toContain('复用运行')
+    expect(collect).toMatchObject({ reused: true, reusedFromRunSeq: 1 })
+    expect(rerun.rerunOf).toEqual({
+      jobCode: 'weekly-rollup',
+      runSeq: 1,
+      nodeKey: 'rollup_weekly',
+      scope: 'downstream',
+    })
+    const target = rerun.nodes.find((node) => node.nodeKey === 'rollup_weekly')!
+    expect(target.logs[0]).not.toContain('复用运行')
+    expect(target).toMatchObject({ reused: false, reusedFromRunSeq: null })
     const downstream = rerun.nodes.find((node) => node.nodeKey === 'export_weekly')!
     expect(downstream.logs.join('\n')).not.toContain('复用运行')
+    expect(downstream).toMatchObject({ reused: false, reusedFromRunSeq: null })
   })
 
   it('校验 nodeKey/scope/终态；非终态运行不可重跑', () => {
@@ -376,7 +483,7 @@ describe('mock 批量运行（plan/start/get/cancel + 已有成功档跳过）',
     expect(items[7]!.reason).toBe('invalid_slot')
   })
 
-  it('开始批量运行后按时间推进 item 直到 completed 并生成运行；随后计划按 params.date/run_hhmm 跳过已有档，可取消', () => {
+  it('开始批量运行后按时间推进 item 直到 completed 并生成运行；随后计划按 params.batch.dateCompact/slotCompact 跳过已有档，可取消', () => {
     const now = Date.now()
     vi.useFakeTimers()
     vi.setSystemTime(now)
@@ -384,7 +491,7 @@ describe('mock 批量运行（plan/start/get/cancel + 已有成功档跳过）',
     const started = startMockBackfillForTesting('weekly-rollup', {
       dates: [today],
       slots: ['12:34'],
-      params: { force_resend: true, note: '{{date}} {{slot}}' },
+      params: { flag: true, note: '{{date}} {{slot}}' },
       skipExisting: false,
     })
     expect(started).toMatchObject({
@@ -412,11 +519,14 @@ describe('mock 批量运行（plan/start/get/cancel + 已有成功档跳过）',
     expect(run.triggerType).toBe('backfill')
     expect(run.mode).toBe('real')
     expect(run.params).toMatchObject({
-      date: today.replace(/-/g, ''),
-      run_hhmm: '1234',
-      run_ts: `${today.replace(/-/g, '')}1234`,
-      run_date: today,
-      force_resend: true,
+      batch: {
+        date: today,
+        dateCompact: today.replace(/-/g, ''),
+        slot: '12:34',
+        slotCompact: '1234',
+        runTs: `${today.replace(/-/g, '')}1234`,
+      },
+      flag: true,
       note: `${today} 12:34`,
     })
 
@@ -463,15 +573,87 @@ describe('mock 告警（active/history/ack/available）与工具', () => {
     expect(normalized.active).toHaveLength(1)
     expect(normalized.history).toHaveLength(1)
     expect(normalized.acked).toEqual({ k1: { by: 'operator', at: '2026-12-24T00:00:00.000Z' } })
+    expect(normalized.acked).toEqual({ k1: { by: 'operator', at: '2026-12-24T00:00:00.000Z' } })
     expect(alertAckOf(normalized.acked, 'k1')).toMatchObject({ by: 'operator' })
     expect(alertAckOf(normalized.acked, 'missing')).toBeNull()
     expect(alertRunPath({ job: 'job a', runSeq: 3 })).toBe('/runs/job%20a/3')
     expect(alertRunPath({ job: 'job-a', runSeq: null })).toBeNull()
     expect(alertRunPath({ job: '', runSeq: 2 })).toBeNull()
-    expect(normalizeAlertsResponse(null)).toEqual({ available: false, active: [], history: [], acked: {} })
+    expect(normalizeAlertsResponse(null)).toEqual({
+      available: false,
+      active: [],
+      history: [],
+      acked: {},
+      lastTickAt: null,
+      stale: false,
+      source: '',
+      sources: [],
+    })
   })
 
-  it('mock 告警包含示例 active/history；ack 写入 acked；available 可切换', () => {
+  it('normalizeAlertsResponse 适配 lastTickAt/stale/source/sources；kind 标签/色彩覆盖 slot/drift/api 并保留旧 kind', () => {
+    expect(alertKindLabel('slot')).toBe('档位告警')
+    expect(alertKindLabel('drift')).toBe('配置漂移')
+    expect(alertKindLabel('api')).toBe('接口/监控异常')
+    expect(alertKindLabel('missed_schedule')).toBe('漏跑')
+    expect(alertKindLabel('run_failed')).toBe('运行失败')
+    expect(alertKindLabel('run_interrupted')).toBe('运行中断')
+    expect(alertKindLabel('node_failed')).toBe('节点失败')
+    expect(alertKindLabel('watchdog')).toBe('监控异常')
+    expect(alertKindLabel('custom_kind')).toBe('custom_kind')
+    expect(alertKindLabel('')).toBe('告警')
+    expect(alertKindTone('slot')).toBe('warning')
+    expect(alertKindTone('drift')).toBe('warning')
+    expect(alertKindTone('api')).toBe('danger')
+    expect(alertKindTone('run_failed')).toBe('danger')
+    expect(alertKindTone('missed_schedule')).toBe('warning')
+    expect(alertKindTone('run_interrupted')).toBe('info')
+    expect(alertKindTone('custom_kind')).toBe('neutral')
+
+    const normalized = normalizeAlertsResponse({
+      available: true,
+      active: [{ key: 'slot-1', kind: 'slot', job: 'job-a', slot: '10:16' }],
+      history: [],
+      acked: {},
+      lastTickAt: '2026-12-24T03:00:00.000Z',
+      stale: true,
+      source: 'aggregate',
+      sources: [
+        { id: 'watchdogFile', label: 'Watchdog 状态文件', available: true, lastTickAt: '2026-12-24T03:00:00.000Z', stale: true },
+        { id: '', label: 'bad', available: true, lastTickAt: null, stale: false },
+      ],
+    })
+    expect(normalized).toMatchObject({
+      available: true,
+      lastTickAt: '2026-12-24T03:00:00.000Z',
+      stale: true,
+      source: 'aggregate',
+      sources: [
+        {
+          id: 'watchdogFile',
+          label: 'Watchdog 状态文件',
+          available: true,
+          lastTickAt: '2026-12-24T03:00:00.000Z',
+          stale: true,
+        },
+      ],
+    })
+    // epoch ms 也可归一化为 ISO；null 保留为 null
+    expect(normalizeAlertsResponse({ available: true, active: [], history: [], acked: {}, lastTickAt: 1710000000000 as unknown as string }).lastTickAt).toBe('2024-03-09T16:00:00.000Z')
+    expect(normalizeAlertsResponse({ available: true, active: [], history: [], acked: {}, lastTickAt: null }).lastTickAt).toBeNull()
+    expect(alertSourceLabel(normalized)).toBe('多源聚合')
+    expect(
+      alertSourceLabel({
+        source: 'watchdogFile',
+        sources: [{ id: 'watchdogFile', label: 'Watchdog 状态文件', available: true, lastTickAt: null, stale: false }],
+      }),
+    ).toBe('Watchdog 状态文件')
+    expect(alertSourceLabel({ source: 'watchdogFile', sources: [] })).toBe('Watchdog 状态文件')
+    expect(alertSourceLabel({ source: 'none', sources: [] })).toBe('无可用监控源')
+    expect(alertSourceLabel({ source: '', sources: [] })).toBe('')
+  })
+
+  it('mock 告警包含示例 active/history 与 lastTickAt/stale/source/sources；ack 写入 acked；available/stale 可切换', () => {
     const alerts = getMockAlertsForTesting()
     expect(alerts.available).toBe(true)
     expect(alerts.active.length).toBeGreaterThanOrEqual(2)
@@ -482,6 +664,17 @@ describe('mock 告警（active/history/ack/available）与工具', () => {
       kind: 'run_failed',
     })
     expect(alerts.history.find((item) => item.key === 'resolved-api-health-check-1400')?.resolvedAt).toBeTruthy()
+    expect(alerts).toMatchObject({ stale: false, source: 'watchdogFile' })
+    expect(typeof alerts.lastTickAt).toBe('string')
+    expect(alerts.sources).toEqual([
+      {
+        id: 'watchdogFile',
+        label: 'Watchdog 状态文件',
+        available: true,
+        lastTickAt: alerts.lastTickAt,
+        stale: false,
+      },
+    ])
 
     const key = 'failed-report-delivery-3'
     const acked = ackMockAlertForTesting(key, 'operator')
@@ -492,22 +685,62 @@ describe('mock 告警（active/history/ack/available）与工具', () => {
     expect(() => ackMockAlertForTesting('   ')).toThrow(/key/)
     expect(() => ackMockAlertForTesting('x'.repeat(201))).toThrow(/200/)
 
+    const tickAt = '2026-12-24T04:00:00.000Z'
+    setMockAlertsStaleForTesting(true, tickAt)
+    expect(getMockAlertsForTesting()).toMatchObject({
+      stale: true,
+      lastTickAt: tickAt,
+      sources: [{ id: 'watchdogFile', available: true, lastTickAt: tickAt, stale: true }],
+    })
+    setMockAlertsStaleForTesting(false)
+    expect(getMockAlertsForTesting()).toMatchObject({ stale: false })
+
     setMockAlertsAvailableForTesting(false)
-    expect(getMockAlertsForTesting()).toMatchObject({ available: false })
+    expect(getMockAlertsForTesting()).toMatchObject({
+      available: false,
+      active: [],
+      history: [],
+      lastTickAt: null,
+      stale: false,
+      source: 'watchdogFile',
+      sources: [{ id: 'watchdogFile', label: 'Watchdog 状态文件', available: false, lastTickAt: null, stale: false }],
+    })
     setMockAlertsAvailableForTesting(true)
     expect(getMockAlertsForTesting()).toMatchObject({ available: true })
+  })
+
+  it('告警中心 UI 接线：stale + lastTickAt 提示、来源标签、独立 alerts 插件页与 slot/drift/api 标签', () => {
+    const page = readFileSync(new URL('../src/pages/AlertsPage.tsx', import.meta.url), 'utf8')
+    expect(page).toContain('alerts-stale')
+    expect(page).toContain('监控数据可能已过期/失联')
+    expect(page).toContain('data.lastTickAt')
+    expect(page).toContain('alerts-source')
+    expect(page).toContain('alertSourceLabel')
+    expect(page).toContain('alertKindLabel')
+    expect(page).not.toContain('runs 内置插件页')
+    const utils = readFileSync(new URL('../src/utils/alerts.ts', import.meta.url), 'utf8')
+    expect(utils).toContain("slot: '档位告警'")
+    expect(utils).toContain("drift: '配置漂移'")
+    expect(utils).toContain("api: '接口/监控异常'")
+    expect(utils).toContain("missed_schedule: '漏跑'")
+    expect(utils).toContain("watchdog: '监控异常'")
   })
 })
 
 describe('导航与 client 接口（批量运行/告警/重跑）', () => {
-  it('批量运行与告警中心注册为 runs 插件内置导航页', () => {
+  it('批量运行与告警中心拆分为独立 backfill/alerts 内置插件页，runs 只保留运行历史/运行详情', () => {
     const runs = BUILTIN_WEB_PLUGINS.find((plugin) => plugin.pluginId === 'runs')
-    expect(runs?.pages.map((page) => `${page.id}:${page.path}:${page.label}:${page.testId ?? ''}`)).toEqual(
-      expect.arrayContaining([
-        'backfill:/batch-runs:批量运行:nav-backfill',
-        'alerts:/alerts:告警中心:nav-alerts',
-      ]),
-    )
+    const backfill = BUILTIN_WEB_PLUGINS.find((plugin) => plugin.pluginId === 'backfill')
+    const alerts = BUILTIN_WEB_PLUGINS.find((plugin) => plugin.pluginId === 'alerts')
+    expect(runs?.pages.map((page) => page.id)).toEqual(['runs', 'run-detail'])
+    expect(backfill).toMatchObject({ displayName: '批量运行', canDisable: true })
+    expect(backfill?.pages.map((page) => `${page.id}:${page.path}:${page.label}:${page.testId ?? ''}`)).toEqual([
+      'batch-runs:/batch-runs:批量运行:nav-backfill',
+    ])
+    expect(alerts).toMatchObject({ displayName: '告警中心', canDisable: true })
+    expect(alerts?.pages.map((page) => `${page.id}:${page.path}:${page.label}:${page.testId ?? ''}`)).toEqual([
+      'alerts:/alerts:告警中心:nav-alerts',
+    ])
   })
 
   it('旧 /backfill 重定向到 /batch-runs 并保留查询与 hash；backfill trigger 标签为「批量运行」', () => {
@@ -543,13 +776,13 @@ describe('导航与 client 接口（批量运行/告警/重跑）', () => {
       .mockResolvedValueOnce(jsonResponse({ key: 'k/1', ack: { by: 'admin', at: '2026-12-24T01:00:00.000Z' } }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await api.rerunRun('job a', 3, { nodeKey: 'notify', scope: 'node', params: { force_resend: true } })
+    await api.rerunRun('job a', 3, { nodeKey: 'notify', scope: 'node', params: { flag: true } })
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/runs/job%20a/3/rerun')
     expect(fetchMock.mock.calls[0]![1]).toMatchObject({ method: 'POST' })
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1].body))).toEqual({
       nodeKey: 'notify',
       scope: 'node',
-      params: { force_resend: true },
+      params: { flag: true },
     })
 
     const plan = await api.planBackfill('job-a', { dates: ['2026-12-24'], slots: ['10:16'], skipExisting: true })

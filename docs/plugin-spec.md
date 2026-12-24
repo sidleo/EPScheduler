@@ -287,15 +287,15 @@ has at least one registered page; the host serves only allowlisted MIME types
 `txt`) with `Cache-Control: no-cache`, rejects traversal and symlinks, and
 returns 404 `not_found` otherwise. The Plugins page itself is admin-only
 (other roles get the no-permission view); `GET /api/plugins` remains readable
-by every authenticated role. In the console, all nine built-in plugins
+by every authenticated role. In the console, the twelve built-in plugins
 appear flat inside one collapsible 内置插件 group that starts collapsed on
 every page load; other plugins render directly as a flat, always-visible list
 with no separate heading or group, and an empty subtle note "还没有安装其他插件"
 when none are installed. The summary reads "共 N 个插件（内置 M 个）" (plus
 "，有插件暂不可用" on failures). The Settings page (`/settings`; legacy
 `/system` redirects there preserving query/hash) is available to every
-authenticated role while the admin plugin and `web:system` component are
-enabled; admin users see built-in system sections plus plugin sections, while
+authenticated role owned by the always-active `@epscheduler/plugin-settings`
+(`web:settings`, non-disableable) and available independently of admin; admin users see built-in system sections plus plugin sections, while
 non-admin users see only plugin sections, default to the first plugin section,
 and fall back to it when `?tab=info|users|audit` (or an unknown/hidden tab) is
 given. With no plugin sections, non-admins see the `settings-empty` state
@@ -303,7 +303,7 @@ given. With no plugin sections, non-admins see the `settings-empty` state
 calls. External plugin pages referenced by active settings sections (matching
 `pluginId` + `pageId`) are hidden from the main navigation only while the
 Settings page is available and settings loaded successfully; on settings load
-errors or while the admin plugin / `web:system` is unavailable, external
+errors or while the Settings page is unavailable, external
 navigation fails open. Direct `/ext/<pluginId>/<pageId>` routes and iframe
 pages still work, unreferenced external pages remain in navigation, and
 settings/extension-page caches refresh after plugin actions or user switches.
@@ -399,17 +399,23 @@ every `api:*` component of the same plugin; API/CLI components default to `[]`.
 The built-in matrix is: assets `web:files` → `['api:assets']`; jobs `web:jobs` → `['api:jobs']`,
 `web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`, API groups
 `[]`; runs `web:runs` and `web:run-detail` → `['api:runs']`, `api:runs` `[]`;
-catalog `web:catalog` → `['api:catalog']`, `api:catalog` `[]`; admin
-`web:system` → `['api:audits', 'api:users']`, `api:audits` and `api:users` `[]`;
-assets `api:assets` `[]`; plugins `web:plugins` `[]`; general's thirteen
-`node:*` components `[]`; nodes and scheduler have no components. The default
-static Web components are assets `web:files` ("文件管理"), jobs `web:jobs`
-("作业列表") and `web:job-editor` ("在线编辑器"), runs `web:runs` ("运行历史")
-and `web:run-detail` ("运行详情"), catalog `web:catalog` ("节点目录"), plugins
-`web:plugins` ("插件管理", `canDisable: false`) and admin `web:system`
-("系统管理"); built-in API
-components are assets `api:assets`, jobs `api:jobs`/`api:transfer`/`api:webhooks`,
-runs `api:runs`, catalog `api:catalog`, and admin `api:users`/`api:audits`.
+backfill `web:batch-runs` → `['api:backfill']`, `api:backfill` `[]`, plugin
+`requires: ['jobs', 'runs']`; alerts `web:alerts` → `['api:alerts']`,
+`api:alerts` `[]`; catalog `web:catalog` → `['api:catalog']`, `api:catalog` `[]`;
+admin has no `web:system`, only `api:audits`/`api:users` `[]`; assets
+`api:assets` `[]`; backfill, alerts and settings plugins are separate; plugins
+`web:plugins` `[]`; settings `web:settings` (`canDisable: false`) `[]`;
+general's thirteen `node:*` components `[]`; nodes and scheduler have no
+components. The default static Web components are assets `web:files`
+("文件管理"), jobs `web:jobs` ("作业列表") and `web:job-editor` ("在线编辑器"),
+runs `web:runs` ("运行历史") and `web:run-detail` ("运行详情"), backfill
+`web:batch-runs` ("批量运行"), alerts `web:alerts` ("告警中心"), catalog
+`web:catalog` ("节点目录"), plugins `web:plugins` ("插件管理", `canDisable:
+false`) and settings `web:settings` ("设置", `canDisable: false`);
+built-in API components are assets `api:assets`, jobs
+`api:jobs`/`api:transfer`/`api:webhooks`, runs `api:runs`, backfill
+`api:backfill`, alerts `api:alerts`, catalog `api:catalog`, and admin
+`api:users`/`api:audits`.
 Component disable/enable is protected by dependency and in-use checks
 (`plugin.component_required_by`, `plugin.component_dependency_unavailable`,
 `plugin.component_in_use`), and plugin-level toggles also consider component
@@ -423,13 +429,14 @@ different package name but the same derived id (for example
 shows the disabled built-in and the active external plugin side by side, and
 that state survives a restart. The replacement only takes over extension
 contributions for that id: its `/api/ext/api/<id>/*` routes, `/ext/<id>/*`
-pages and `eps ext` CLI commands; the built-in host routes and compiled console
-pages are not restored. Installing a same-id external package while the
-built-in is enabled returns 409 `plugin.extension_id_conflict` and keeps the
-failed install record (`status: "failed"`, `enabled: false`, removable) for a
-later retry; enabling a built-in while an active external plugin owns its id
-also returns 409 `plugin.extension_id_conflict` with details
-`{name, id, owner}`.
+pages and `eps ext` CLI commands; it cannot take over the built-in host routes
+or compiled console pages — being disableable / replaceable on the extension
+surface does not mean the built-in as a whole can be replaced. Installing a
+same-id external package while the built-in is enabled returns 409
+`plugin.extension_id_conflict` and keeps the failed install record
+(`status: "failed"`, `enabled: false`, removable) for a later retry; enabling a
+built-in while an active external plugin owns its id also returns 409
+`plugin.extension_id_conflict` with details `{name, id, owner}`.
 
 The default built-ins are:
 
@@ -453,12 +460,29 @@ The default built-ins are:
   webhook-token, export, transfer-import and public webhook routes.
 - `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
   `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`): the
-  `runsFeaturePlugin` component with `{hostVersion}`; provides `ctx.process`,
-  `ctx.secrets` and `ctx.runner`, and registers `POST /api/jobs/:code/runs`
-  plus `/api/runs*`.
+  `runsFeaturePlugin` component with `{hostVersion}`; provides `ctx.runner` and
+  registers `POST /api/jobs/:code/runs` plus `/api/runs*`; `web:runs` and
+  `web:run-detail` require `api:runs`. `ctx.secrets`/`ctx.process` are
+  root-bootstrapped, not owned by runs.
+- `@epscheduler/plugin-backfill` (id `backfill`, "批量运行", order 45,
+  `canDisable: true`, `requires: ['jobs', 'runs']`): `backfillFeaturePlugin`;
+  provides `ctx.backfill` and registers `/api/jobs/:code/backfill*` and
+  `/api/backfills*`; components `web:batch-runs` (requires `api:backfill`) and
+  `api:backfill`. Persists records/items in SQLite (`backfill_records`/
+  `backfill_items`, idempotent creation, no new migration version;
+  `schema_migrations` stays `[1, 2, 3]`), recovers interrupted `running`
+  batches on startup as `failed` (`pending` items `cancelled`), keeps old
+  records beyond the 50-record list window, and audits terminal batches via
+  `backfill.finish` plus `backfill.complete`/`backfill.failed`/`backfill.cancel`.
+- `@epscheduler/plugin-alerts` (id `alerts`, "告警中心", order 47,
+  `canDisable: true`, `requires: []`): `alertsFeaturePlugin` with `dataDir`;
+  provides `ctx.alerts` (provider registry, aggregate reads/freshness, ack
+  dispatch; default `watchdogFile` provider) and `/api/alerts*`; components
+  `web:alerts` and `api:alerts`.
 - `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
   `canDisable: true`, `requires: ['jobs', 'runs']`): the `schedulerPlugin`
-  component with `{tickMs, disabled}`; provides scheduling and has no HTTP
+  component with `{tickMs, disabled}`; provides scheduling, self-starts its
+  ticker when enabled, restarts on re-enable and stops on dispose; has no HTTP
   routes.
 - `@epscheduler/plugin-catalog` (id `catalog`, "节点目录", order 60,
   `canDisable: true`, `requires: ['nodes']`): the `catalogFeaturePlugin`
@@ -466,18 +490,21 @@ The default built-ins are:
 - `@epscheduler/plugin-plugins` (id `plugins`, "插件管理", order 70,
   `canDisable: false`, `requires: []`): metadata-only control-plane entry; the
   plugin management API remains in the kernel.
-- `@epscheduler/plugin-admin` (id `admin`, "系统管理", version `1.0.0`,
-  order 80, `canDisable: true`, `requires: []`): the `adminPlugin` component.
-  It registers the user and audit host routes (`/api/users*`,
-  `/api/system/audits`); disabling it disposes the component and removes those
-  routes immediately, and enabling it restores them.
+- `@epscheduler/plugin-settings` (id `settings`, "设置", order 75,
+  `canDisable: false`, `requires: []`): metadata-only Settings shell providing
+  `web:settings` (non-disableable), independent of admin.
+- `@epscheduler/plugin-admin` (id `admin`, "系统管理", version `1.0.0`, order 80,
+  `canDisable: true`, `requires: []`): the `adminPlugin` component, which
+  registers only the user and audit host routes (`/api/users*`,
+  `/api/system/audits`; components `api:users`/`api:audits`, no `web:system`).
+  Disabling removes only those APIs; the Settings page remains available.
 
 `GET /api/plugins` requires `read` (every authenticated user; anonymous
 requests return 401); all other plugin management endpoints require `admin`.
 The response includes `source` and `error` for every plugin, so plugin
 metadata and error text must not contain secrets. Compiled-in Web console
 pages and CLI command modules are separate from extension registrations:
-`apps/web` ships the jobs, runs, catalog, assets, plugins and admin pages, and
+`apps/web` ships the jobs, runs, backfill, alerts, catalog, assets, plugins, settings and admin pages, and
 `apps/cli` ships the `jobs` (job), `runs` (run), `catalog` (nodetypes) and
 `plugins` (plugin) modules; their metadata display names are English (`Jobs`,
 `Runs`, `Catalog`, `Plugins`). Server-side `registerWebPage`, `registerApiRoute`,

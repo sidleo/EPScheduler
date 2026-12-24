@@ -1,4 +1,5 @@
 import type { PluginSettingsInfo } from '../api/types'
+import { isBuiltinComponentEnabled, isBuiltinPluginEnabled, type BuiltinPluginStateLike } from './builtinPlugins'
 
 export type SettingsBuiltinTab = 'info' | 'users' | 'audit'
 
@@ -118,20 +119,43 @@ export function resolveSettingsTab(tabParam: string | null, pluginTabKeys: reado
 }
 
 /**
+ * 当前可用的系统设置分区（仅 admin 且 admin 插件启用时）：
+ * - info（系统概览）：admin 插件启用即可（数据来自内核 /api/health、/api/system/info、/api/system/stats）；
+ * - users（用户管理）：额外要求 admin 的 api:users 组件可用；
+ * - audit（操作记录）：额外要求 admin 的 api:audits 组件可用。
+ * admin 插件停用/不存在时返回空数组；非 admin 始终返回空数组（只显示插件设置）。
+ */
+export function availableSettingsBuiltinSections(
+  plugins: readonly BuiltinPluginStateLike[] | null | undefined,
+  isAdmin: boolean,
+): SettingsBuiltinMeta[] {
+  if (!isAdmin || !plugins) return []
+  if (!isBuiltinPluginEnabled(plugins, 'admin')) return []
+  return SETTINGS_BUILTIN_SECTIONS.filter((section) => {
+    if (section.key === 'info') return true
+    if (section.key === 'users') return isBuiltinComponentEnabled(plugins, 'admin', 'api:users')
+    if (section.key === 'audit') return isBuiltinComponentEnabled(plugins, 'admin', 'api:audits')
+    return false
+  })
+}
+
+/**
  * 按角色解析当前活动分区：
- * - admin：内置 info/users/audit 或插件分区；缺失/未知回退 info（系统概览），保持原行为；
- * - 非 admin：只能看到插件分区；有效插件参数则选中，否则默认第一个插件分区；没有任何插件分区返回 null（由页面显示空态）；
+ * - admin：可用系统分区（builtinTabKeys，默认全部 info/users/audit）或插件分区；缺失/未知回退第一个可用系统分区，
+ *   没有系统分区则回退第一个插件分区，再没有返回 null（由页面显示插件设置空态）；
+ * - 非 admin：只能看到插件分区；有效插件参数则选中，否则默认第一个插件分区；没有任何插件分区返回 null；
  *   传入 ?tab=users/audit 等内置参数时同样回退到第一个插件分区。
  */
 export function resolveSettingsTabForRole(
   tabParam: string | null,
   pluginTabKeys: readonly string[],
   isAdmin: boolean,
+  builtinTabKeys: readonly string[] = BUILTIN_TAB_KEYS,
 ): string | null {
   if (isAdmin) {
-    if (tabParam && BUILTIN_TAB_KEYS.includes(tabParam)) return tabParam
+    if (tabParam && builtinTabKeys.includes(tabParam)) return tabParam
     if (tabParam && pluginTabKeys.includes(tabParam)) return tabParam
-    return 'info'
+    return builtinTabKeys[0] ?? pluginTabKeys[0] ?? null
   }
   if (tabParam && pluginTabKeys.includes(tabParam)) return tabParam
   return pluginTabKeys[0] ?? null

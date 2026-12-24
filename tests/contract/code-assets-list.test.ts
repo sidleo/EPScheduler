@@ -23,6 +23,7 @@ const LIST_PATH = '/api/assets/code/files'
 const ASSETS = '@epscheduler/plugin-assets'
 const JOBS = '@epscheduler/plugin-jobs'
 const RUNS = '@epscheduler/plugin-runs'
+const BACKFILL = '@epscheduler/plugin-backfill'
 const SCHEDULER = '@epscheduler/plugin-scheduler'
 
 let editor: TestAccount
@@ -325,15 +326,15 @@ describe('个人代码资源列表 / 删除 / 审计（task-108）', () => {
       jobEditorDisabled = false
       expect((await getAsset(admin(), p)).status).toBe(200)
 
-      // assets 插件停用（按依赖链先停 scheduler→runs→jobs）→ 404；恢复后文件仍在
-      for (const name of [SCHEDULER, RUNS, JOBS, ASSETS]) {
+      // assets 插件停用（按依赖链先停 scheduler→backfill→runs→jobs）→ 404；恢复后文件仍在
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS, ASSETS]) {
         expect((await admin().post('/api/plugins/disable', { name })).status, `停用 ${name}`).toBe(200)
       }
       assetsPluginDisabled = true
       expectErr(await admin().get(LIST_PATH), 404, 'not_found', 'assets 插件停用后 list')
       expectErr(await getAsset(admin(), p), 404, 'not_found', 'assets 插件停用后 GET')
       expectErr(await deleteAsset(admin(), p), 404, 'not_found', 'assets 插件停用后 DELETE')
-      for (const name of [ASSETS, JOBS, RUNS, SCHEDULER]) {
+      for (const name of [ASSETS, JOBS, RUNS, BACKFILL, SCHEDULER]) {
         expect((await admin().post('/api/plugins/enable', { name })).status, `启用 ${name}`).toBe(200)
       }
       assetsPluginDisabled = false
@@ -349,7 +350,7 @@ describe('个人代码资源列表 / 删除 / 审计（task-108）', () => {
         try { await admin().post('/api/plugins/components/enable', { name: JOBS, component: 'web:job-editor' }) } catch { /* ignore */ }
       }
       if (assetsPluginDisabled) {
-        for (const name of [ASSETS, JOBS, RUNS, SCHEDULER]) {
+        for (const name of [ASSETS, JOBS, RUNS, BACKFILL, SCHEDULER]) {
           try { await admin().post('/api/plugins/enable', { name }) } catch { /* ignore */ }
         }
       }

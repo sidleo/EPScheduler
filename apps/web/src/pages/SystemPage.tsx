@@ -28,10 +28,11 @@ import { PageHeader } from '../components/PageHeader'
 import { CodeBlock } from '../components/CodeBlock'
 import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
 import { RoleTag, ToneTag } from '../components/StatusTag'
+import { usePluginCatalog } from '../hooks/usePluginCatalog'
 import { usePluginSettings } from '../hooks/usePluginSettings'
 import { useResource } from '../hooks/useResource'
 import {
-  SETTINGS_BUILTIN_SECTIONS,
+  availableSettingsBuiltinSections,
   pluginSettingsTabKey,
   resolveSettingsTabForRole,
   settingsPluginFrameTestId,
@@ -901,11 +902,11 @@ function settingsTabElementId(key: string): string {
 }
 
 function SettingsPluginError({
-  isAdmin,
+  hasBuiltinSettings,
   error,
   onRetry,
 }: {
-  isAdmin: boolean
+  hasBuiltinSettings: boolean
   error: unknown
   onRetry: () => void
 }) {
@@ -914,10 +915,10 @@ function SettingsPluginError({
       <Alert
         type="error"
         showIcon
-        title={isAdmin ? '插件设置加载失败，内置设置仍可用。' : '插件设置加载失败'}
+        title={hasBuiltinSettings ? '插件设置加载失败，内置设置仍可用。' : '插件设置加载失败'}
         description={
           <div>
-            <p>{isAdmin ? '内置设置仍可正常使用。' : '暂时无法加载插件提供的设置，请稍后重试。'}</p>
+            <p>{hasBuiltinSettings ? '内置设置仍可正常使用。' : '暂时无法加载插件提供的设置，请稍后重试。'}</p>
             {error !== null && error !== undefined && (
               <details className="tech-details">
                 <summary>技术信息（供管理员排查）</summary>
@@ -942,20 +943,33 @@ function SettingsPageContent() {
   const [searchParams, setSearchParams] = useSearchParams()
   // 与 AppShell 共用插件设置缓存/订阅：插件启停、组件开关、设置 helper 变化后即时刷新
   const settingsState = usePluginSettings()
+  // 仅 admin 需要读取插件目录来判断系统分区可用性（admin 插件启用 & api:users/api:audits 组件）；
+  // admin 停用或组件禁用后隐藏对应系统分区，不发起管理 API 请求；插件设置分区始终可用。
+  const pluginCatalog = usePluginCatalog({ enabled: isAdmin })
+  const systemSections = useMemo(
+    () => availableSettingsBuiltinSections(pluginCatalog.plugins, isAdmin),
+    [pluginCatalog.plugins, isAdmin],
+  )
+  const systemTabKeys = useMemo(() => systemSections.map((section) => section.key), [systemSections])
   const pluginSections = useMemo(() => settingsState.items ?? [], [settingsState.items])
   const pluginTabKeys = useMemo(() => pluginSections.map(pluginSettingsTabKey), [pluginSections])
-  const activeTab = resolveSettingsTabForRole(searchParams.get('tab'), pluginTabKeys, isAdmin)
+  const activeTab = resolveSettingsTabForRole(searchParams.get('tab'), pluginTabKeys, isAdmin, systemTabKeys)
   const activePlugin = activeTab ? pluginSections.find((item) => pluginSettingsTabKey(item) === activeTab) ?? null : null
+  const activeSystemSection =
+    activeTab && !activePlugin ? systemSections.find((section) => section.key === activeTab) ?? null : null
   const tabKeys = useMemo(
-    () => [
-      ...(isAdmin ? SETTINGS_BUILTIN_SECTIONS.map((section) => section.key) : []),
-      ...pluginTabKeys,
-    ],
-    [isAdmin, pluginTabKeys],
+    () => [...systemTabKeys, ...pluginTabKeys],
+    [systemTabKeys, pluginTabKeys],
   )
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const panelId = 'settings-panel'
-  const headerDescription = isAdmin ? '管理用户、查看操作记录，并配置插件。' : '管理个人设置与插件提供的设置。'
+  const headerDescription =
+    systemSections.some((section) => section.key === 'users') && systemSections.some((section) => section.key === 'audit')
+      ? '管理用户、查看操作记录，并配置插件。'
+      : systemSections.length > 0
+        ? '查看系统状态与可用设置，并配置插件。'
+        : '管理个人设置与插件提供的设置。'
+  const hasBuiltinSettings = systemSections.length > 0
 
   const setTab = useCallback(
     (next: string) => {
@@ -984,8 +998,22 @@ function SettingsPageContent() {
 
   const pluginFailed = settingsState.error !== null && settingsState.error !== undefined
   const pluginLoading = settingsState.loading && settingsState.items === null
+  // admin 首次判断系统分区前等插件目录加载完成，避免系统分区先隐藏再出现/误请求
+  const adminCatalogPending = isAdmin && pluginCatalog.plugins === null && pluginCatalog.error === null
 
-  // 非 admin 只关心插件设置：没有任何可用分区时给出干净的加载/错误/空态，不渲染系统分区，也不请求任何管理 API
+  if (adminCatalogPending) {
+    return (
+      <div className="page settings-page">
+        <PageHeader title="设置" description={headerDescription} />
+        <div className="card" data-testid="settings-admin-loading">
+          <LoadingBlock label="正在检查系统设置分区…" rows={4} />
+        </div>
+      </div>
+    )
+  }
+
+  // 没有任何可用分区（如非 admin 且无插件设置，或 admin 停用后也没有插件设置）给出干净的加载/错误/空态；
+  // 不渲染系统分区，也不请求任何管理 API。
   if (activeTab === null) {
     return (
       <div className="page settings-page">
@@ -996,7 +1024,7 @@ function SettingsPageContent() {
           </div>
         ) : pluginFailed ? (
           <div className="card">
-            <SettingsPluginError isAdmin={isAdmin} error={settingsState.error} onRetry={() => settingsState.reload()} />
+            <SettingsPluginError hasBuiltinSettings={hasBuiltinSettings} error={settingsState.error} onRetry={() => settingsState.reload()} />
           </div>
         ) : (
           <div className="card" data-testid="settings-empty">
@@ -1021,10 +1049,10 @@ function SettingsPageContent() {
           aria-label="设置分区"
           aria-orientation="vertical"
         >
-          {isAdmin && (
+          {systemSections.length > 0 && (
             <div className="settings-nav__group" role="presentation">
               <div className="settings-nav__group-title">系统</div>
-              {SETTINGS_BUILTIN_SECTIONS.map((section) => {
+              {systemSections.map((section) => {
                 const active = activeTab === section.key
                 return (
                   <button
@@ -1089,7 +1117,7 @@ function SettingsPageContent() {
         <div className="settings-main">
           {pluginFailed && (
             <SettingsPluginError
-              isAdmin={isAdmin}
+              hasBuiltinSettings={hasBuiltinSettings}
               error={settingsState.error}
               onRetry={() => settingsState.reload()}
             />
@@ -1135,30 +1163,31 @@ function SettingsPageContent() {
                 />
               </div>
             </section>
-          ) : isAdmin ? (
-            (() => {
-              const meta = SETTINGS_BUILTIN_SECTIONS.find((section) => section.key === activeTab) ?? SETTINGS_BUILTIN_SECTIONS[0]
-              return (
-                <section
-                  className="card settings-panel"
-                  role="tabpanel"
-                  id={panelId}
-                  aria-labelledby={settingsTabElementId(meta.key)}
-                  tabIndex={0}
-                  data-testid={`settings-panel-${meta.key}`}
-                >
-                  <header className="settings-panel__header">
-                    <div className="settings-panel__heading">
-                      <h2 className="settings-panel__title">{meta.title}</h2>
-                      <p className="settings-panel__description">{meta.description}</p>
-                    </div>
-                  </header>
-                  <div className="settings-panel__body">
-                    {meta.key === 'info' ? <SystemOverview /> : meta.key === 'users' ? <UsersTab /> : <AuditTab />}
-                  </div>
-                </section>
-              )
-            })()
+          ) : activeSystemSection ? (
+            <section
+              className="card settings-panel"
+              role="tabpanel"
+              id={panelId}
+              aria-labelledby={settingsTabElementId(activeSystemSection.key)}
+              tabIndex={0}
+              data-testid={`settings-panel-${activeSystemSection.key}`}
+            >
+              <header className="settings-panel__header">
+                <div className="settings-panel__heading">
+                  <h2 className="settings-panel__title">{activeSystemSection.title}</h2>
+                  <p className="settings-panel__description">{activeSystemSection.description}</p>
+                </div>
+              </header>
+              <div className="settings-panel__body">
+                {activeSystemSection.key === 'info' ? (
+                  <SystemOverview />
+                ) : activeSystemSection.key === 'users' ? (
+                  <UsersTab />
+                ) : (
+                  <AuditTab />
+                )}
+              </div>
+            </section>
           ) : null}
         </div>
       </div>

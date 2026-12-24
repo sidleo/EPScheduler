@@ -114,7 +114,10 @@ they are available only while the owning built-in plugin is enabled.
 | `/api/system/info`, `/api/system/stats`, `GET /api/events` | Kernel (`ctx.api`) | Always |
 | `/api/assets/code` (`GET`/`PUT`/`DELETE`, `read`), `/api/assets/code/files` (`GET`, `read`) | Built-in `@epscheduler/plugin-assets` (id `assets`) | Disableable and `api:assets`-gated; 404 for every caller while disabled; each user accesses only their own personal scope |
 | `/api/jobs*`, `/api/transfer/import/*`, `/webhook/:token`, `/api/webhooks/:token`, `/api/hooks/:token` | Built-in `@epscheduler/plugin-jobs` (id `jobs`, requires `nodes`, `assets`) | Disableable; 404 while disabled; public webhooks return 409 `plugin.dependency_unavailable` while `runs` is disabled |
-| `POST /api/jobs/:code/runs`, `/api/runs*`, `/api/jobs/:code/backfill*`, `/api/backfills*`, `/api/alerts*` | Built-in `@epscheduler/plugin-runs` (id `runs`, requires `nodes`, `assets`, `jobs`) | Disableable; 404 for every caller while disabled |
+| `POST /api/jobs/:code/runs`, `/api/runs*` | Built-in `@epscheduler/plugin-runs` (id `runs`, requires `nodes`, `assets`, `jobs`) | Disableable; 404 for every caller while disabled |
+| `/api/jobs/:code/backfill*`, `/api/backfills*` | Built-in `@epscheduler/plugin-backfill` (id `backfill`, requires `jobs`, `runs`) | Disableable; 404 while disabled; 503 `backfill_unavailable` after manager shutdown |
+| `/api/alerts*` | Built-in `@epscheduler/plugin-alerts` (id `alerts`, requires none) | Disableable; 404 for every caller while disabled |
+| No HTTP routes (compiled Settings page `web:settings`) | Built-in `@epscheduler/plugin-settings` (id `settings`) | Always active (`canDisable: false`); independent of `admin` |
 | `/api/nodetypes*`, `/api/runtime-environments` | Built-in `@epscheduler/plugin-catalog` (id `catalog`, requires `nodes`) | Disableable; 404 for every caller while disabled |
 | No HTTP routes (scheduling only) | Built-in `@epscheduler/plugin-scheduler` (id `scheduler`, requires `jobs`, `runs`) | Disableable |
 | No HTTP routes (control-plane metadata) | Built-in `@epscheduler/plugin-plugins` (id `plugins`) | Always active (read-only); plugin management API stays in the kernel |
@@ -325,12 +328,12 @@ must not mark existing published revisions dirty.
 ### Job variables
 
 Job variables declare metadata for values kept in `defaultParams` and runtime
-`params`; they do not move the values. `variableDefs` is optional: old drafts
-and revisions without it normalize to `[]` and stay comparable (not dirty),
-no database migration is needed, and YAML export/import round-trips
-`variableDefs` (legacy YAML without it imports as `[]`). A declared variable
-may omit its default value; `defaultParams` remains the source of defaults.
-`defaultParams` and `variableDefs` are validated as follows:
+`params`; they do not move ordinary values. `variableDefs` is optional: old
+drafts and revisions without it normalize to `[]` and stay comparable (not
+dirty), no database migration is needed, and YAML export/import round-trips
+`variableDefs` (legacy YAML without it imports as `[]`). A declared ordinary
+variable may omit its default value; `defaultParams` remains the source of
+defaults. Validation rules:
 
 - `key` must match `^[A-Za-z_][A-Za-z0-9_]*$`; duplicate keys are rejected.
   Reserved names cannot be declared: built-in variables (`date`, `sdate`,
@@ -339,10 +342,17 @@ may omit its default value; `defaultParams` remains the source of defaults.
   and `_eps`, and every node key in the graph.
 - `type` must be `string`, `number`, `boolean` or `json`; `required` and
   `secret` are optional booleans; `description` is an optional string.
-- A `defaultParams[key]` value, when present, must strictly match the declared
-  type: `string` requires a string, `number` a finite number, `boolean` a
-  boolean and `json` any JSON value (including `null`, arrays and objects).
-  No implicit string/number coercion is performed.
+- `secretRef` is an optional server secret name resolved through
+  `ctx.secrets.require(ref)` (normalizing `secret://`/`secret:` prefixes; the
+  environment form is `EPS_SECRET_<NORMALIZED_NAME>`). It must be a non-empty
+  string with no whitespace or control characters, implies `secret: true`,
+  is only supported for `type: "string"`, and is required whenever
+  `secret: true` is declared. A `secretRef` variable must not have a plaintext
+  entry in `defaultParams`.
+- A `defaultParams[key]` value for an ordinary variable, when present, must
+  strictly match the declared type: `string` requires a string, `number` a
+  finite number, `boolean` a boolean and `json` any JSON value (including
+  `null`, arrays and objects). No implicit string/number coercion is performed.
 - References keep the usual `${params.key}` and `${key}` syntax (including
   nested paths where resolvable). A key declared in `variableDefs` counts as
   defined even without a `defaultParams` entry; references to undeclared
@@ -362,38 +372,48 @@ with 422 `validation_failed` and `details.issues`:
 | `invalid_variable_type` | unsupported type | `variableDefs[i].type` |
 | `invalid_variable_required` | `required` is not a boolean | `variableDefs[i].required` |
 | `invalid_variable_secret` | `secret` is not a boolean | `variableDefs[i].secret` |
+| `invalid_variable_secret_ref` | `secretRef` is invalid or used with a non-string type | `variableDefs[i].secretRef` |
+| `missing_variable_secret_ref` | `secret: true` without `secretRef` | `variableDefs[i].secretRef` |
+| `secret_variable_default_not_allowed` | a `secretRef` variable has a plaintext default | `defaultParams.<key>` |
 | `invalid_variable_description` | `description` is not a string | `variableDefs[i].description` |
-| `invalid_variable_default` | default value does not match declared type | `defaultParams.<key>` |
+| `invalid_variable_default` | ordinary default value does not match declared type | `defaultParams.<key>` |
 
-Runtime validation: `startRun` (manual/cron/webhook/subjob), `retryFailed` and
-`rerunFromNode` merge params first (`defaultParams <- request/prior/override
-params`, using the existing retry/rerun merge rules) and then validate the
-merged params against the effective definition's `variableDefs` (test runs use
-the current draft after draft validation; real runs use the latest clean
-published revision). Missing/undefined values for `required: true` variables
-report `missing`; present values of the wrong type report `invalid_type`.
-Failures return **422 `variable_validation_failed`** with
-`details: {variables: [{key, reason: "missing" | "invalid_type"}]}`, a message
-listing the failing keys, and no run or `run.start`/`run.retry`/`run.rerun`
-audit record is created. Extra undeclared params remain allowed, and legacy jobs
-with no `variableDefs` keep running with their `defaultParams`.
+Runtime validation uses `prepareRunParams`: ordinary variables merge
+`defaultParams <- prior params <- override params` (the existing retry/rerun
+rules); `secretRef` keys are never accepted from plaintext defaults or
+runtime overrides, prior persisted markers are ignored and the value is
+re-resolved from `ctx.secrets.require(ref)` on every start/retry/rerun. Start
+(manual/cron/webhook/subjob), retry-failed and node rerun validate against the
+effective definition's `variableDefs` (test runs use the current validated
+draft; real runs use the latest clean published revision). Failures return
+**422 `variable_validation_failed`** with `details: {variables: [{key, reason}]}`,
+no run and no `run.start`/`run.retry`/`run.rerun` audit record. Reasons:
+`missing` (`required: true` and absent/undefined), `invalid_type` (present
+ordinary value fails strict type rules), `override_not_allowed` (plaintext
+default or runtime override supplied for a `secretRef` key), and
+`secret_unavailable` (secretRef invalid or `ctx.secrets.require` fails / does
+not resolve to a string). Extra undeclared params remain allowed; legacy jobs
+without `variableDefs` keep using `defaultParams`. The error message lists
+failing keys and reasons.
 
-Secret masking: for variables with `secret: true` and a present value, reads
-replace the value with the string `'***'` (absent keys are not added;
-non-secret keys are untouched). Masked surfaces are `RunDetail`/`getRun`
-`params` (including start/stop/retry/rerun responses), `run.updated` SSE
-`params`, `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` and `log` SSE
-lines (secret string/number values are scrubbed from logged text; empty
-strings are skipped, longer values first), `run.start` audit `params`, and
-backfill records returned by `POST /api/jobs/:code/backfill`,
-`GET /api/backfills`, `GET /api/backfills/:id` and
-`POST /api/backfills/:id/cancel` (their `params` values are masked). Execution
-and internal retry/rerun/backfill logic keep the raw values in memory/run
-storage. **Limits:** job drafts and revisions from `GET /api/jobs`,
-`GET /api/jobs/:code`, revisions endpoints and YAML export still expose
-`defaultParams` in plaintext — never store real credentials as sensitive
-defaults; pass them at runtime instead. Node `output` is not automatically
-masked or redacted; do not write secrets into output fields.
+Secret handling: `runs.params_json` stores only the `secret://<ref>` marker
+for `secretRef` variables — never the resolved value. Execution, hooks,
+templates and log scrubbing resolve the marker in memory via `ctx.secrets`;
+logs and SSE `log` lines replace the actual resolved string value with `***`
+(longer values first). Read surfaces show `'***'` for every secret variable
+(`secret: true` or `secretRef`) with a value: `RunDetail`/`getRun` params
+(start/stop/retry/rerun responses), `run.updated` SSE params,
+`GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log`, `run.start` audit params,
+and backfill records returned by `POST /api/jobs/:code/backfill`,
+`GET /api/backfills`, `GET /api/backfills/:id`,
+`POST /api/backfills/:id/cancel`. Old drafts/revisions with the legacy
+`secret: true`-only shape fail validation until migrated to `secretRef`.
+Job drafts, revisions and YAML export contain variable definitions
+(`secretRef` names) but no secret values; a `secretRef` value coming from the
+secret store is never written to the database, audit or job YAML. **Limits:**
+ordinary non-secret `defaultParams` remain plaintext in drafts/revisions/YAML
+and `GET /api/jobs`; node `output` is not automatically masked or redacted.
+Do not store real credentials as plaintext defaults or write them to outputs.
 
 ## Runs
 
@@ -402,6 +422,9 @@ type RunStatus =
   | "pending" | "running" | "success" | "failed" | "cancelled" | "interrupted"
 type NodeStatus =
   | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled"
+type RunTriggerType =
+  | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill"
+type RerunScope = "node" | "downstream"
 ```
 
 - `POST /api/jobs/:code/runs` body `{mode: "test" | "real", params?: object}`
@@ -429,31 +452,46 @@ type NodeStatus =
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`.
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`.
 - `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail` (new run,
-  same mode; test uses the current draft, real requires the latest published
-  revision to be clean). Only `failed`, `cancelled` or `interrupted` runs can
-  be retried; `pending` and `running` runs return 409.
+  same mode, `triggerType: "retry"`, `rerunOf: null`; test uses the current
+  draft, real requires the latest published revision to be clean). Only
+  `failed`, `cancelled` or `interrupted` runs can be retried; `pending` and
+  `running` runs return 409. Retry also reuses prior terminal node rows when
+  reuse conditions hold and marks them with `reused`/`reusedFromRunSeq`.
 - `POST /api/runs/:jobCode/:runSeq/rerun` body
   `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201
-  `RunDetail` (new run, same mode as the prior run, `triggerType: "retry"`).
-  Reruns from `nodeKey`: the default `scope: "downstream"` reruns the target
-  and all its transitive descendants; `scope: "node"` reruns only the target.
-  When the effective definition equals the prior run's definition, other
-  previously terminal nodes are reused as-is; when the definition changed, all
-  nodes run fresh. Params merge as
-  `defaultParams <- previous run params <- params override`. Test reruns
-  validate and execute the current draft using the rerunning user's identity;
-  real reruns require the latest clean published revision, verify the host
-  version and provider pins, and run as the revision publisher.
+  `RunDetail` (new run, same mode as the prior run, `triggerType: "rerun"`,
+  `rerunOf: {jobCode, runSeq, nodeKey, scope}`). Reruns from `nodeKey`: the
+  default `scope: "downstream"` reruns the target and all its transitive
+  descendants; `scope: "node"` reruns only the target (downstream nodes are
+  then reused with a stale-reuse hint in the Web UI). Reuse of the prior run's
+  other terminal node rows (success outputs, or terminal failure/skip/cancel
+  outcome, copied as-is with `reused: true` and `reusedFromRunSeq`) requires
+  all of: normalized effective definition equal to the prior run definition,
+  equal plugin pins, and equal `hostVersion`. If any override param affects a
+  top-level param referenced by a node that would be reused (conservative
+  `${params.x}` / `${x}` / `${params}` template scan of node config), the
+  whole graph runs fresh instead; an unused override keeps reuse. On fresh
+  fallback every node has `reused: false`, `reusedFromRunSeq: null`. Params
+  merge as `defaultParams <- previous run params <- params override` with
+  `secretRef` values re-resolved (never overridden). Test reruns validate and
+  execute the current draft using the rerunning user's identity; real reruns
+  require the latest clean published revision, verify host version and
+  provider pins, and run as the revision publisher. `NodeRun` fresh rows also
+  carry `reused: false` and `reusedFromRunSeq: null`; legacy rows map missing
+  values to false/null.
   Errors: 400 `invalid_request` (missing/empty `nodeKey`, invalid `scope`,
   non-object `params`), 404 `run_not_found`, 404 `job_not_found`, 404
   `node_not_found` (`details {jobCode, nodeKey}`), 409 `conflict` while the
   prior run is `pending`/`running` (`details {reason:
   "run_not_terminal", status}`), 422 `validation_failed` for an invalid test
-  draft, and the same real-run errors as starting a run (`revision_missing`,
-  `revision_dirty`, `host_version_mismatch`, `plugin_version_mismatch`,
-  `plugin_unavailable`). Audit: action `run.rerun`, target
-  `<jobCode>/<newRunSeq>`, details `{jobCode, fromRunSeq, runSeq, nodeKey,
-  scope, mode, revisionNo, paramsOverride (override key list)}`.
+  draft, 422 `variable_validation_failed` for variable failures (see Job
+  variables), 503 `runner_shutdown` when the runner is shutting down, and the
+  same real-run errors as starting a run (`revision_missing`, `revision_dirty`,
+  `host_version_mismatch`, `plugin_version_mismatch`, `plugin_unavailable`).
+  Audit: action `run.rerun`, target `<jobCode>/<newRunSeq>`, details
+  `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo,
+  paramsOverride (override key list)}`. `retryFailed` remains the separate
+  `triggerType: "retry"` path with `rerunOf: null`.
 - `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` → `{text: string}`.
 
 Run definition rules:
@@ -462,9 +500,9 @@ Run definition rules:
   published revision. Its `revisionNo` is `null`; it never triggers job-level
   success/failure hooks with external side effects beyond the nodes' own test
   channel semantics.
-- `mode: "real"`, cron and webhook runs execute the latest published revision.
-  They return 409 `revision_missing` when no revision exists and 409
-  `revision_dirty` when the current draft differs from it.
+- `mode: "real"`, cron, webhook and batch-run items execute the latest
+  published revision. They return 409 `revision_missing` when no revision
+  exists and 409 `revision_dirty` when the current draft differs from it.
 - Before starting, every provider actually used by the revision (nodes and
   hooks) must match its pinned version/SHA-256. Otherwise start returns 409
   `plugin_version_mismatch` or `plugin_unavailable`; installed but unused
@@ -472,14 +510,14 @@ Run definition rules:
 - A real run also checks the recorded `hostVersion` major version. A different
   major host version is refused with `host_version_mismatch`; minor/patch
   differences are allowed and only recorded for traceability.
-- `retry-failed` creates a new run sequence; it does not mutate the old run.
+- Run start, retry and rerun validate merged params against the job's
+  `variableDefs` before creating a run (see [Job variables](#job-variables));
+  failures return 422 `variable_validation_failed` with `details.variables`.
+- New runs are rejected while the runner is shutting down (`closed`) with 503
+  `runner_shutdown`; existing active runs are aborted with a shutdown reason.
 - Cancellation is cooperative for in-process node code via `AbortSignal` and
   kills the process tree for subprocess nodes. Runs left `running`/`pending`
   at startup become `interrupted`.
-- Run start, retry and rerun validate merged params against the job's
-  `variableDefs` before creating a run; failures return 422
-  `variable_validation_failed` with `details.variables` (see
-  [Job variables](#job-variables)).
 
 ```ts
 interface RunSummary {
@@ -487,7 +525,7 @@ interface RunSummary {
   runSeq: number
   revisionNo: number | null
   mode: "test" | "real"
-  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "backfill"
+  triggerType: RunTriggerType
   status: RunStatus
   createdAt: string
   startedAt: string | null
@@ -512,25 +550,64 @@ interface NodeRun {
   output: unknown
   error: string | null
   logs: string[]
+  /** True when this row was copied from a prior run instead of executing in this run. */
+  reused: boolean
+  /** Source run sequence for a reused row; null for fresh nodes and legacy responses. */
+  reusedFromRunSeq: number | null
+}
+
+interface RerunOf {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+  scope: "node" | "downstream"
 }
 
 interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+  /** Provenance for a rerunFromNode run; null for all other runs (including retry). */
+  rerunOf: RerunOf | null
+}
+
+/** Optional item inside a node's `output.artifacts` array. Stored verbatim in node output;
+ *  the host does not validate URLs, store files or expose these as core artifacts. */
+interface NodeArtifact {
+  name: string
+  url: string
+  kind?: string
+  description?: string
+  rerun?: { nodeKey: string; params?: Record<string, unknown> }
 }
 ```
 
+Run output artifacts: a node may return `output.artifacts: NodeArtifact[]`; the
+host stores the node output verbatim and performs no artifact validation or
+persistence. The Web console reads only this explicit array (http/https `url`,
+non-empty `name`; invalid entries skipped; duplicate URLs kept once, first
+wins), renders open links in a new window, and offers a rerun action using the
+declared `rerun.nodeKey` and optional `rerun.params`; it does not guess
+`report_url`, `portal_report_url` or `url` fields and has no hardcoded
+`force_resend` parameter. There is no core artifact store under `dataDir`.
+
 ## Batch runs
 
-Batch runs (the Web label 批量运行) are managed in memory by the built-in runs
-plugin (`ctx.backfill`): plans and records are not persisted in SQLite and are
-lost on restart; only the latest 50 records are kept, newest first. All routes
-belong to the runs plugin and return 404 while it is disabled; `GET` routes
-use `read`, while `plan`/create/cancel use `run`. API paths, types, the run
-trigger type and audit actions keep their `backfill` identifiers
-(`/api/jobs/:code/backfill*`, `/api/backfills*`,
-`BackfillRequest`/`BackfillRecord`, `triggerType: "backfill"`, `backfill.start`,
-`backfill.cancel`); only the user-visible label is 批量运行.
+Batch runs (the Web label 批量运行; routes are still under `/api/backfills*`
+and the plugin/service/trigger identifiers remain `backfill`) are managed by
+the built-in `@epscheduler/plugin-backfill` plugin (`ctx.backfill`; `GET`
+routes use `read`, plan/create/cancel use `run`). Records and items are
+persisted in SQLite tables `backfill_records` and `backfill_items` (created
+idempotently at startup; no new migration version — `schema_migrations`
+remains `[1, 2, 3]`). `params_json` stores only the masked public params
+snapshot (`secretRef`/secret values are `'***'` or absent; no plaintext secret
+is persisted). The DB keeps all records within its retention window policy
+(no 50-row deletion), while `Backfill.list()` / `GET /api/backfills` return
+the latest 50 records newest-first and `get(id)` / `GET /api/backfills/:id`
+can still retrieve older records. Each state change/finish updates the DB in a
+transaction; a persistence failure is logged without crashing the manager.
+The plugin is disableable independently (requires `jobs`, `runs`); routes
+return 404 while disabled, and creating a batch after manager shutdown returns
+503 `backfill_unavailable`.
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
@@ -589,54 +666,94 @@ interface BackfillRecord {
   Invalid calendar dates, dates after today in the job timezone (draft
   `schedule.timezone`, falling back to `UTC`), and malformed slots become
   per-item `invalid` with `reason` `invalid_date`, `future_date`, or
-  `invalid_slot` (date errors take precedence). A valid item whose date/slot
-  already has a successful real run becomes `skipped` with `existingRunSeq`
-  when `skipExisting` is true, otherwise `pending`. Existing matches use the
-  latest successful real run (highest `runSeq`; test/manual_test and failed
-  runs are ignored), preferring `params.date` + `params.run_hhmm`
-  (`YYYYMMDD`/`YYYY-MM-DD` and `HHMM`/`HH:MM` forms) and otherwise the run's
-  `createdAt` converted to the job timezone.
+  `invalid_slot` (date errors take precedence). When `skipExisting` is true, a
+  valid item is `skipped` with `existingRunSeq` if a matching successful real
+  run exists; otherwise `pending`. Existing slots consider only
+  `mode: "real"`, `status: "success"`, `trigger_type IN ("cron", "backfill")`
+  (highest `runSeq` wins). Matching prefers the injected
+  `params.batch.dateCompact` + `params.batch.slotCompact` (valid `YYYYMMDD` /
+  `HHMM`), and otherwise converts the run's `createdAt` to the job timezone.
+  Legacy top-level `params.date` / `params.run_hhmm` are not parsed, and
+  `deploy`, `send_card` or similar fields are ignored when matching.
 - `POST /api/jobs/:code/backfill/plan` body `BackfillRequest` → 200
   `BackfillPlan` (`{items: BackfillPlanItem[]}`); creates no runs.
 - `POST /api/jobs/:code/backfill` body `BackfillRequest` → 201
   `BackfillRecord` with `status: "running"`. Pending items run serially in the
   background; skipped and invalid items never run. Each started item calls the
   runner with `mode: "real"`, `triggerType: "backfill"`, and the caller as
-  actor. Injected params are `date` (`YYYYMMDD`), `run_hhmm` (`HHMM`),
-  `run_ts` (`YYYYMMDDHHMM`) and `run_date` (`YYYY-MM-DD`). Custom params
-  support recursive string placeholders `{{date}}`, `{{date_compact}}`,
-  `{{slot}}`, `{{slot_compact}}` and `{{run_ts}}` in strings, arrays and
-  objects (up to 10 passes); custom keys override injected keys. Item failures
-  do not stop later pending items; item `error` records the run/start error and
-  `runSeq` is set once a run is created.
+  actor. The injected params namespace is **`params.batch`**:
+  `{date: "YYYY-MM-DD", dateCompact: "YYYYMMDD", slot: "HH:MM", slotCompact:
+  "HHMM", runTs: "YYYYMMDDHHMM"}`. Legacy top-level `date`, `run_hhmm`,
+  `run_ts` and `run_date` are no longer injected. Custom params support
+  recursive string placeholders `{{date}}`, `{{date_compact}}`, `{{slot}}`,
+  `{{slot_compact}}` and `{{run_ts}}` in strings, arrays and objects (up to 10
+  passes); custom top-level keys override injected top-level keys (a custom
+  `batch` object replaces the injected `batch` object, shallow merge). Item
+  failures do not stop later pending items; item `error` records the
+  run/start failure and `runSeq` is set once a run is created. Secret variables
+  in custom params are rejected as `override_not_allowed` at run time and read
+  surfaces mask secret values as `'***'`.
 - Record status becomes `completed` when no item failed, `failed` when any
   item failed (or the loop failed), or `cancelled` when cancellation was
-  requested. `GET /api/backfills` → `{items: BackfillRecord[]}` newest first
-  (at most 50 in memory). `GET /api/backfills/:id` → `BackfillRecord`, 404
-  `backfill_not_found` when absent or evicted.
+  requested. `GET /api/backfills` → `{items: BackfillRecord[]}`, newest first,
+  limited to the latest 50 records; `GET /api/backfills/:id` →
+  `BackfillRecord` for any persisted record (including records older than the
+  50-item list window), 404 `backfill_not_found` when absent.
+- Restart recovery: on startup the manager first recovers records left
+  `status: "running"`: the record becomes `failed` with `finishedAt = now`;
+  its `running` items become `failed` and `pending` items become `cancelled`,
+  both with `error: "Interrupted by server restart"` and `finishedAt = now`;
+  other item statuses are unchanged. Recovery is written back to the DB (a
+  second restart does not re-recover), does not auto-resume items, and does
+  not modify the `runs` table (normal runs are handled by runner
+  `recoverInterrupted`). It then loads the latest 50 records into memory.
 - `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`. For a running
-  record it requests cancellation, stops the active run through the runner,
-  marks pending items `cancelled`, waits for the loop to finish, and returns
-  the final record; cancelling an already terminal record returns it unchanged
-  (idempotent). Missing id returns 404 `backfill_not_found`.
+  record it requests cancellation, aborts its wait loop, stops the active run
+  through the runner, marks pending items `cancelled`, waits for the loop to
+  finish, and returns the final record; cancelling an already terminal record
+  returns it unchanged (idempotent). Missing id returns 404
+  `backfill_not_found`. Plugin unload/server shutdown calls the manager's
+  `dispose`: it rejects new batches (503 `backfill_unavailable`), aborts waits
+  and cancels running loops so no further items start; `cancelAll` cancels all
+  current batches without closing the manager.
 - All returned backfill records mask present secret variable values in
   `params` as `'***'` (see [Job variables](#job-variables)); execution uses
   the raw values internally.
-- Audits: `backfill.start` targets the backfill id with details `{backfillId,
-  jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount,
-  skippedCount, invalidCount}`; `backfill.cancel` targets the id with details
-  `{backfillId, jobCode, status}`.
+- Audits: `backfill.start` stays `{backfillId, jobCode, dates, slots,
+  skipExisting, paramsKeys, itemCount, pendingCount, skippedCount,
+  invalidCount}`. Terminal batches emit `backfill.finish` once with details
+  `{backfillId, jobCode, status, itemCount, pendingCount, runningCount,
+  successCount, failedCount, cancelledCount, skippedCount, invalidCount}`
+  (restart recovery adds `{interrupted: true, reason: "Interrupted by server
+  restart"}` and `actor: "system"`). Completed emits `backfill.complete`;
+  failed (including recovery) emits `backfill.failed`; both use the same
+  counts details and the batch actor (recovery uses `system`). Explicit
+  cancel additionally emits `backfill.cancel` with the cancelling operator and
+  `{backfillId, jobCode, status, ...counts}`; dispose/cancelAll cancellation
+  is recorded once by the finish path with the batch creator as actor. An
+  explicit cancel therefore produces `backfill.cancel` + `backfill.finish`;
+  completed/failed produce `backfill.finish` + `backfill.complete`/
+  `backfill.failed`. No audit event includes params or secret values.
 
 ## Alerts
 
-The alerts API reads an external watchdog state file and keeps only
-acknowledgements alongside it; it never writes or modifies the state file.
-Resolution order for the state file: non-empty `EPS_WATCHDOG_STATE_FILE`,
-otherwise `<dataDir>/../watchdog/state.json` (`dataDir` is the configured
-server data directory, falling back to `EPS_DATA_DIR` or `./data`).
-Acknowledgements live in sibling `acks.json`, created on first ack. Both
-routes belong to the runs plugin (404 while disabled); `GET` uses `read` and
-`POST` ack uses `run`.
+Alerts are served by the built-in `@epscheduler/plugin-alerts` plugin (id
+`alerts`, requires none, `canDisable: true`, config `dataDir`): it provides
+`ctx.alerts` (`AlertsService`) and the `/api/alerts*` routes (404 while the
+plugin is disabled; `GET` uses `read`, `POST` ack uses `run`). The default
+provider `watchdogFile` reads an external watchdog state file; the API never
+writes or modifies that state file. State file resolution: non-empty
+`EPS_WATCHDOG_STATE_FILE`, otherwise `<dataDir>/../watchdog/state.json`
+(`dataDir` is the configured server data directory, falling back to
+`EPS_DATA_DIR` or `./data`). Default acknowledgements live in sibling
+`acks.json`, created on first ack.
+
+The service is a provider registry: `ctx.alerts.registerProvider(provider)`
+accepts `{id, label?, read(), ack?(key, by)}`, returns an idempotent disposer,
+rejects invalid arguments with 400 `invalid_request` and duplicate ids with
+409 `alert_provider_conflict`; provider reads may be async. `read({provider?})`
+aggregates all registered providers (or one by id); `ack(key, by, {provider?})`
+routes the acknowledgement to the matching provider (see below).
 
 ```ts
 interface AlertEntry {
@@ -653,29 +770,82 @@ interface AlertEntry {
   [key: string]: unknown
 }
 interface AlertAck { by: string; at: string }
+interface AlertSourceInfo {
+  id: string
+  label: string
+  available: boolean
+  lastTickAt: string | null
+  stale: boolean
+}
+interface AlertFeed {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
+  lastTickAt?: string | null
+  stale?: boolean
+}
+interface AlertProvider {
+  id: string
+  label?: string
+  read(): AlertFeed | Promise<AlertFeed>
+  ack?(key: string, by: string): AlertAck | Promise<AlertAck>
+}
 interface AlertsResponse {
   available: boolean
   active: AlertEntry[]
   history: AlertEntry[]
   acked: Record<string, AlertAck>
+  lastTickAt: string | null
+  stale: boolean
+  /** Single provider id (e.g. `watchdogFile`), `aggregate` for multiple, `none` for zero. */
+  source: string
+  sources: AlertSourceInfo[]
 }
 ```
 
-- `GET /api/alerts` → `AlertsResponse`. Missing, unreadable, corrupt or
-  non-object state returns `{available: false, active: [], history: [], acked:
-  {}}` without exposing paths or errors. Valid state returns `available: true`;
-  `active` comes from `state.alerts` (an array as-is, an object's values,
-  otherwise empty), `history` from `state.history` when it is an array
-  (otherwise empty), and `acked` from `acks.json` (missing/corrupt/non-object
-  yields `{}`). State file entries are returned as-is.
-- `POST /api/alerts/:key/ack` → 200 `{key, ack: {by, at}}`. `key` must be
-  non-empty (not whitespace-only) and at most 200 characters (400 `invalid_request` otherwise); URL-
-  encode it in the path. The handler merges `{by: current username, at:
-  ISO-8601}` into `acks.json`, preserving other keys and overwriting the same
-  key with the latest actor/time, using a same-directory temporary file and
-  atomic rename (no temp files remain on failure). A write failure returns 500
-  `alert_ack_failed` with a generic message (no paths). Audit: action
-  `alert.ack`, target `key`, details `{key, by, at}`.
+- `GET /api/alerts?provider=<id>` → `AlertsResponse`. Without `provider`, the
+  service reads every registered provider in parallel; a throwing/unavailable
+  provider contributes `available: false` and does not fail the aggregate.
+  `available` is true when at least one targeted provider is available;
+  `active`/`history` concatenate available feeds in provider order; `acked`
+  merges available feeds (later provider wins on duplicate keys);
+  `lastTickAt` is the latest timestamp across available feeds; `stale` is true
+  when any available feed is stale; `sources` lists every targeted provider's
+  `{id, label, available, lastTickAt, stale}`; `source` is the provider id for
+  a single target, `aggregate` for multiple targets, `none` for zero targets.
+  Unknown `provider` returns 404 `alert_provider_not_found`; an empty
+  `provider` query value is treated as absent.
+- The default `watchdogFile` provider (`label: "Watchdog 状态文件"`) returns
+  `{available: false, active: [], history: [], acked: {}, lastTickAt: null,
+  stale: false}` when the state file is missing, unreadable, corrupt or not an
+  object. Otherwise `active` comes from `state.alerts` (array as-is, object
+  values, else empty), `history` from `state.history` when array, `acked` from
+  sibling `acks.json` (missing/corrupt/non-object → `{}`). State entries
+  (`kind` and all extra fields) are passed through unchanged; the API does not
+  restrict `kind` values. `lastTickAt` reads the first valid timestamp among
+  `lastTickAt`, `last_tick_at`, `lastRunAt`, `last_run_at`, `tickAt`,
+  `tick_at`, `updatedAt`, `updated_at`, `generatedAt`. Freshness: an explicit
+  boolean `state.stale` wins; else if `lastTickAt` exists it is stale when
+  older than the threshold; else the state file's mtime decides `stale` while
+  `lastTickAt` stays `null`. The threshold defaults to 180 seconds and can be
+  overridden by plugin `staleAfterSeconds`/`staleAfterMs`, or environment
+  `EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` /
+  `EPS_ALERTS_STALE_MS` (in that order; positive finite values only).
+- `POST /api/alerts/:key/ack?provider=<id>` → 200 `{key, ack: {by, at}}`.
+  `key` must be non-empty (not whitespace-only) and at most 200 characters
+  (400 `invalid_request` otherwise); URL-encode it in the path. With
+  `provider`, that provider is selected (404 `alert_provider_not_found` when
+  absent); without it, the service selects the first available provider whose
+  active/history contains `key`, else the first provider with an `ack()`
+  method, else `watchdogFile`, else the first registered provider. A provider
+  `ack()` is used when present (its result must be `{by, at}`; failures become
+  500 `alert_ack_failed` unless already an `AppError`); otherwise (or for the
+  default watchdog provider without `ack`) it merges `{by: current username,
+  at: ISO-8601}` into the default `acks.json` using a same-directory temp file
+  and atomic rename. A write failure returns 500 `alert_ack_failed` with a
+  generic message (no paths). Audit: action `alert.ack`, target `key`, details
+  `{key, by, at}`.
 
 ## Node catalog
 
@@ -873,7 +1043,7 @@ interface PluginInfo {
   installedAt: string
   /** True for server-provided plugins registered in memory; false for installed external packages. */
   builtin: boolean
-  /** Whether enable/disable operations are allowed. Built-ins set this per plugin (general, nodes and plugins are false; assets, jobs, runs, scheduler, catalog and admin are true); rollback/remove are never allowed for built-ins. */
+  /** Whether enable/disable operations are allowed. Built-ins set this per plugin (general, nodes, plugins and settings are false; assets, jobs, runs, backfill, alerts, scheduler, catalog and admin are true); rollback/remove are never allowed for built-ins. */
   canDisable: boolean
   /** Plugin ids (derived ids) that must be active for this plugin; built-ins declare this and external plugins expose optional manifest `epscheduler.requires` (default []). */
   requires: string[]
@@ -907,8 +1077,10 @@ different package name but the same derived id (for example
 shows both the disabled built-in entry and the active external plugin, and the
 state survives a restart. The replacement owns that id for extension
 contributions only: its `/api/ext/api/<id>/*` routes, `/ext/<id>/*` pages and
-`eps ext` CLI commands. It does not provide the built-in's original host
-routes or compiled console pages. Installing a same-id external package while
+`eps ext` CLI commands. It never takes over the built-in's original host
+routes (`/api/jobs*`, `/api/runs*`, etc.) or compiled console pages:
+disableability / replaceability of the extension surface does not mean the
+built-in as a whole can be replaced. Installing a same-id external package while
 the built-in is enabled fails with 409 `plugin.extension_id_conflict`; the
 failed install record is kept with `status: "failed"` and `enabled: false`
 (removable) so it can be retried after the built-in is disabled. Enabling a
@@ -978,11 +1150,17 @@ The default built-ins expose:
   `api:webhooks` have `requires: []`;
 - runs: `web:runs` ("运行历史") and `web:run-detail` ("运行详情") require
   `['api:runs']`; `api:runs` has `requires: []`;
+- backfill: `web:batch-runs` ("批量运行") requires `['api:backfill']`;
+  `api:backfill` has `requires: []`;
+- alerts: `web:alerts` ("告警中心") requires `['api:alerts']`;
+  `api:alerts` has `requires: []`;
 - catalog: `web:catalog` ("节点目录") requires `['api:catalog']`;
   `api:catalog` has `requires: []`;
 - plugins: `web:plugins` ("插件管理", `canDisable: false`, `requires: []`);
-- admin: `web:system` ("系统管理") requires `['api:audits', 'api:users']`;
-  `api:audits` and `api:users` have `requires: []`.
+- settings: `web:settings` ("设置", `canDisable: false`, `requires: []`);
+- admin: `api:audits` and `api:users` (`requires: []`); no Web component
+  (the former `web:system` is gone — the Settings page belongs to
+  `@epscheduler/plugin-settings` and is independent of admin).
 
 External plugins infer components from their node catalog and live extension
 registrations; for example a page `accounts`, an API route `/accounts`, a CLI
@@ -1148,11 +1326,13 @@ Web pages
 (`allow-scripts allow-same-origin allow-forms allow-popups allow-downloads`, no
 referrer). The Web console exposes these sections on its
 Settings page (`/settings`; legacy `/system` redirects there preserving query
-and hash), available to every authenticated role while the `admin` built-in
-plugin and its `web:system` component are enabled (internal page id `system`
-remains owned by the admin plugin). Admin users see the built-in system
-sections 系统概览 (`info`), 用户管理 (`users`) and 操作记录 (`audit`) plus
-plugin sections. Non-admin users see only plugin sections, default to the
+and hash), provided by the always-active `@epscheduler/plugin-settings`
+(`web:settings`, non-disableable) and available to every authenticated role
+independently of the `admin` plugin (the settings page itself is not an admin
+component). Admin users see the built-in system sections 系统概览 (`info`),
+用户管理 (`users`) and 操作记录 (`audit`) plus plugin sections; disabling the
+`admin` plugin removes only its `/api/users*`/`/api/system/audits` APIs and
+leaves the Settings page in place. Non-admin users see only plugin sections, default to the
 first plugin section, and `?tab=info|users|audit` (or any unknown or hidden
 tab) falls back to the first plugin section; with no plugin sections they see
 the `settings-empty` state ("暂无可配置的设置" / "目前没有可配置的插件设置。")
@@ -1162,8 +1342,8 @@ for admins and "管理个人设置与插件提供的设置。" for other roles.
 External plugin Web pages referenced by an active settings section
 (matching `pluginId` + `pageId`) are hidden from the main console navigation
 while the Settings page is available and the settings list has loaded
-successfully. If the settings request fails or the admin plugin / `web:system`
-is unavailable, external navigation fails open (entries remain visible);
+successfully. If the settings request fails or the Settings page is
+unavailable, external navigation fails open (entries remain visible);
 direct `/ext/<pluginId>/<pageId>` routes and iframe pages remain available
 regardless of navigation visibility, and unreferenced external pages still
 appear in navigation. Settings and extension-page caches refresh after plugin
@@ -1205,7 +1385,7 @@ returns 409 `plugin.referenced_by_revision`.
 - `GET /api/health` (public) → `{status:"ok", version, uptimeSeconds}`.
 - `GET /api/system/info` → `{version, node, cordis, uptimeSeconds, plugins, nodes}`
   where `plugins` is the number of active plugins including built-in plugins
-  (nine by default; the count changes as built-in or external plugins are
+  (twelve by default; the count changes as built-in or external plugins are
   enabled or disabled) and `nodes` is the number of available registered node
   types, read lazily from the nodes built-in registry (0 when unavailable).
 - `GET /api/system/stats` → `{jobs, enabledJobs, runs, plugins, users?}`;
@@ -1636,12 +1816,13 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   accepted by Fastify) only when requests arrive through a trusted reverse
   proxy, so login throttling and audit records use the real client IP.
   Successful login clears that user's and source IP's failure buckets.
-- **Job variable secrets.** `secret: true` masks present secret values as
-  `'***'` in run APIs/log text/`run.start` audit/backfill responses, but
-  `defaultParams` in job drafts, revisions and YAML export remains plaintext
-  and node `output` is not automatically redacted; keep real credentials out
-  of defaults and outputs and pass them at runtime. See
-  [Job variables](#job-variables).
+- **Job variable secrets.** `secretRef` variables resolve real credentials
+  from `ctx.secrets` (`EPS_SECRET_*` / in-memory secrets); only the
+  `secret://<ref>` marker is stored in `runs.params_json`, and drafts,
+  revisions and YAML contain no secret value. Plaintext defaults/overrides are
+  rejected, read surfaces/logs/`run.start` audit/backfill responses mask values
+  as `'***'`; node `output` is not automatically redacted, and non-secret
+  `defaultParams` remain plaintext. See [Job variables](#job-variables).
 - **Subprocess nodes** run under the server account with the server
   environment. The assets root and work directory checks prevent accidental
   path escapes by configuration; they are not an OS sandbox.

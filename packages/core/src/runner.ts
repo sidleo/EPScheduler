@@ -16,6 +16,7 @@ import type {
   NodeStatus,
   PluginPin,
   ProcessService,
+  RerunOf,
   RunDetail,
   RunListQuery,
   RunMode,
@@ -38,6 +39,7 @@ import {
   getVariable,
   resolveTemplateString,
   resolveTemplates,
+  scanTemplates,
   stringifyValue,
   type VariableScope,
 } from './variables.js'
@@ -52,9 +54,11 @@ import {
   stableStringify,
 } from './util.js'
 import {
-  assertVariableValues,
+  assertPreparedRunParams,
   maskSecretParams,
   maskSecretsInText,
+  prepareRunParams,
+  resolveExecutionParams,
   secretLogValues,
 } from './variable-defs.js'
 
@@ -77,6 +81,7 @@ interface RunRow {
   parent_job_code: string | null
   parent_run_seq: number | null
   parent_node_key: string | null
+  rerun_of_json?: string | null
 }
 
 interface NodeRunRow {
@@ -94,6 +99,8 @@ interface NodeRunRow {
   output_json: string | null
   error: string | null
   logs_json: string
+  reused?: number | null
+  reused_from_run_seq?: number | null
 }
 
 interface JobRow {
@@ -394,6 +401,8 @@ export class Runner implements RunnerService {
   private readonly resources = new ResourceGate()
   private readonly cancelledGraceMs: number
   private readonly logLineLimit: number
+  /** Set by shutdown(): rejects new runs while the runner fiber is unloading. */
+  private closed = false
 
   constructor(private readonly deps: RunnerDeps) {
     this.cancelledGraceMs = deps.cancelledGraceMs ?? 3000
@@ -402,6 +411,12 @@ export class Runner implements RunnerService {
 
   private get db(): DbService {
     return this.deps.db
+  }
+
+  private assertOpen(): void {
+    if (this.closed) {
+      throw new AppError(503, 'runner_shutdown', 'Runner is shutting down and cannot start new runs')
+    }
   }
 
   /** Personal asset scope for an execution identity; legacy unit-test fakes without forUser keep the old assets. */
@@ -456,6 +471,19 @@ export class Runner implements RunnerService {
     // External reads never expose secret variable values; execution uses the raw params_json row.
     const params =
       Array.isArray(variableDefs) && variableDefs.length > 0 ? maskSecretParams(variableDefs, rawParams) : rawParams
+    let rerunOf: RerunOf | null = null
+    if (typeof row.rerun_of_json === 'string' && row.rerun_of_json !== '') {
+      const parsed = safeJsonParse<unknown>(row.rerun_of_json, null)
+      if (
+        isPlainObject(parsed) &&
+        typeof parsed.jobCode === 'string' &&
+        typeof parsed.runSeq === 'number' &&
+        typeof parsed.nodeKey === 'string' &&
+        (parsed.scope === 'node' || parsed.scope === 'downstream')
+      ) {
+        rerunOf = { jobCode: parsed.jobCode, runSeq: parsed.runSeq, nodeKey: parsed.nodeKey, scope: parsed.scope }
+      }
+    }
     return {
       jobCode: row.job_code,
       runSeq: Number(row.run_seq),
@@ -473,12 +501,18 @@ export class Runner implements RunnerService {
       parentNodeKey: row.parent_node_key ?? null,
       params,
       nodes: nodeRows.map((n) => this.nodeRunFromRow(n)),
+      rerunOf,
     }
   }
 
   private nodeRunFromRow(row: NodeRunRow): NodeRun {
     let output: unknown = null
     if (row.output_json !== null && row.output_json !== undefined) output = safeJsonParse<unknown>(row.output_json, null)
+    const reused = Boolean(Number(row.reused ?? 0))
+    const reusedFromRunSeq =
+      reused && row.reused_from_run_seq !== null && row.reused_from_run_seq !== undefined
+        ? Number(row.reused_from_run_seq)
+        : null
     return {
       nodeKey: row.node_key,
       typeCode: row.type_code,
@@ -491,6 +525,8 @@ export class Runner implements RunnerService {
       output,
       error: row.error,
       logs: safeJsonParse<string[]>(row.logs_json, []),
+      reused,
+      reusedFromRunSeq,
     }
   }
 
@@ -629,10 +665,62 @@ export class Runner implements RunnerService {
     }
   }
 
+  /** Reuse prior node rows only when definition, plugin pins and host version all match. */
+  private canReusePriorRun(
+    prior: RunRow,
+    priorDefinition: ReturnType<typeof normalizeForComparison>,
+    definition: ReturnType<typeof normalizeForComparison>,
+    pins: Record<string, PluginPin>,
+  ): boolean {
+    if (stableStringify(priorDefinition) !== stableStringify(definition)) return false
+    const priorPins = safeJsonParse<Record<string, PluginPin>>(prior.plugin_pins_json, {})
+    if (stableStringify(priorPins) !== stableStringify(pins)) return false
+    if ((prior.host_version ?? '') !== this.deps.hostVersion) return false
+    return true
+  }
+
+  /**
+   * True when a parameter override changes a top-level param referenced by any node that would
+   * be copied (not re-executed) from the prior run. We conservatively scan node config templates
+   * for `${params.x}` / `${x}` references.
+   */
+  private overrideAffectsReusedNodes(
+    jobCode: string,
+    priorRunSeq: number,
+    definition: ReturnType<typeof normalizeForComparison>,
+    pendingKeys: ReadonlySet<string>,
+    overrideKeys: readonly string[],
+  ): boolean {
+    if (overrideKeys.length === 0) return false
+    const overrides = new Set(overrideKeys)
+    const terminal = new Set<NodeStatus>(['success', 'failed', 'skipped', 'cancelled'])
+    const priorRows = this.db.all<{ node_key: string; status: NodeStatus }>(
+      'SELECT node_key, status FROM node_runs WHERE job_code = ? AND run_seq = ?',
+      [jobCode, priorRunSeq],
+    )
+    for (const row of priorRows) {
+      if (!terminal.has(row.status) || pendingKeys.has(row.node_key)) continue
+      const spec = definition.graph.nodes.find((n) => n.nodeKey === row.node_key)
+      if (!spec) continue
+      const { refs } = scanTemplates(spec.config ?? {})
+      for (const ref of refs) {
+        if (ref === 'params') return true
+        if (ref.startsWith('params.')) {
+          const root = ref.split('.')[1]
+          if (root && overrides.has(root)) return true
+        } else {
+          const root = ref.split('.')[0]
+          if (root && overrides.has(root)) return true
+        }
+      }
+    }
+    return false
+  }
+
   // --- run creation --------------------------------------------------------
 
   private insertRun(
-    kind: 'start' | 'retry',
+    kind: 'start' | 'retry' | 'rerun',
     input: {
       jobCode: string
       mode: RunMode
@@ -644,6 +732,8 @@ export class Runner implements RunnerService {
       reuseFrom?: { jobCode: string; runSeq: number }
       /** rerunFromNode: only these node keys run fresh; every other prior terminal node row is copied as-is. */
       rerunPendingKeys?: ReadonlySet<string>
+      /** rerunFromNode provenance persisted on the new run (null/omitted for other runs). */
+      rerunOf?: RerunOf
       subjobOrigin?: SubjobOrigin
     },
   ): { runSeq: number; detail: RunDetail } {
@@ -653,7 +743,7 @@ export class Runner implements RunnerService {
       const runSeq = Number(maxRow?.m ?? 0) + 1
       const now = nowIso()
       this.db.run(
-        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at, parent_job_code, parent_run_seq, parent_node_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at, parent_job_code, parent_run_seq, parent_node_key, rerun_of_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           jobCode,
           runSeq,
@@ -669,6 +759,7 @@ export class Runner implements RunnerService {
           subjobOrigin?.jobCode ?? null,
           subjobOrigin?.runSeq ?? null,
           subjobOrigin?.nodeKey ?? null,
+          input.rerunOf ? JSON.stringify(input.rerunOf) : null,
         ],
       )
       let priorNodes: Map<string, NodeRunRow> | undefined
@@ -692,7 +783,7 @@ export class Runner implements RunnerService {
             (input.rerunPendingKeys === undefined && prior.status === 'success'))
         if (copyPrior && prior) {
           this.db.run(
-            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, started_at, finished_at, duration_ms, output_json, error, logs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, started_at, finished_at, duration_ms, output_json, error, logs_json, reused, reused_from_run_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [
               jobCode,
               runSeq,
@@ -708,11 +799,13 @@ export class Runner implements RunnerService {
               prior.output_json,
               prior.error,
               prior.logs_json,
+              1,
+              input.reuseFrom?.runSeq ?? null,
             ],
           )
         } else {
           this.db.run(
-            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, logs_json) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)',
+            'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, logs_json, reused, reused_from_run_seq) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, NULL)',
             [jobCode, runSeq, spec.nodeKey, ordinal, spec.typeCode, title, 'pending', '[]'],
           )
         }
@@ -858,6 +951,7 @@ export class Runner implements RunnerService {
     subjobLineage?: SubjobLineage
     subjobOrigin?: SubjobOrigin
   }): Promise<RunDetail> {
+    this.assertOpen()
     const { jobCode, mode, triggerType } = input
     if (typeof jobCode !== 'string' || jobCode === '') throw ERR.invalidRequest('jobCode is required')
     if (mode !== 'test' && mode !== 'real') throw ERR.invalidRequest('mode must be "test" or "real"')
@@ -907,8 +1001,13 @@ export class Runner implements RunnerService {
       effectiveUserId = this.resolveUserId(latest.created_by)
     }
 
-    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...(input.params ?? {}) }
-    assertVariableValues(definition.variableDefs, mergedParams)
+    const preparedParams = prepareRunParams({
+      defs: definition.variableDefs,
+      defaultParams: definition.defaultParams,
+      overrideParams: input.params ?? {},
+      secrets: this.deps.secrets,
+    })
+    assertPreparedRunParams(preparedParams)
     if (input.signal?.aborted) {
       throw new AppError(409, 'subjob_parent_aborted', `父节点已取消、超时或结束，未启动子作业 ${jobCode} (subjob_parent_aborted)`, { jobCode })
     }
@@ -920,7 +1019,7 @@ export class Runner implements RunnerService {
       revisionNo,
       definition,
       pins,
-      params: mergedParams,
+      params: preparedParams.storedParams,
       subjobOrigin: input.subjobOrigin,
     })
     const runKey = this.key(jobCode, runSeq)
@@ -940,7 +1039,7 @@ export class Runner implements RunnerService {
         mode,
         triggerType,
         revisionNo,
-        params: maskSecretParams(definition.variableDefs, mergedParams),
+        params: maskSecretParams(definition.variableDefs, preparedParams.storedParams),
         ...this.parentDetails(origin),
       },
     })
@@ -1082,6 +1181,11 @@ export class Runner implements RunnerService {
       this.cleanupRunState(key)
       return
     }
+    const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
+    const storedParams = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
+    // Persisted params only carry `secret://<ref>` markers; resolve actual values for execution.
+    const params = resolveExecutionParams(definition.variableDefs, storedParams, this.deps.secrets)
+    const logSecrets = secretLogValues(definition.variableDefs, params)
     const startedMs = Date.now()
     this.db.run("UPDATE runs SET status = 'running', started_at = ?, error = NULL WHERE job_code = ? AND run_seq = ?", [
       new Date(startedMs).toISOString(),
@@ -1089,10 +1193,6 @@ export class Runner implements RunnerService {
       runSeq,
     ])
     this.publishRunUpdated(jobCode, runSeq)
-
-    const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
-    const params = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
-    const logSecrets = secretLogValues(definition.variableDefs, params)
     const mode: RunMode = runRow.mode
     const nodesByKey = new Map<string, NodeSpec>(definition.graph.nodes.map((n) => [n.nodeKey, n]))
     const nodeKeys = new Set<string>(nodesByKey.keys())
@@ -1820,6 +1920,7 @@ export class Runner implements RunnerService {
   }
 
   async retryFailed(jobCode: string, runSeq: number, actor?: string | null): Promise<RunDetail> {
+    this.assertOpen()
     const prior = this.getRunRow(jobCode, runSeq)
     if (!prior) throw ERR.notFound(`Run ${jobCode}/${runSeq} not found`, 'run_not_found')
     if (prior.status === 'success') throw new AppError(409, 'nothing_to_retry', `Run ${jobCode}/${runSeq} succeeded; there is nothing to retry`)
@@ -1864,10 +1965,15 @@ export class Runner implements RunnerService {
       // Real retries act as the latest revision's publisher.
       effectiveUserId = this.resolveUserId(latest.created_by)
     }
-    const reuse = stableStringify(priorDefinition) === stableStringify(definition)
+    const reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins)
     const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
-    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams }
-    assertVariableValues(definition.variableDefs, mergedParams)
+    const preparedParams = prepareRunParams({
+      defs: definition.variableDefs,
+      defaultParams: definition.defaultParams,
+      priorParams,
+      secrets: this.deps.secrets,
+    })
+    assertPreparedRunParams(preparedParams)
     const startNow = this.checkConcurrency(jobCode, definition)
     const created = this.insertRun('retry', {
       jobCode,
@@ -1876,7 +1982,7 @@ export class Runner implements RunnerService {
       revisionNo,
       definition,
       pins,
-      params: mergedParams,
+      params: preparedParams.storedParams,
       reuseFrom: reuse ? { jobCode, runSeq } : undefined,
     })
     const retryKey = this.key(jobCode, created.runSeq)
@@ -1911,6 +2017,7 @@ export class Runner implements RunnerService {
     opts: RerunFromNodeOptions = {},
     actor?: string | null,
   ): Promise<RunDetail> {
+    this.assertOpen()
     if (typeof nodeKey !== 'string' || nodeKey.trim() === '') throw ERR.invalidRequest('nodeKey is required')
     const scope = opts.scope ?? 'downstream'
     if (scope !== 'node' && scope !== 'downstream') throw ERR.invalidRequest('scope must be "node" or "downstream"')
@@ -1980,22 +2087,35 @@ export class Runner implements RunnerService {
         for (const child of children.get(current) ?? []) stack.push(child)
       }
     }
-    const reuse = stableStringify(priorDefinition) === stableStringify(definition)
-    const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
-    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams, ...overrideParams }
-    assertVariableValues(definition.variableDefs, mergedParams)
     const overrideKeys = Object.keys(overrideParams)
+    let reuse = this.canReusePriorRun(prior, priorDefinition, definition, pins)
+    if (reuse && overrideKeys.length > 0 && this.overrideAffectsReusedNodes(jobCode, runSeq, definition, pendingKeys, overrideKeys)) {
+      // A changed parameter referenced by a node that would otherwise be copied makes the
+      // reused output inconsistent; fall back to a fresh whole-graph rerun instead.
+      reuse = false
+    }
+    const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
+    const preparedParams = prepareRunParams({
+      defs: definition.variableDefs,
+      defaultParams: definition.defaultParams,
+      priorParams,
+      overrideParams,
+      secrets: this.deps.secrets,
+    })
+    assertPreparedRunParams(preparedParams)
+    const rerunOf: RerunOf = { jobCode, runSeq, nodeKey, scope }
     const startNow = this.checkConcurrency(jobCode, definition)
-    const created = this.insertRun('retry', {
+    const created = this.insertRun('rerun', {
       jobCode,
       mode,
-      triggerType: 'retry',
+      triggerType: 'rerun',
       revisionNo,
       definition,
       pins,
-      params: mergedParams,
+      params: preparedParams.storedParams,
       reuseFrom: reuse ? { jobCode, runSeq } : undefined,
       rerunPendingKeys: reuse ? pendingKeys : undefined,
+      rerunOf,
     })
     const rerunKey = this.key(jobCode, created.runSeq)
     if (effectiveUserId !== undefined) this.runUserIds.set(rerunKey, effectiveUserId)
@@ -2062,6 +2182,7 @@ export class Runner implements RunnerService {
 
   /** Abort active runs on graceful shutdown and wait briefly for them to settle. */
   async shutdown(waitMs = 1500): Promise<void> {
+    this.closed = true
     const entries = [...this.active.values()]
     for (const entry of entries) {
       if (!entry.abort.signal.aborted) entry.abort.abort({ kind: 'shutdown' })
@@ -2097,6 +2218,9 @@ export const runnerPlugin: Component<RunnerPluginConfig> = {
       logLineLimit: config?.logLineLimit,
     })
     ctx.provide('runner', runner)
+    // Recover any runs left pending/running by a previous process before dependents such as the
+    // scheduler start ticking (runs plugin activates before scheduler in the builtin order).
+    runner.recoverInterrupted()
     // Unloading the runner fiber aborts active runs and waits briefly so no work leaks past teardown.
     ctx.effect(() => () => runner.shutdown(1000))
   },

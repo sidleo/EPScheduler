@@ -25,7 +25,7 @@ const baseUrl = () => serverOf(ctx).baseUrl
 
 const ADMIN_PLUGIN = '@epscheduler/plugin-admin'
 const GENERAL_PLUGIN = '@epscheduler/plugin-general'
-const ADMIN_DESCRIPTION = '用户管理与系统设置（用户管理、审计查询）'
+const ADMIN_DESCRIPTION = '用户管理与审计查询'
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
 
 function expectErr(res: ApiResponse, status: number, code: string, label: string): void {
@@ -81,7 +81,7 @@ let viewer: TestAccount
 let createdUser: any
 
 describe('内置 admin 插件（系统管理）与宿主路由', () => {
-  it('admin 内置条目位于 9 内置末尾：general→nodes→assets→jobs→runs→scheduler→catalog→plugins→admin；requires [] 且默认启用', async () => {
+  it('admin 内置条目位于 12 内置末尾：general→nodes→assets→jobs→runs→backfill→alerts→scheduler→catalog→plugins→settings→admin；requires [] 且默认启用', async () => {
     const items = await listPlugins()
     expect(items.slice(0, BUILTIN_COUNT).map((p: any) => p.name)).toEqual(BUILTIN_NAMES)
     expect(items[0].name).toBe(GENERAL_PLUGIN)
@@ -96,9 +96,12 @@ describe('内置 admin 插件（系统管理）与宿主路由', () => {
       ['assets', true, []],
       ['jobs', true, ['nodes', 'assets']],
       ['runs', true, ['nodes', 'assets', 'jobs']],
+      ['backfill', true, ['jobs', 'runs']],
+      ['alerts', true, []],
       ['scheduler', true, ['jobs', 'runs']],
       ['catalog', true, ['nodes']],
       ['plugins', false, []],
+      ['settings', false, []],
     ] as const) {
       expect(items.find((p: any) => p.name === `@epscheduler/plugin-${spec[0]}`)).toMatchObject({
         builtin: true, canDisable: spec[1], enabled: true, status: 'active', requires: spec[2],

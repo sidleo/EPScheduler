@@ -169,7 +169,9 @@ describe('本地夹具 release：多插件选择安装', () => {
     expect([200, 201], `安装 beta：${describeResponse(installBeta)}`).toContain(installBeta.status)
     expect((await pluginNames()).sort()).toEqual([
       '@epscheduler/plugin-admin',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-assets',
+      '@epscheduler/plugin-backfill',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-general',
       '@epscheduler/plugin-jobs',
@@ -177,6 +179,7 @@ describe('本地夹具 release：多插件选择安装', () => {
       '@epscheduler/plugin-plugins',
       '@epscheduler/plugin-runs',
       '@epscheduler/plugin-scheduler',
+      '@epscheduler/plugin-settings',
       '@fixture/eps-plugin-alpha',
       '@fixture/eps-plugin-beta',
     ])

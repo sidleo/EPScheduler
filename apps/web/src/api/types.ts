@@ -111,6 +111,8 @@ export interface JobVariableDef {
   type: JobVariableType
   required?: boolean
   secret?: boolean
+  /** 密钥引用：值由服务端 secrets（env/内存）注入；设置后即为敏感变量且不设默认值 */
+  secretRef?: string
   description?: string
 }
 
@@ -183,7 +185,7 @@ export interface ExportResponse {
 export type RunStatus = 'pending' | 'running' | 'success' | 'failed' | 'cancelled' | 'interrupted'
 export type NodeStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'cancelled'
 export type RunMode = 'test' | 'real'
-export type TriggerType = 'manual_test' | 'manual_real' | 'cron' | 'webhook' | 'retry' | 'backfill'
+export type TriggerType = 'manual_test' | 'manual_real' | 'cron' | 'webhook' | 'retry' | 'rerun' | 'backfill'
 
 export interface RunSummary {
   jobCode: string
@@ -215,11 +217,40 @@ export interface NodeRun {
   output: unknown
   error: string | null
   logs: string[]
+  /** 是否复用历史运行的节点输出（rerun 保留的节点）；fresh 节点始终 false */
+  reused: boolean
+  /** 复用来源运行序号；fresh 节点始终 null */
+  reusedFromRunSeq: number | null
+}
+
+/** 节点在 output.artifacts 中声明的显式运行产物。 */
+export interface NodeArtifactRerun {
+  nodeKey: string
+  params?: Record<string, unknown>
+}
+
+export interface NodeArtifact {
+  name: string
+  url: string
+  kind?: string
+  description?: string
+  /** 若声明，产物卡片提供“重新执行该节点”，参数预填来自这里 */
+  rerun?: NodeArtifactRerun
+}
+
+/** 重跑运行来源（仅 rerun 生成的运行携带）。 */
+export interface RerunOf {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+  scope: RerunScope
 }
 
 export interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+  /** 本运行由哪个运行的节点重跑而来；普通/重试运行为 null */
+  rerunOf: RerunOf | null
 }
 
 /* --------------------------- 重跑（单节点/下游） --------------------------- */
@@ -317,11 +348,27 @@ export interface AlertAck {
   at: string
 }
 
+export interface AlertSourceInfo {
+  id: string
+  label: string
+  available: boolean
+  lastTickAt: string | null
+  stale: boolean
+}
+
 export interface AlertsResponse {
   available: boolean
   active: AlertEntry[]
   history: AlertEntry[]
   acked: Record<string, AlertAck>
+  /** 最近一次监控心跳（ISO 时间）；无数据/未上报时为 null（字段可选兼容旧响应） */
+  lastTickAt?: string | null
+  /** 监控数据是否已过期/失联 */
+  stale?: boolean
+  /** 单个 provider id（默认 watchdogFile）/ 多源聚合 aggregate / 无源 none */
+  source?: string
+  /** 各告警源的可用性与新鲜度 */
+  sources?: AlertSourceInfo[]
 }
 
 /* ------------------------------ 节点目录 ------------------------------ */

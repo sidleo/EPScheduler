@@ -260,6 +260,9 @@ export const schedulerPlugin: Component<SchedulerPluginConfig> = {
       disabled: config.disabled,
     })
     ctx.provide('scheduler', scheduler)
+    // Start ticking as soon as the plugin is active (including re-enable after disable).
+    // Server bootstrap also calls start(); start() is idempotent.
+    if (!config.disabled) scheduler.start()
     // Unloading the scheduler fiber stops the ticker.
     ctx.effect(() => () => scheduler.stop())
   },

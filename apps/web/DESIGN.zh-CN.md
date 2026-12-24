@@ -144,10 +144,12 @@
 | `/jobs/:code` | 作业编辑器 | 作业（高亮） | 全部可读；编辑/运行/发布按角色门控 |
 | `/runs` | 运行历史（`?job_code=` 可筛选） | 运行历史 | 全部角色 |
 | `/runs/:jobCode/:runSeq` | 运行详情 | 运行历史（高亮） | 全部角色 |
+| `/batch-runs` | 批量运行（独立 backfill 插件页面 `batch-runs` / 组件 `web:batch-runs`；需要 `api:backfill`） | 批量运行 | 所有已登录角色；backfill 插件、`web:batch-runs` 或 `api:backfill` 停用时页面隐藏/不可用；旧 `/backfill` 重定向到此 |
+| `/alerts` | 告警中心（独立 alerts 插件页面 `alerts` / 组件 `web:alerts`；需要 `api:alerts`） | 告警中心 | 所有已登录角色；alerts 插件、`web:alerts` 或 `api:alerts` 停用时页面隐藏/不可用 |
 | `/catalog` | 节点目录 | 节点目录 | 全部角色 |
 | `/files` | 文件管理（仅自己的文件；需要 assets 插件 `web:files` + `api:assets`） | 文件管理 | 所有已登录角色；viewer/operator 可管理自己的文件但不能编辑作业 |
 | `/plugins` | 插件管理（安装向导；单一内置分组默认收起） | 插件（仅管理员） | 仅管理员（生命周期/管理接口需 admin；`GET /api/plugins` 所有角色可读）；非管理员直达显示无权限页 |
-| `/settings` | 设置（admin 可用 `?tab=info|users|audit`；所有角色可用插件设置分区） | 设置（所有已登录角色） | 所有已登录角色；admin 见系统分区，非 admin 仅插件设置；页面需要 admin 插件 + `web:system` |
+| `/settings` | 设置（符合条件的 admin 可用 `?tab=info|users|audit`；所有角色可用插件设置分区） | 设置（所有已登录角色） | 所有已登录角色；页面由独立 `settings` 插件（页面 id `settings`、组件 `web:settings`、`canDisable:false`）承载，与 `admin` 解耦；admin 角色且 admin 插件启用时可见系统分区（用户/审计还要求 `api:users`/`api:audits`），其它角色或 admin 停用时只显示插件设置 |
 | `/system` | 旧路径重定向到 `/settings`（保留查询串与 hash） | — | 与目标页相同的访问规则 |
 | `*` | 404 | — | 提供返回作业列表入口 |
 
@@ -307,8 +309,8 @@
 ```
 插件                                           [刷新] [安装插件]
 管理节点插件包的安装、启停、回滚与卸载
-+ [▸] 内置插件  9 个   <- 单一折叠组，默认收起                          |
-| （展开）9 个内置插件行，扁平，按包名排序                              |
++ [▸] 内置插件  12 个  <- 单一折叠组，默认收起                          |
+| （展开）12 个内置插件行，扁平，按包名排序                             |
 |                                                                     |
 | 其他插件（扁平，始终可见；无标题/分组）                               |
 | +---------------------------------------------------------------+   |
@@ -323,7 +325,7 @@
 ```
 
 - 页面仅管理员可访问：路由按角色守卫，非管理员直达时渲染「无权限访问插件管理」无权限视图（`GET /api/plugins` 仍对所有已登录角色可读）。无插件空态：「尚未安装插件」+「安装插件」按钮；加载错误可重试。启用/禁用/回滚/卸载按钮按角色门控。
-- 列表结构：顶部概览为「共 N 个插件（内置 M 个）」，有插件失败时追加「，有插件暂不可用」。单一可折叠的 **内置插件** 分组以扁平列表展示全部九个内置插件（按包名排序）；每次页面加载默认收起（展开状态仅本地、不持久化），折叠按钮使用 `aria-expanded`/`aria-controls` 并支持键盘。其他插件直接渲染为扁平、始终可见的列表（按包名排序），没有单独标题或分组；没有时显示轻量提示「还没有安装其他插件」（「安装后会显示在这里。」），不使用分组空态。点击 **详情** 打开抽屉，展示元数据、权限、依赖与组件（含 `requires` 标签和启停开关）。
+- 列表结构：顶部概览为「共 N 个插件（内置 M 个）」，有插件失败时追加「，有插件暂不可用」。单一可折叠的 **内置插件** 分组以扁平列表展示全部十二个内置插件（按包名排序）；每次页面加载默认收起（展开状态仅本地、不持久化），折叠按钮使用 `aria-expanded`/`aria-controls` 并支持键盘。其他插件直接渲染为扁平、始终可见的列表（按包名排序），没有单独标题或分组；没有时显示轻量提示「还没有安装其他插件」（「安装后会显示在这里。」），不使用分组空态。点击 **详情** 打开抽屉，展示元数据、权限、依赖与组件（含 `requires` 标签和启停开关）。
 - 操作：启用/禁用（禁用确认说明依赖该插件节点的作业校验/运行可能受阻）、回滚（弹窗选择 `installedVersions` 中目标版本，展示当前 → 目标，说明将切换活动版本、需重新发布受影响的作业）、卸载（危险确认，命名插件与版本，说明影响与不可恢复，需勾选「我了解卸载后需重新安装才能恢复」且不预勾选）、每次操作有结果反馈（成功 message / 失败保留错误原因）。
 - **安装向导**（宽 `min(760px, calc(100vw - 32px))` 的 Modal；步骤条 4 步：来源 → 选择包 → 确认安装 → 结果；可返回上一步，关闭不产生副作用；有输入时关闭需确认）：
   1. **来源**：GitHub URL（必填，示例 `https://github.com/owner/repo`；就地校验 https 且 github.com 主机） + ref（可选 tag/branch/commit）；「解析仓库」按钮 loading 禁用；错误按分类中文提示（URL 不支持 / 仓库不可达或为私有 / 未找到发布 / 发布索引无效 / 摘要不匹配 / 与当前引擎不兼容 / 插件包无效 / 激活失败），并展示服务端 message；解析失败留在本步。
@@ -346,14 +348,15 @@
 +------------------------------------+ +----------------------------------------+
 ```
 
-- 设置页在 `admin` 内置插件及其 `web:system` 组件启用时对所有已登录角色可用；仍归 admin 插件所有，内部页面 id 仍为 `system`（组件 `web:system`）、导航文案「设置」、路由 `/settings`。旧 `/system` 链接重定向到 `/settings` 并保留 `?tab=` 与 hash。设置页不可用（admin 插件或 `web:system` 停用）时所有角色的 `nav-settings` 消失，路由按标准内置页兜底规则回退；此时非 admin 也没有设置导航。
-- admin 视图：页头说明「管理用户、查看操作记录，并配置插件。」；内置分区按固定顺序为系统概览（`info`）、用户管理（`users`）、操作记录（`audit`），另有「插件设置」组；默认/兜底分区为 `info`，未知或已不可用的插件分区 key 也回退到 `info`。插件设置列表加载失败时显示「插件设置加载失败，内置设置仍可用。」/「内置设置仍可正常使用。」与重试，内置分区仍可用。
-- 非 admin 视图：页头说明「管理个人设置与插件提供的设置。」；只显示「插件设置」组，默认选中第一个插件分区；`?tab=info|users|audit` 或任何未知/隐藏 tab 回退到第一个插件分区。没有插件分区时显示 `settings-empty`（「暂无可配置的设置」/「目前没有可配置的插件设置。」），不渲染系统分区，也不发起任何管理 API 调用（`/api/system/*`、`/api/users`、审计）。插件设置加载失败时显示「插件设置加载失败」/「暂时无法加载插件提供的设置，请稍后重试。」与重试。
+- 设置页对所有已登录角色可用，归独立 `settings` 内置插件所有（pluginId `settings`、页面 id `settings`、组件 `web:settings`、`canDisable:false`），导航文案「设置」、路由 `/settings`。旧 `/system` 链接重定向到 `/settings` 并保留 `?tab=` 与 hash。设置页与 `admin` 解耦：admin 插件停用（不再存在 `web:system`）不会隐藏 `/settings` 或插件设置分区；只有不可禁用的 `web:settings` 组件不可用时 `nav-settings` 才消失。
+- 系统分区由 `GET /api/plugins` 与角色计算：仅在 `admin` 角色且 `admin` 插件启用时存在。系统概览（`info`）要求 admin 插件启用（数据来自内核路由 `/api/health`、`/api/system/info`、`/api/system/stats`）；用户管理（`users`）还要求 admin 的 `api:users` 组件启用；操作记录（`audit`）还要求 `api:audits` 启用。admin 停用或对应组件停用时隐藏分区，不挂载对应分区组件、不请求其管理 API。admin 首次读取插件目录期间显示 `settings-admin-loading`；没有任何可用系统分区时回退到插件设置 / `settings-empty`，且不请求任何管理 API。
+- admin 且存在系统分区时：users 与 audit 都可用时页头说明「管理用户、查看操作记录，并配置插件。」，仅部分可用时「查看系统状态与可用设置，并配置插件。」；系统分区仅按可用子集以固定顺序展示：系统概览（`info`）、用户管理（`users`）、操作记录（`audit`），另有「插件设置」组。活动分区优先取第一个可用系统分区，否则第一个插件分区，再无则 `null`（空态）；未知或不可用的 tab key 按同样规则回退。插件设置列表加载失败时，仅当确有可用系统分区才显示「插件设置加载失败，内置设置仍可用。」/「内置设置仍可正常使用。」与重试，否则显示仅插件设置的错误文案。
+- 非 admin 视图（以及 admin 停用或无系统分区时的 admin 视图）：页头说明「管理个人设置与插件提供的设置。」；只显示「插件设置」组，默认选中第一个插件分区；`?tab=info|users|audit` 或任何未知/隐藏 tab 回退到第一个插件分区。没有插件分区时显示 `settings-empty`（「暂无可配置的设置」/「目前没有可配置的插件设置。」），不渲染系统分区，也不发起任何管理 API 调用（`/api/users`、审计；概览内核路由同样不请求）。插件设置加载失败时显示「插件设置加载失败」/「暂时无法加载插件提供的设置，请稍后重试。」与重试。
 - 插件设置分区来自 `GET /api/ext/settings`，归入「插件设置」组；仅当父插件 active、被引用 Web 页面由同一插件注册且该页面组件启用时显示。URL 中的分区 key 为 `plugin:<pluginId>:<id>`。选中面板展示标题/描述、插件显示名、版本与包名，并以沙箱 `allow-scripts allow-same-origin allow-forms allow-popups allow-downloads`、不发送 referrer 的 iframe 嵌入被引用页面 URL；宿主只列出分区并嵌入页面，设置 UI 与持久化归插件所有。
-- 主侧栏整合：被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，仅在设置页可用且设置列表成功加载时隐藏于侧栏；首次设置请求进行中外部入口等待结果。设置加载失败或 admin 插件 / `web:system` 不可用时外部导航 fail-open（入口保持可见）。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可用，未被引用的外部页面仍在导航中；插件生命周期/组件操作或用户切换后刷新设置与扩展页面缓存。插件提供的账号设置（如「账号设置」）通过「设置 → 账号设置」进入，不新增主导航账号入口，也不新增数据库、密钥或账号迁移；插件页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）；账号设置类插件在帮助文案中指向「设置 → 账号设置」，空态使用该深链形式。
-- 概览（管理员）：`/api/health`、`/api/system/info`、`/api/system/stats` 并行请求，各自错误独立展示（部分接口未实现时该卡片给明确错误原因 + 重试，不阻塞其他信息）；`stats` 数值等宽展示，字段名兼容契约（展示后端返回的全部计数键值对，中文标签映射 + 未知键保留原名）。
-- 用户（管理员）：表格（用户名、显示名、角色、启用状态、操作：编辑/重置口令/删除）；「新建用户」弹窗：用户名、显示名、密码、角色（带角色说明）；创建/编辑校验（创建/重置密码只要求至少 6 位，不限制字符组成或最大长度）；删除与改密二次确认并命名用户；不能删除/禁用当前登录用户（按钮禁用 + 原因），最后一个管理员由后端保护，前端对 409 显示服务端原因。
-- 审计日志（管理员）：分页表格（时间、操作者、动作、对象、结果/摘要），详情可展开（JSON 折叠展示，等宽）；空态、错误重试；分页保持。
+- 主侧栏整合：被活动设置分区引用（`pluginId` 与 `pageId` 同时匹配）的外部插件页面，仅在设置页可用且设置列表成功加载时隐藏于侧栏；首次设置请求进行中外部入口等待结果。设置加载失败或设置页（settings 插件 / `web:settings`）不可用时外部导航 fail-open（入口保持可见）。直接访问 `/ext/<pluginId>/<pageId>` 与 iframe 页面仍可用，未被引用的外部页面仍在导航中；插件生命周期/组件操作或用户切换后刷新设置与扩展页面缓存。插件提供的账号设置（如「账号设置」）通过「设置 → 账号设置」进入，不新增主导航账号入口，也不新增数据库、密钥或账号迁移；插件页面可用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区（例如 `accounts` 分区）；账号设置类插件在帮助文案中指向「设置 → 账号设置」，空态使用该深链形式。
+- 概览（admin 角色且 admin 插件启用）：`/api/health`、`/api/system/info`、`/api/system/stats` 并行请求，各自错误独立展示（部分接口未实现时该卡片给明确错误原因 + 重试，不阻塞其他信息）；`stats` 数值等宽展示，字段名兼容契约（展示后端返回的全部计数键值对，中文标签映射 + 未知键保留原名）。
+- 用户（admin 角色且 `api:users` 组件启用）：表格（用户名、显示名、角色、启用状态、操作：编辑/重置口令/删除）；「新建用户」弹窗：用户名、显示名、密码、角色（带角色说明）；创建/编辑校验（创建/重置密码只要求至少 6 位，不限制字符组成或最大长度）；删除与改密二次确认并命名用户；不能删除/禁用当前登录用户（按钮禁用 + 原因），最后一个管理员由后端保护，前端对 409 显示服务端原因。
+- 审计日志（admin 角色且 `api:audits` 组件启用）：分页表格（时间、操作者、动作、对象、结果/摘要），详情可展开（JSON 折叠展示，等宽）；空态、错误重试；分页保持。
 - 概览字段若后端未提供（如 `/api/system/info` 404）显示「接口不可用」与原因，其余仍可用。
 
 ### 5.9 文件管理 `/files`
@@ -375,6 +378,12 @@
 - 在线编辑：以固定路径模式打开 `asset-editor`——完整路径只读（无文件名/路径输入，无创建/打开按钮），语言按扩展名推断，横幅「保存后立即生效 / 已发布的作业和之后的运行都会使用新文件。」；保留 SHA-256 冲突保护、冲突/重读指引、未保存关闭/Esc 确认与保存后刷新。
 - 删除：破坏性确认「删除文件「…」？」说明删除不可恢复，使用该文件的作业（包括已发布作业）下次运行可能失败而历史运行不受影响；默认焦点取消，Esc/取消不改动，危险按钮「删除文件」调用 `DELETE /api/assets/code?path=<path>` 后刷新列表。失败显示「无法删除文件」、错误详情与重试操作。
 - 节点面板整合：选择已有文件只列出用户自己的文件，带个人文案和「管理我的文件」链接（操作区与弹窗内均有）；节点上传仍为 `jobs/<basename>`（代码）或 `scripts/<basename>`（脚本）。测试运行使用操作者自己的文件；正式运行（含定时/webhook）使用作业发布人的文件。
+
+### 5.10 告警中心 `/alerts` 与批量运行 `/batch-runs`
+
+- `/alerts` 与 `/batch-runs` 为独立内置插件页面（页面目录门控见 5.8 与第 8 节）。停用 `backfill` 只隐藏 `/batch-runs`（runs/alerts/settings 仍可用）；停用 `alerts` 只隐藏 `/alerts`；`settings` 不可停用。`runs` 在其他依赖它的插件（如 `backfill`）仍启用时不可停用；在停用依赖的 Web 组件后停用 `api:alerts`/`api:backfill` 时，对应页面不可用。
+- 告警中心适配新响应字段 `lastTickAt`、`stale`、`source`、`sources`（旧响应缺省时均可选兼容）：`stale=true` 时显示警告提示 `alerts-stale`，标题「监控数据可能已过期/失联」，`lastTickAt` 存在时一并展示最近心跳时间；有数据来源时显示 `alerts-source` 与来源名称（优先 `sources[].label`）。kind 标签与色彩覆盖 watchdog 实际 kind：`slot`（档位告警，warning）、`drift`（配置漂移，warning）、`api`（接口/监控异常，danger），同时保留 `missed_schedule`（漏跑）、`run_failed`（运行失败）、`run_interrupted`（运行中断）、`node_failed`（节点失败）、`watchdog`（监控异常）；未知 kind 原样展示。
+- mock 的 `/api/plugins` 按后端顺序列出 12 个内置插件（general/nodes/assets/jobs/runs/backfill/alerts/scheduler/catalog/plugins/settings/admin），名称、描述、`requires`、`canDisable` 与组件与真实后端一致；mock 告警返回 `lastTickAt`/`stale`/`source`/`sources` 并提供新鲜度/可用性测试辅助。
 
 ## 6. 响应式与溢出
 
@@ -401,7 +410,7 @@
 
 - 所有类型集中在 `src/api/types.ts`，严格对应 `docs/api-contract.md`；`src/api/client.ts` 是唯一请求入口：`credentials: 'include'`，写请求自动附带 `x-csrf-token`（来自登录/`/api/auth/me`）；统一解析错误结构。
 - 开发：`vite.config.ts` 将 `/api` 与 `/webhook` 代理到 `http://127.0.0.1:9434`；默认端口 `5173`。
-- 路由与旧链接兼容：批量运行中心位于 `/batch-runs`（导航 `nav-backfill`、组件 `web:backfill`），旧 `/backfill` 深链重定向到 `/batch-runs` 并保留查询参数与 hash；旧 `/system` 同样重定向到 `/settings` 并保留查询参数与 hash。API 路径（`/api/backfills*`）、`Backfill*` 类型名与 `backfill-*` testid 保持不变。
+- 路由与旧链接兼容：第二波插件页面为独立内置分组：`backfill` 拥有页面 `batch-runs`（`/batch-runs`，导航 `nav-backfill`，组件 `web:batch-runs`），`alerts` 拥有页面 `alerts`（`/alerts`，导航 `nav-alerts`，组件 `web:alerts`），`settings` 拥有页面 `settings`（`/settings`，导航 `nav-settings`，组件 `web:settings`，`canDisable:false`）；`runs` 只保留 `runs`/`run-detail`，`admin` 不再有 Web 页面/`web:system`（仅 `api:users`/`api:audits`）。旧 `/backfill` 重定向到 `/batch-runs`，旧 `/system` 重定向到 `/settings`，均保留查询参数与 hash。API 路径（`/api/backfills*`）、`Backfill*` 类型名与 `backfill-*` testid 保持不变；mock 内置插件/组件元数据与真实后端 12 个内置插件契约一致。
 - 本地演示：`VITE_USE_MOCK=true pnpm --filter @epscheduler/web dev` 启用内存 mock（路由不变，顶栏显示「演示数据」；该开关为编译期常量，真实生产构建不包含 mock 代码与演示口令，动态导入的 mock 仅在开启时加载）；演示账号 `admin` / `editor` / `operator` / `viewer`，密码 `eps-demo-2026`（仅 mock 模式在登录页提示）。mock 覆盖登录、作业草稿/校验/发布/修订/启停/删除、运行（按时间推进节点与日志、停止、重试失败）、节点目录、插件解析/安装/启停/回滚/卸载及失败态、插件分组与设置分区（默认空）、个人文件管理、系统信息/用户/审计、SSE 事件模拟，用于视觉与交互审查；真实后端就绪后以真实模式联调。
 - 视觉审查启动方式：mock 模式 `VITE_USE_MOCK=true pnpm --filter @epscheduler/web dev --host 127.0.0.1 --port 5173`；真实模式 `pnpm --filter @epscheduler/web dev`（需后端在 9434 运行）。也可 `pnpm --filter @epscheduler/web build && pnpm --filter @epscheduler/web preview`（4173，同样代理 /api）。
 
@@ -411,5 +420,5 @@
 - 键盘：登录 Enter 提交；画布节点 `tabIndex=0` + Enter/Space 选中；节点面板项为按钮可 Tab + Enter 添加；属性面板提供「添加连线」表单（起点/终点/条件 + 添加按钮）作为拖拽连线替代；表单完整 Tab 顺序。
 - 语义：每页一个 `h1`；表单 label 关联；图标按钮 `aria-label`；校验错误通过 `aria-live`/旁注播报；状态徽标 `aria-label` 包含文字。
 - 对比度：正文/辅助文字 ≥4.5:1；控件描边 ≥3:1；焦点环 ≥3:1（见令牌表）。
-- 验收：`pnpm --filter @epscheduler/web typecheck`、`pnpm --filter @epscheduler/web build`、`pnpm --filter @epscheduler/web test` 通过（21 个测试文件 / 201 个用例）；主要页面在 1440/1280/1024/819 及 1152×720、1024×640 无页面级横向溢出；真实后端联调通过；独立 E2E `EPS_E2E_SKIP_BUILD=1 node tests/e2e/run-e2e.mjs` 共 36 条公开用例（全部通过；通用私有迁移演练仍需外部夹具、默认跳过）；视觉审查阻断项清零。
-- 稳定测试选择器约定：页面/弹窗关键控件带 `data-testid`（登录 `login-*`；列表 `jobs-table`、`runs-table`、`users-table`、`audits-table`、`job-row-{code}`；创建/发布/用户弹窗 `job-create-submit`、`publish-submit`、`user-submit`；插件 `plugin-card-{safeId}`、`plugin-detail-{safeId}`、`plugin-enable/disable/rollback/remove-{safeId}`、`plugin-builtin-toggle`/`plugin-builtin-content`、`plugin-group-builtin`、`plugin-third-party-empty`（第三方列表使用 `.plugin-third-party-list` 类）、`plugin-components`、`plugin-component-{componentId}`、`plugin-component-toggle-{safeId(pluginName)}-{safeId(componentId)}`、`wizard-package-input-{safeId}`、`wizard-finish`、`plugin-uninstall-ack/confirm`；编辑器 `palette-item-{typeCode}`、`flow-node-{nodeKey}`、`editor-*`、`inspector-*`、`node-config-*`、`settings-variables-section`、`settings-add-variable`、`settings-variable-row-{index}`、`settings-variable-key-{index}`、`settings-variable-type-{index}`、`settings-variable-default-{index}`、`settings-variable-no-default-{index}`、`settings-variable-required-{index}`、`settings-variable-secret-{index}`、`settings-variable-description-{index}`、`settings-variable-remove-{index}`、`settings-variables-empty`；节点文件区 `node-asset-*`、`code-asset-picker-*`、`asset-editor-*`；文件管理 `files-page`、`files-table`、`files-upload-input`、`files-search`、`files-overwrite-*`、`files-delete-*`；运行 `runs-root-only`、`run-node-{nodeKey}`、`run-stop`（终态保留 disabled）、`run-retry`、`run-log`、`run-relations`、`run-parent-link`、`run-parent-node`、`run-children`、`run-child-{jobCode}-{runSeq}`、`run-node-actions`、`run-rerun-downstream`、`run-rerun-node`、`rerun-dialog`、`rerun-params-input`、`rerun-submit`、`rerun-error`、`run-artifacts`、`run-artifact-{index}`、`run-artifact-open-{index}`、`run-artifact-rerun-{index}`；批量运行（`/batch-runs`；旧 `/backfill` 重定向）`nav-backfill`、`backfill-form`、`backfill-job-select`、`backfill-date-mode`、`backfill-date-start`、`backfill-date-end`、`backfill-date-list`、`backfill-slots`、`backfill-params`、`backfill-skip-existing`、`backfill-plan-submit`、`backfill-plan`、`backfill-start-submit`、`backfill-start-confirm`、`backfill-progress`、`backfill-cancel`、`backfill-recent`、`backfill-recent-view-{id}`；告警 `nav-alerts`、`alerts-refresh`、`alerts-unavailable`、`alerts-active`、`alerts-history`、`alert-item-{safeKey}`、`alert-ack-{safeKey}`、`alert-acked-{safeKey}`、`alert-run-link-{safeKey}`）。2 字中文按钮关闭 antd 自动空格；弹窗统一 `top:16px`、头尾固定、body 内部滚动。
+- 验收：`pnpm --filter @epscheduler/web typecheck`、`pnpm --filter @epscheduler/web build`、`pnpm --filter @epscheduler/web test` 通过（21 个测试文件 / 217 个用例）；主要页面在 1440/1280/1024/819 及 1152×720、1024×640 无页面级横向溢出；真实后端联调通过；独立 E2E `EPS_E2E_SKIP_BUILD=1 node tests/e2e/run-e2e.mjs` 共 36 条公开用例（全部通过；通用私有迁移演练仍需外部夹具、默认跳过）；视觉审查阻断项清零。
+- 稳定测试选择器约定：页面/弹窗关键控件带 `data-testid`（登录 `login-*`；列表 `jobs-table`、`runs-table`、`users-table`、`audits-table`、`job-row-{code}`；创建/发布/用户弹窗 `job-create-submit`、`publish-submit`、`user-submit`；插件 `plugin-card-{safeId}`、`plugin-detail-{safeId}`、`plugin-enable/disable/rollback/remove-{safeId}`、`plugin-builtin-toggle`/`plugin-builtin-content`、`plugin-group-builtin`、`plugin-third-party-empty`（第三方列表使用 `.plugin-third-party-list` 类）、`plugin-components`、`plugin-component-{componentId}`、`plugin-component-toggle-{safeId(pluginName)}-{safeId(componentId)}`、`wizard-package-input-{safeId}`、`wizard-finish`、`plugin-uninstall-ack/confirm`；编辑器 `palette-item-{typeCode}`、`flow-node-{nodeKey}`、`editor-*`、`inspector-*`、`node-config-*`、`settings-variables-section`、`settings-add-variable`、`settings-variable-row-{index}`、`settings-variable-key-{index}`、`settings-variable-type-{index}`、`settings-variable-default-{index}`、`settings-variable-no-default-{index}`、`settings-variable-required-{index}`、`settings-variable-secret-ref-{index}`, `settings-variable-secret-ref-error-{index}`, `settings-variable-secret-hint-{index}`, `settings-variable-clear-secret-{index}`, `settings-variable-clear-secret-default-{index}`、`settings-variable-description-{index}`、`settings-variable-remove-{index}`、`settings-variables-empty`；节点文件区 `node-asset-*`、`code-asset-picker-*`、`asset-editor-*`；文件管理 `files-page`、`files-table`、`files-upload-input`、`files-search`、`files-overwrite-*`、`files-delete-*`；运行 `runs-root-only`、`run-node-{nodeKey}`、`run-stop`（终态保留 disabled）、`run-retry`、`run-log`、`run-relations`、`run-parent-link`、`run-parent-node`、`run-children`、`run-child-{jobCode}-{runSeq}`、`run-node-actions`、`run-rerun-downstream`、`run-rerun-node`、`rerun-dialog`、`rerun-params-input`、`rerun-submit`、`rerun-error`、`run-artifacts`、`run-artifact-{index}`、`run-artifact-open-{index}`、`run-artifact-rerun-{index}`、`run-secret-ref-hint`、`run-secret-ref-error`、`run-reused-notice`、`run-node-reused-{nodeKey}`、`run-node-list-reused-{nodeKey}`、`run-rerun-of-link`、`run-rerun-of-node`；批量运行（`/batch-runs`；旧 `/backfill` 重定向）`nav-backfill`、`backfill-form`、`backfill-job-select`、`backfill-date-mode`、`backfill-date-start`、`backfill-date-end`、`backfill-date-list`、`backfill-slots`、`backfill-params`、`backfill-skip-existing`、`backfill-plan-submit`、`backfill-plan`、`backfill-start-submit`、`backfill-start-confirm`、`backfill-progress`、`backfill-cancel`、`backfill-recent`、`backfill-recent-view-{id}`；告警 `nav-alerts`、`alerts-refresh`、`alerts-unavailable`、`alerts-active`、`alerts-history`、`alert-item-{safeKey}`、`alert-ack-{safeKey}`、`alert-acked-{safeKey}`、`alert-run-link-{safeKey}`、`alerts-stale`、`alerts-source`；设置 `settings-admin-loading`、`settings-empty`、`settings-plugin-loading`、`settings-plugin-error`）。2 字中文按钮关闭 antd 自动空格；弹窗统一 `top:16px`、头尾固定、body 内部滚动。

@@ -87,6 +87,8 @@ export interface JobVariableRow {
   type: JobVariableType
   required: boolean
   secret: boolean
+  /** 密钥引用（空字符串表示不使用密钥引用）；非空时即为敏感变量且不能设默认值 */
+  secretRef: string
   description: string
   /** 是否设置默认值（false 时不写入 defaultParams） */
   hasDefault: boolean
@@ -99,6 +101,7 @@ export interface JobVariableRow {
 export interface VariableRowError {
   key?: string
   value?: string
+  secretRef?: string
 }
 
 export interface VariableValidationOptions {
@@ -139,11 +142,14 @@ export function buildVariableRows(draft: Pick<JobDraft, 'defaultParams' | 'varia
     const hasDefault = Object.prototype.hasOwnProperty.call(defaults, key) && defaults[key] !== undefined
     const value = hasDefault ? defaults[key] : undefined
     const type: JobVariableType = isVariableType(def.type) ? def.type : hasDefault ? inferVariableType(value) : 'string'
+    const secretRef = typeof def.secretRef === 'string' ? def.secretRef : ''
+    const secret = Boolean(def.secret) || secretRef !== ''
     rows.push({
       key,
       type,
       required: Boolean(def.required),
-      secret: Boolean(def.secret),
+      secret,
+      secretRef,
       description: typeof def.description === 'string' ? def.description : '',
       hasDefault,
       value: cloneVariableValue(value),
@@ -159,6 +165,7 @@ export function buildVariableRows(draft: Pick<JobDraft, 'defaultParams' | 'varia
       type: inferVariableType(value),
       required: false,
       secret: false,
+      secretRef: '',
       description: '',
       hasDefault: true,
       value: cloneVariableValue(value),
@@ -174,6 +181,7 @@ export function newVariableRow(): JobVariableRow {
     type: 'string',
     required: false,
     secret: false,
+    secretRef: '',
     description: '',
     hasDefault: true,
     value: '',
@@ -202,6 +210,7 @@ export function validateVariableRows(
   rows.forEach((row, index) => {
     const rowError: VariableRowError = {}
     const key = row.key
+    const hasSecretRef = row.secretRef !== ''
     // 仅对已声明（variableDefs 中已有或用户已编辑/新增）的行校验 key 规则；
     // 未声明的旧 defaultParams 行保持兼容（服务端也允许任意旧 key）。
     if (row.declared) {
@@ -214,14 +223,28 @@ export function validateVariableRows(
       } else if (reserved.has(key)) {
         rowError.key = `变量名「${key}」与内置变量或节点键冲突`
       }
-    }
-    if (row.hasDefault && !isValueOfVariableType(row.type, row.value)) {
+      if (row.secret && !hasSecretRef) {
+        rowError.secretRef = '敏感变量必须填写密钥引用（secretRef）'
+      } else if (hasSecretRef) {
+        const formatError = secretRefFormatError(row.secretRef)
+        if (formatError) rowError.secretRef = formatError
+        else if (row.type !== 'string') rowError.secretRef = '密钥引用变量仅支持字符串（string）类型'
+      }
+      if (row.secret || hasSecretRef) {
+        if (row.hasDefault) rowError.value = '密钥引用变量不能设置默认值'
+      } else if (row.hasDefault && !isValueOfVariableType(row.type, row.value)) {
+        rowError.value =
+          row.type === 'json'
+            ? '默认值需为合法 JSON'
+            : `默认值需为${VARIABLE_TYPE_LABEL[row.type]}类型`
+      }
+    } else if (row.hasDefault && !isValueOfVariableType(row.type, row.value)) {
       rowError.value =
         row.type === 'json'
           ? '默认值需为合法 JSON'
           : `默认值需为${VARIABLE_TYPE_LABEL[row.type]}类型`
     }
-    if (rowError.key || rowError.value) errors[index] = rowError
+    if (rowError.key || rowError.value || rowError.secretRef) errors[index] = rowError
   })
   return errors
 }
@@ -241,14 +264,18 @@ export function serializeJobVariables(rows: JobVariableRow[]): SerializedJobVari
   const variableDefs: JobVariableDef[] = []
   for (const row of rows) {
     if (row.key === '') continue
-    if (row.hasDefault) defaultParams[row.key] = cloneVariableValue(row.value)
+    const secretRef = row.secretRef
+    const secret = row.secret || secretRef !== ''
+    // 密钥引用/敏感变量绝不写入 defaultParams（即使旧草稿残留了默认值）
+    if (row.hasDefault && !secret) defaultParams[row.key] = cloneVariableValue(row.value)
     if (!row.declared) continue
     const def: JobVariableDef = {
       key: row.key,
       type: row.type,
       required: row.required,
-      secret: row.secret,
+      secret,
     }
+    if (secretRef !== '') def.secretRef = secretRef
     const description = row.description.trim()
     if (description) def.description = description
     variableDefs.push(def)
@@ -268,14 +295,46 @@ export function withJobVariableDefaults<T extends JobDraft>(draft: T): T {
   }
 }
 
-export function secretVariableKeys(defs: JobVariableDef[] | undefined | null): string[] {
-  if (!Array.isArray(defs)) return []
-  return defs
-    .filter((def) => def && def.secret === true && typeof def.key === 'string' && def.key !== '')
-    .map((def) => def.key)
+/** 密钥引用格式错误（用于前端提示）；null 表示格式合法。 */
+export function secretRefFormatError(ref: string): string | null {
+  if (ref === '') return '密钥引用不能为空'
+  if (/\s/.test(ref) || /[\x00-\x1f\x7f]/.test(ref)) return '密钥引用不能包含空白或控制字符'
+  return null
 }
 
-/** 运行弹窗预填：敏感变量的值以 `***` 显示，不裸露明文。 */
+/** 声明了 secretRef 的变量 key（按声明顺序去重）。 */
+export function secretRefVariableKeys(defs: JobVariableDef[] | undefined | null): string[] {
+  if (!Array.isArray(defs)) return []
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const def of defs) {
+    if (!def || typeof def.key !== 'string' || def.key === '') continue
+    if (typeof def.secretRef !== 'string' || def.secretRef === '') continue
+    if (seen.has(def.key)) continue
+    seen.add(def.key)
+    keys.push(def.key)
+  }
+  return keys
+}
+
+/** 所有敏感变量 key（secret=true 或带 secretRef），用于运行响应/记录掩码。 */
+export function secretVariableKeys(defs: JobVariableDef[] | undefined | null): string[] {
+  if (!Array.isArray(defs)) return []
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const def of defs) {
+    if (!def) continue
+    const hasSecretRef = typeof def.secretRef === 'string' && def.secretRef !== ''
+    if (def.secret !== true && !hasSecretRef) continue
+    if (typeof def.key !== 'string' || def.key === '') continue
+    if (seen.has(def.key)) continue
+    seen.add(def.key)
+    keys.push(def.key)
+  }
+  return keys
+}
+
+/** 运行响应/记录掩码：敏感变量（含 secretRef）存在时替换为 ***；不添加缺失 key。 */
 export function maskSecretParams(
   params: Record<string, unknown>,
   defs: JobVariableDef[] | undefined | null,
@@ -288,17 +347,65 @@ export function maskSecretParams(
   return out
 }
 
+/** 移除密钥引用变量 key（RunModal 预填/显示时不回显这些变量）。 */
+export function stripSecretRefParams(
+  params: Record<string, unknown>,
+  defs: JobVariableDef[] | undefined | null,
+): Record<string, unknown> {
+  const refKeys = new Set(secretRefVariableKeys(defs))
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (refKeys.has(key)) continue
+    out[key] = value
+  }
+  return out
+}
+
 /**
- * 运行时提交：敏感变量仍为 `***`（未修改）时省略该 key，让后端使用 defaultParams 中的值；
- * 用户手动改成的其他值按原值提交。非敏感变量全部原样提交。
+ * RunModal 默认参数预填：secretRef 变量不回显（直接移除）；仍兼容的旧 secret=true 值
+ * 显示为 ***（不暴露明文）。
+ */
+export function prepareRunParamsForDisplay(
+  params: Record<string, unknown>,
+  defs: JobVariableDef[] | undefined | null,
+): Record<string, unknown> {
+  const refKeys = new Set(secretRefVariableKeys(defs))
+  const legacySecretKeys = new Set(
+    (defs ?? [])
+      .filter((def) => def && def.secret === true && !(typeof def.secretRef === 'string' && def.secretRef !== ''))
+      .map((def) => def.key),
+  )
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (refKeys.has(key)) continue
+    out[key] = legacySecretKeys.has(key) && value !== undefined ? '***' : value
+  }
+  return out
+}
+
+/** 当前编辑的 params 里是否出现 secretRef 变量同名 key（不允许运行时覆盖）。 */
+export function findSecretRefOverrides(
+  params: Record<string, unknown>,
+  defs: JobVariableDef[] | undefined | null,
+): string[] {
+  const refKeys = secretRefVariableKeys(defs)
+  return refKeys.filter((key) => Object.prototype.hasOwnProperty.call(params, key))
+}
+
+/**
+ * 运行时提交：secretRef 变量永不提交（由服务端密钥注入，后端也会拒绝 override）；
+ * 旧 secret=true 变量仍为 *** 时省略该 key（让后端用 defaultParams 原值），手动改值则提交原值；
+ * 非敏感变量全部原样提交。
  */
 export function submitParamsWithSecretMask(
   params: Record<string, unknown>,
   defs: JobVariableDef[] | undefined | null,
 ): Record<string, unknown> {
+  const refKeys = new Set(secretRefVariableKeys(defs))
   const secretKeys = new Set(secretVariableKeys(defs))
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(params)) {
+    if (refKeys.has(key)) continue
     if (secretKeys.has(key) && value === '***') continue
     out[key] = value
   }

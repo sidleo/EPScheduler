@@ -13,9 +13,12 @@ const BUILTIN_ORDER = [
   '@epscheduler/plugin-assets',
   '@epscheduler/plugin-jobs',
   '@epscheduler/plugin-runs',
+  '@epscheduler/plugin-backfill',
+  '@epscheduler/plugin-alerts',
   '@epscheduler/plugin-scheduler',
   '@epscheduler/plugin-catalog',
   '@epscheduler/plugin-plugins',
+  '@epscheduler/plugin-settings',
   '@epscheduler/plugin-admin',
 ] as const
 
@@ -38,7 +41,7 @@ async function restoreAll(request: APIRequestContext, token: string): Promise<vo
     }
   }
   for (const name of BUILTIN_ORDER) {
-    if (name === '@epscheduler/plugin-general' || name === '@epscheduler/plugin-nodes' || name === '@epscheduler/plugin-plugins') continue
+    if (name === '@epscheduler/plugin-general' || name === '@epscheduler/plugin-nodes' || name === '@epscheduler/plugin-plugins' || name === '@epscheduler/plugin-settings') continue
     const listRes = await request.get('/api/plugins', { headers: bearer(token) })
     const entry = (await listRes.json()).items.find((p: any) => p.name === name)
     if (entry && !entry.enabled) await request.post('/api/plugins/enable', { headers: bearer(token), data: { name } })
@@ -69,13 +72,13 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       await uiLogin(page)
       await page.goto('/plugins')
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       const builtinGroup = page.getByTestId('plugin-group-builtin')
       const builtinToggle = page.getByTestId('plugin-builtin-toggle')
       await expect(builtinGroup).toBeVisible()
       await expect(builtinToggle, '单一内置插件折叠按钮').toBeVisible()
       await expect(builtinToggle).toContainText('内置插件')
-      await expect(builtinToggle).toContainText('9 个')
+      await expect(builtinToggle).toContainText('12 个')
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(builtinToggle).toHaveAttribute('aria-controls', 'plugin-builtin-content')
       await expect(page.getByTestId('plugin-builtin-content'), '折叠时内置内容不在 DOM').toHaveCount(0)
@@ -98,11 +101,12 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       await builtinToggle.click()
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'true')
       await expect(page.getByTestId('plugin-builtin-content')).toBeVisible()
-      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(9)
+      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(12)
       for (const pkg of [
         '@epscheduler/plugin-general', '@epscheduler/plugin-nodes', '@epscheduler/plugin-assets',
-        '@epscheduler/plugin-jobs', '@epscheduler/plugin-runs', '@epscheduler/plugin-scheduler',
-        '@epscheduler/plugin-catalog', '@epscheduler/plugin-plugins', '@epscheduler/plugin-admin',
+        '@epscheduler/plugin-jobs', '@epscheduler/plugin-runs', '@epscheduler/plugin-backfill',
+        '@epscheduler/plugin-alerts', '@epscheduler/plugin-scheduler', '@epscheduler/plugin-catalog',
+        '@epscheduler/plugin-plugins', '@epscheduler/plugin-settings', '@epscheduler/plugin-admin',
       ]) {
         await expect(page.getByTestId(`plugin-card-${safeId(pkg)}`), `${pkg} 行应可见`).toBeVisible()
       }
@@ -125,7 +129,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
 
       // expandBuiltinPlugins helper → 9 行
       await expandBuiltinPlugins(page)
-      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(9)
+      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(12)
       // 刷新后恢复折叠（不持久化）
       await page.reload()
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
@@ -139,7 +143,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       const installed = await installExtensionFixture(ac, fixture)
       expect([200, 201], JSON.stringify(installed.body)).toContain(installed.status)
       await page.reload()
-      await expect(page.locator('.section-meta')).toContainText('共 10 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 13 个插件（内置 12 个）')
       await expect(page.getByTestId('plugin-builtin-toggle')).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('plugin-group-third-party')).toHaveCount(0)
       await expect(page.getByTestId('plugin-third-party-empty')).toHaveCount(0)
@@ -154,7 +158,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       expect((await request.post('/api/plugins/remove', { headers: bearer(token), data: { name: '@fixture/plugin-demo' } })).status()).toBe(204)
       fixture = undefined
       await page.reload()
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       await expect(page.getByTestId('plugin-third-party-empty')).toBeVisible({ timeout: 10_000 })
       await expect(page.getByTestId('plugin-third-party-empty')).toContainText('还没有安装其他插件')
       await expect(page.getByTestId('plugin-group-third-party')).toHaveCount(0)
@@ -255,30 +259,28 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
       await expect(viewerPage.getByTestId('system-tab-users')).toHaveCount(0)
       await expect(viewerPage.getByTestId('user-create')).toHaveCount(0)
 
-      // web:system 组件禁用（admin）：nav-settings 消失，/settings 兜底 /jobs；恢复
-      const disSys = await request.post('/api/plugins/components/disable', {
-        headers: bearer(token), data: { name: '@epscheduler/plugin-admin', component: 'web:system' },
+      // 设置页独立于 admin：停用 admin 插件后 nav-settings 保留，admin 内置分区消失显示空态；恢复后回来
+      const disAdmin = await request.post('/api/plugins/disable', {
+        headers: bearer(token), data: { name: '@epscheduler/plugin-admin' },
       })
-      expect(disSys.status(), await disSys.text()).toBe(200)
+      expect(disAdmin.status(), await disAdmin.text()).toBe(200)
       disabledSys = true
       await page.goto('/settings')
-      await expect(page).toHaveURL(/\/jobs$/, { timeout: 10_000 })
-      await expect(page.getByTestId('jobs-table')).toBeVisible({ timeout: 10_000 })
-      await expect(page.getByTestId('nav-settings')).toHaveCount(0)
-      // 设置页不可用时 viewer 同样无 nav-settings、/settings 兜底 /jobs
+      await expect(page).toHaveURL(/\/settings$/, { timeout: 10_000 })
+      await expect(page.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByTestId('system-tab-info')).toHaveCount(0)
+      await expect(page.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
       await viewerPage.goto('/settings')
-      await expect(viewerPage).toHaveURL(/\/jobs$/, { timeout: 10_000 })
-      await expect(viewerPage.getByTestId('jobs-table')).toBeVisible({ timeout: 10_000 })
-      await expect(viewerPage.getByTestId('nav-settings')).toHaveCount(0)
-      expect((await request.post('/api/plugins/components/enable', {
-        headers: bearer(token), data: { name: '@epscheduler/plugin-admin', component: 'web:system' },
+      await expect(viewerPage).toHaveURL(/\/settings$/, { timeout: 10_000 })
+      await expect(viewerPage.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
+      await expect(viewerPage.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
+      expect((await request.post('/api/plugins/enable', {
+        headers: bearer(token), data: { name: '@epscheduler/plugin-admin' },
       })).status()).toBe(200)
       disabledSys = false
-      // 通过外部 API 重新启用组件不会触发前端 cache 失效；整页导航后应恢复 nav-settings/设置页
       await page.goto('/settings')
       await expect(page.getByTestId('system-tab-info')).toBeVisible({ timeout: 10_000 })
       await expect(page.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
-      // viewer 恢复：设置页空态与 nav-settings 回来
       await viewerPage.goto('/settings')
       await expect(viewerPage.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
       await expect(viewerPage.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
@@ -295,7 +297,7 @@ test.describe('插件分组折叠 + 设置页 + 插件设置分区', () => {
     } finally {
       if (disabledSys) {
         try {
-          await request.post('/api/plugins/components/enable', { headers: bearer(token), data: { name: '@epscheduler/plugin-admin', component: 'web:system' } })
+          await request.post('/api/plugins/enable', { headers: bearer(token), data: { name: '@epscheduler/plugin-admin' } })
         } catch { /* ignore */ }
       }
       await viewerCtx.close()

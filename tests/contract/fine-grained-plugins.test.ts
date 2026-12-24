@@ -38,6 +38,9 @@ const NODES = '@epscheduler/plugin-nodes'
 const ASSETS = '@epscheduler/plugin-assets'
 const JOBS = '@epscheduler/plugin-jobs'
 const RUNS = '@epscheduler/plugin-runs'
+const BACKFILL = '@epscheduler/plugin-backfill'
+const ALERTS = '@epscheduler/plugin-alerts'
+const SETTINGS = '@epscheduler/plugin-settings'
 const SCHEDULER = '@epscheduler/plugin-scheduler'
 const CATALOG = '@epscheduler/plugin-catalog'
 const PLUGINS = '@epscheduler/plugin-plugins'
@@ -66,7 +69,7 @@ async function setEnabled(client: ApiClient, name: string, enabled: boolean): Pr
 }
 
 async function restoreBuiltins(client: ApiClient): Promise<void> {
-  for (const name of [NODES, ASSETS, JOBS, RUNS, SCHEDULER, CATALOG, PLUGINS, ADMIN]) {
+  for (const name of [NODES, ASSETS, JOBS, RUNS, BACKFILL, ALERTS, SCHEDULER, CATALOG, PLUGINS, SETTINGS, ADMIN]) {
     try {
       const entry = await pluginByName(name, client)
       if (entry && entry.canDisable && !entry.enabled) await setEnabled(client, name, true)
@@ -76,8 +79,8 @@ async function restoreBuiltins(client: ApiClient): Promise<void> {
   }
 }
 
-describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () => {
-  it('目录/字段/requires：9 内置顺序 general→nodes→assets→jobs→runs→scheduler→catalog→plugins→admin，无 workspace；GET /api/plugins 四角色 read+匿名 401+写 admin；canDisable/rollback/remove/同名拒绝', async () => {
+describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', () => {
+  it('目录/字段/requires：12 内置顺序 general→nodes→assets→jobs→runs→backfill→alerts→scheduler→catalog→plugins→settings→admin，无 workspace；GET /api/plugins 四角色 read+匿名 401+写 admin；canDisable/rollback/remove/同名拒绝', async () => {
     const viewer = await createAccount(admin(), 'viewer')
     const operator = await createAccount(admin(), 'operator')
     const editor = await createAccount(admin(), 'editor')
@@ -87,7 +90,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
     for (const [label, client] of [['admin', admin()], ['viewer', viewer.client], ['operator', operator.client], ['editor', editor.client]] as const) {
       const res = await client.get('/api/plugins')
       expect(res.status, `${label} GET /api/plugins：${describeResponse(res)}`).toBe(200)
-      expect(res.body.items.slice(0, BUILTIN_COUNT).map((p: any) => p.name), `${label} 9 内置顺序`).toEqual(BUILTIN_NAMES)
+      expect(res.body.items.slice(0, BUILTIN_COUNT).map((p: any) => p.name), `${label} 12 内置顺序`).toEqual(BUILTIN_NAMES)
       expect(res.body.items.find((p: any) => p.name === '@epscheduler/plugin-workspace'), 'workspace 已移除').toBeFalsy()
       for (const spec of BUILTIN_SPECS) {
         const entry = res.body.items.find((p: any) => p.name === spec.name)
@@ -138,8 +141,8 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       }
     }
 
-    // canDisable:false 只读内置（general/nodes/plugins）：enable/disable/rollback/remove 均 409 builtin_readonly
-    for (const name of [GENERAL, NODES, PLUGINS]) {
+    // canDisable:false 只读内置（general/nodes/plugins/settings）：enable/disable/rollback/remove 均 409 builtin_readonly
+    for (const name of [GENERAL, NODES, PLUGINS, SETTINGS]) {
       for (const [path, body] of [
         ['/api/plugins/enable', { name }],
         ['/api/plugins/disable', { name }],
@@ -152,7 +155,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       }
     }
     // 可停用内置的 rollback/remove 仍 409 builtin_readonly（不改变启用状态）
-    for (const name of [ADMIN, ASSETS, JOBS, RUNS, SCHEDULER, CATALOG]) {
+    for (const name of [ADMIN, ASSETS, JOBS, RUNS, BACKFILL, ALERTS, SCHEDULER, CATALOG]) {
       for (const [path, body] of [
         ['/api/plugins/rollback', { name, version: '1.0.0' }],
         ['/api/plugins/remove', { name }],
@@ -211,14 +214,15 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect((await pluginByName(ASSETS)).enabled).toBe(true)
       expect((await pluginByName(SCHEDULER)).enabled).toBe(true)
 
-      // 按依赖链停用：scheduler → runs → jobs → assets
+      // 按依赖链停用：scheduler → backfill → runs → jobs → assets
       expect((await setEnabled(admin(), SCHEDULER, false)).status).toBe(200)
       changed = true
+      expect((await setEnabled(admin(), BACKFILL, false)).status).toBe(200)
       expect((await setEnabled(admin(), RUNS, false)).status).toBe(200)
       expect((await setEnabled(admin(), JOBS, false)).status).toBe(200)
       expect((await pluginByName(JOBS)).status).toBe('disabled')
       expect((await pluginByName(JOBS)).enabled).toBe(false)
-      expect((await admin().get('/api/system/info')).body.plugins).toBe(6)
+      expect((await admin().get('/api/system/info')).body.plugins).toBe(8)
       // 业务路由：jobs/runs 组 404；assets/catalog/nodes 仍可用
       for (const [method, path, body] of [
         ['GET', '/api/jobs', undefined],
@@ -275,7 +279,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect((await viewer.client.get('/api/ext/ui')).status).toBe(200)
       const info = await admin().get('/api/system/info')
       expect(info.status, describeResponse(info)).toBe(200)
-      expect(info.body.plugins, '9 - scheduler/runs/jobs/assets/catalog = 4（general/nodes/plugins/admin）').toBe(4)
+      expect(info.body.plugins, '12 - scheduler/backfill/runs/jobs/assets/catalog = 6（general/nodes/alerts/plugins/settings/admin）').toBe(6)
       expect((await admin().get('/api/system/stats')).body.plugins).toBe(0)
       expect((await admin().get('/api/users')).status).toBe(200)
       expect((await admin().get('/api/system/audits')).status).toBe(200)
@@ -289,6 +293,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect((await viewer.client.get('/api/jobs')).status).toBe(200)
       expect((await setEnabled(admin(), RUNS, true)).status).toBe(200)
       expect((await viewer.client.get('/api/runs')).status).toBe(200)
+      expect((await setEnabled(admin(), BACKFILL, true)).status).toBe(200)
       expect((await setEnabled(admin(), SCHEDULER, true)).status).toBe(200)
       changed = false
       expect((await admin().get('/api/system/info')).body.plugins).toBe(BUILTIN_COUNT)
@@ -313,14 +318,14 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       inst = await startInstance({ dataDir: dir, env: {} })
       let ac = new ApiClient(inst.baseUrl)
       await ac.loginAdmin('cookie')
-      // 默认全部 active 9
+      // 默认全部 active 12
       expect((await ac.get('/api/plugins')).body.items.slice(0, BUILTIN_COUNT).map((p: any) => p.name)).toEqual(BUILTIN_NAMES)
-      // 停用链 scheduler→runs→jobs→assets + catalog + admin（保留 general/nodes/plugins）
-      for (const name of [SCHEDULER, RUNS, JOBS, ASSETS, CATALOG, ADMIN]) {
+      // 停用链 scheduler→backfill→runs→jobs→assets + catalog + admin（保留 general/nodes/alerts/plugins/settings）
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS, ASSETS, CATALOG, ADMIN]) {
         const res = await setEnabled(ac, name, false)
         expect(res.status, `停用 ${name}：${describeResponse(res)}`).toBe(200)
       }
-      expect((await ac.get('/api/system/info')).body.plugins).toBe(3)
+      expect((await ac.get('/api/system/info')).body.plugins).toBe(5)
       expect((await ac.get('/api/system/stats')).body.plugins).toBe(0)
       await inst.stop()
       inst = undefined
@@ -336,7 +341,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
           expect(cols.sort()).toEqual(['enabled', 'name', 'updated_at'])
           const rows = db.prepare('SELECT name, enabled FROM builtin_plugin_state').all() as any[]
           const stateMap = new Map(rows.map((r: any) => [String(r.name), Number(r.enabled)]))
-          for (const name of [SCHEDULER, RUNS, JOBS, ASSETS, CATALOG, ADMIN]) {
+          for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS, ASSETS, CATALOG, ADMIN]) {
             expect(stateMap.get(name), `builtin_plugin_state ${name}=0`).toBe(0)
           }
           // 不写内置行到 plugins/plugin_versions
@@ -355,10 +360,10 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       await ac.loginAdmin('cookie')
       const items = (await ac.get('/api/plugins')).body.items
       for (const name of BUILTIN_NAMES) {
-        const expectedEnabled = !( [SCHEDULER, RUNS, JOBS, ASSETS, CATALOG, ADMIN] as string[]).includes(name)
+        const expectedEnabled = !( [SCHEDULER, BACKFILL, RUNS, JOBS, ASSETS, CATALOG, ADMIN] as string[]).includes(name)
         expect(items.find((p: any) => p.name === name), `${name} 重启后状态`).toMatchObject({ enabled: expectedEnabled, status: expectedEnabled ? 'active' : 'disabled' })
       }
-      expect((await ac.get('/api/system/info')).body.plugins).toBe(3)
+      expect((await ac.get('/api/system/info')).body.plugins).toBe(5)
       expect((await ac.get('/api/jobs')).status).toBe(404)
       expect((await ac.get('/api/runs')).status).toBe(404)
       expect((await ac.get('/api/nodetypes')).status).toBe(404)
@@ -372,7 +377,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expectErr(await setEnabled(ac, JOBS, true), 409, 'plugin.dependency_unavailable', '重启后缺 assets 启用 jobs')
       // 按序重新启用并确认状态落库
       // jobs 的 web:job-editor 启用组件 requires api:catalog，因此先启用 catalog 再启用 jobs
-      for (const name of [ASSETS, CATALOG, JOBS, RUNS, SCHEDULER, ADMIN]) {
+      for (const name of [ASSETS, CATALOG, JOBS, RUNS, BACKFILL, SCHEDULER, ADMIN]) {
         expect((await setEnabled(ac, name, true)).status, `启用 ${name}`).toBe(200)
       }
       expect((await ac.get('/api/jobs')).status).toBe(200)
@@ -459,8 +464,8 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect(rmFailed.status, `移除失败的替换插件记录：${describeResponse(rmFailed)}`).toBe(204)
       expect((await listPlugins(ac)).map((p: any) => p.name)).toEqual(BUILTIN_NAMES)
 
-      // 停用依赖链 scheduler→runs→jobs，内置 jobs 释放 id
-      for (const name of [SCHEDULER, RUNS, JOBS]) {
+      // 停用依赖链 scheduler→backfill→runs→jobs，内置 jobs 释放 id
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS]) {
         expect((await setEnabled(ac, name, false)).status, `停用 ${name}`).toBe(200)
       }
       expect((await ac.get('/api/jobs')).status).toBe(404)
@@ -503,6 +508,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect(itemsAfterRestart.find((p: any) => p.name === fixture.pluginName)).toMatchObject({ enabled: true, status: 'active' })
       expect((await pluginByName(SCHEDULER, ac)).enabled).toBe(false)
       expect((await pluginByName(RUNS, ac)).enabled).toBe(false)
+      expect((await pluginByName(BACKFILL, ac)).enabled).toBe(false)
       expect((await pluginByName(ASSETS, ac)).enabled).toBe(true)
       expect((await ac.get('/api/ext/ui')).body.items.map((p: any) => `${p.pluginId}:${p.id}`).sort()).toEqual(['jobs:home', 'jobs:second'])
       expect((await ac.get('/api/ext/api/jobs/ping')).status).toBe(200)
@@ -518,6 +524,7 @@ describe('细粒度内置插件（9 个）与依赖启停/持久化/替换', () 
       expect((await ac.get('/api/jobs')).status).toBe(200)
       expect((await setEnabled(ac, RUNS, true)).status).toBe(200)
       expect((await ac.get('/api/runs')).status).toBe(200)
+      expect((await setEnabled(ac, BACKFILL, true)).status).toBe(200)
       expect((await setEnabled(ac, SCHEDULER, true)).status).toBe(200)
       const rm = await ac.post('/api/plugins/remove', { name: fixture.pluginName })
       expect(rm.status, `卸载外部替换插件：${describeResponse(rm)}`).toBe(204)

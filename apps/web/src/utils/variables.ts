@@ -11,6 +11,8 @@ export interface VariableOption {
   description?: string
   required?: boolean
   secret?: boolean
+  /** 密钥引用名（敏感变量由服务端 secrets 注入；不携带/展示值） */
+  secretRef?: string
   hasDefault?: boolean
 }
 
@@ -131,7 +133,10 @@ export function buildVariableGroups(
     const key = def.key
     if (!isValidVariableKey(key) || !SAFE_SEGMENT.test(key) || seenParamKeys.has(key)) continue
     seenParamKeys.add(key)
-    const hasDefault = Object.prototype.hasOwnProperty.call(defaults, key) && defaults[key] !== undefined
+    const secretRef = typeof def.secretRef === 'string' && def.secretRef !== '' ? def.secretRef : undefined
+    const secret = def.secret === true || secretRef !== undefined
+    const hasDefault =
+      !secret && Object.prototype.hasOwnProperty.call(defaults, key) && defaults[key] !== undefined
     const value = defaults[key]
     const type: JobVariableType =
       def.type === 'string' || def.type === 'number' || def.type === 'boolean' || def.type === 'json'
@@ -139,7 +144,6 @@ export function buildVariableGroups(
         : hasDefault
           ? inferVariableType(value)
           : 'string'
-    const secret = def.secret === true
     const description = typeof def.description === 'string' && def.description.trim() ? def.description.trim() : undefined
     paramOptions.push({
       ref: `params.${key}`,
@@ -148,12 +152,15 @@ export function buildVariableGroups(
       ...(description ? { description } : {}),
       required: def.required === true,
       secret,
+      ...(secretRef ? { secretRef } : {}),
       hasDefault,
-      hint: hasDefault
-        ? secret
-          ? '已设置默认值（敏感值不显示）'
-          : `默认值：${previewVariableDefault(value)}`
-        : '无默认值，运行时传入',
+      hint: secret
+        ? secretRef
+          ? `密钥引用：${secretRef}`
+          : '敏感变量（未配置密钥引用）'
+        : hasDefault
+          ? `默认值：${previewVariableDefault(value)}`
+          : '无默认值，运行时传入',
     })
   }
 

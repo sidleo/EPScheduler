@@ -23,6 +23,7 @@ import type {
   User,
   Role,
   AlertAck,
+  AlertProvider,
   AlertsResponse,
 } from './contract.js'
 import type { PluginExtensionsService } from './extensions.js'
@@ -268,12 +269,28 @@ export interface BackfillRecord {
 }
 
 /** In-memory backfill manager served as optional `ctx.backfill` (last 50 records kept). */
+/** Alert provider registry and aggregate read/ack service served as optional `ctx.alerts`. */
+export interface AlertsService {
+  /** Register an alert provider; returns an idempotent disposer that removes it. */
+  registerProvider(provider: AlertProvider): () => void
+  /** Aggregate read across all providers (or a single provider when `options.provider` is given). */
+  read(options?: { provider?: string }): Promise<AlertsResponse>
+  /** Acknowledge an alert key using the selected provider's ack() or the default acks.json writer. */
+  ack(key: string, by: string, options?: { provider?: string }): Promise<AlertAck>
+  /** Staleness threshold in milliseconds (default 180000, configurable via env/config). */
+  readonly staleAfterMs: number
+}
+
 export interface BackfillService {
   plan(jobCode: string, input: BackfillRequest): BackfillPlan
   create(jobCode: string, input: BackfillRequest, actor: string): Promise<BackfillRecord>
   list(): BackfillRecord[]
   get(id: string): BackfillRecord | undefined
   cancel(id: string, actor: string): Promise<BackfillRecord>
+  /** Request cancellation of every running batch and wait briefly for loops to settle. */
+  cancelAll?(): Promise<void>
+  /** Permanently shut this manager down (plugin unload); rejects new batches and cancels running ones. */
+  dispose?(waitMs?: number): Promise<void>
 }
 
 export interface RunListQuery {
@@ -435,6 +452,7 @@ export interface CoreServices {
   extensions: PluginExtensionsService
   /** Optional in-memory backfill manager (provided by the built-in runs plugin). */
   backfill?: BackfillService
+  alerts?: AlertsService
 }
 
 export type { AssetsService, NodeDefinition, NodeRegistryService, NodeTypeInfo, ProcessService, SecretsService, PluginPin }

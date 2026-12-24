@@ -107,21 +107,27 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
   it('lists the built-in general plugin first with full metadata and no DB rows', async () => {
     const res = await api(server.url, admin.token, 'GET', '/api/plugins')
     expect(res.status).toBe(200)
-    expect(res.body.items).toHaveLength(9)
+    expect(res.body.items).toHaveLength(12)
     expect(res.body.items.map((p: any) => p.name)).toEqual([
       '@epscheduler/plugin-general',
       '@epscheduler/plugin-nodes',
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
     ])
     expect(res.body.items[0]).toMatchObject({ builtin: true, canDisable: false, requires: [] })
     expect(res.body.items[1]).toMatchObject({ name: '@epscheduler/plugin-nodes', builtin: true, canDisable: false, requires: [] })
-    expect(res.body.items[5]).toMatchObject({ name: '@epscheduler/plugin-scheduler', requires: ['jobs', 'runs'] })
+    expect(res.body.items[7]).toMatchObject({ name: '@epscheduler/plugin-scheduler', requires: ['jobs', 'runs'] })
+    expect(res.body.items[5]).toMatchObject({ name: '@epscheduler/plugin-backfill', requires: ['jobs', 'runs'] })
+    expect(res.body.items[6]).toMatchObject({ name: '@epscheduler/plugin-alerts', requires: [] })
+    expect(res.body.items[10]).toMatchObject({ name: '@epscheduler/plugin-settings', canDisable: false, requires: [], components: [{ id: 'web:settings', type: 'web', label: '设置', enabled: true, canDisable: false, requires: [] }] })
     const info = res.body.items[0]
     expect(info).toMatchObject({
       name: BUILTIN,
@@ -219,9 +225,12 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
       '@builtin-test/ext',
     ])
@@ -272,9 +281,12 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
     ])
     expect(server.ctx.db.all('SELECT name FROM plugins')).toEqual([])
@@ -316,7 +328,7 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
 
     // The built-in entry and node catalog are unchanged; nothing reserved was written to the DB.
     const list = await api(server.url, admin.token, 'GET', '/api/plugins')
-    expect(list.body.items).toHaveLength(9)
+    expect(list.body.items).toHaveLength(12)
     expect(list.body.items[0]).toMatchObject({ name: BUILTIN, version: BUILTIN_GENERAL_VERSION, builtin: true, canDisable: false, enabled: true, status: 'active' })
     expect(server.ctx.db.all('SELECT name FROM plugins')).toEqual([])
     expect(server.ctx.db.all('SELECT name FROM plugin_versions')).toEqual([])
@@ -373,9 +385,12 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
       '@test/extra-builtin',
     ])
@@ -409,9 +424,12 @@ describe('built-in plugins: listing, metadata and read-only protection', () => {
         '@epscheduler/plugin-assets',
         '@epscheduler/plugin-jobs',
         '@epscheduler/plugin-runs',
+        '@epscheduler/plugin-backfill',
+        '@epscheduler/plugin-alerts',
         '@epscheduler/plugin-scheduler',
         '@epscheduler/plugin-catalog',
         '@epscheduler/plugin-plugins',
+        '@epscheduler/plugin-settings',
         '@epscheduler/plugin-admin',
       ])
       expect(res.body.items.find((p: any) => p.name === '@epscheduler/plugin-admin')).toMatchObject({ builtin: true, canDisable: true, enabled: true, status: 'active' })

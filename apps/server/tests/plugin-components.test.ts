@@ -204,6 +204,17 @@ describe('plugin component metadata, toggles, gates and persistence', () => {
         { id: 'web:runs', type: 'web', label: '运行历史', enabled: true, canDisable: true, requires: ['api:runs'] },
         { id: 'api:runs', type: 'api', label: 'API runs', enabled: true, canDisable: true, requires: [] },
       ])
+      expect(compsOf(byName.get('@epscheduler/plugin-backfill')!)).toEqual([
+        { id: 'web:batch-runs', type: 'web', label: '批量运行', enabled: true, canDisable: true, requires: ['api:backfill'] },
+        { id: 'api:backfill', type: 'api', label: 'API backfill', enabled: true, canDisable: true, requires: [] },
+      ])
+      expect(compsOf(byName.get('@epscheduler/plugin-alerts')!)).toEqual([
+        { id: 'web:alerts', type: 'web', label: '告警中心', enabled: true, canDisable: true, requires: ['api:alerts'] },
+        { id: 'api:alerts', type: 'api', label: 'API alerts', enabled: true, canDisable: true, requires: [] },
+      ])
+      expect(compsOf(byName.get('@epscheduler/plugin-settings')!)).toEqual([
+        { id: 'web:settings', type: 'web', label: '设置', enabled: true, canDisable: false, requires: [] },
+      ])
       expect(compsOf(byName.get('@epscheduler/plugin-catalog')!)).toEqual([
         { id: 'web:catalog', type: 'web', label: '节点目录', enabled: true, canDisable: true, requires: ['api:catalog'] },
         { id: 'api:catalog', type: 'api', label: 'API catalog', enabled: true, canDisable: true, requires: [] },
@@ -212,7 +223,6 @@ describe('plugin component metadata, toggles, gates and persistence', () => {
         { id: 'web:plugins', type: 'web', label: '插件管理', enabled: true, canDisable: false, requires: [] },
       ])
       expect(compsOf(byName.get('@epscheduler/plugin-admin')!)).toEqual([
-        { id: 'web:system', type: 'web', label: '系统管理', enabled: true, canDisable: true, requires: ['api:audits', 'api:users'] },
         { id: 'api:audits', type: 'api', label: 'API audits', enabled: true, canDisable: true, requires: [] },
         { id: 'api:users', type: 'api', label: 'API users', enabled: true, canDisable: true, requires: [] },
       ])
@@ -302,7 +312,7 @@ describe('component API, gating, errors and persistence', () => {
       expect(readonlyEnable.body.components.find((c: any) => c.id === 'web:plugins')).toMatchObject({ enabled: true, canDisable: false })
       // Disabled parent plugin rejects toggles with plugin.disabled (before component lookup).
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: '@epscheduler/plugin-admin' })).status).toBe(200)
-      const disabledParent = await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'web:system' })
+      const disabledParent = await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'api:users' })
       expect(disabledParent.status).toBe(409)
       expect(disabledParent.body.error.code).toBe('plugin.disabled')
       const disabledParentUnknown = await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'api:nope' })
@@ -449,17 +459,17 @@ describe('component API, gating, errors and persistence', () => {
       expect((await api(server.url, admin.token, 'GET', '/api/jobs')).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: '@epscheduler/plugin-jobs', component: 'web:jobs' })).status).toBe(200)
 
-      // Admin component gates: web:system requires api:users + api:audits; disable the page before gating APIs.
-      const blockedUsers = await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'api:users' })
-      expect(blockedUsers.status).toBe(409)
-      expect(blockedUsers.body.error.code).toBe('plugin.component_required_by')
-      expect(blockedUsers.body.error.details.dependents).toEqual([{ plugin: '@epscheduler/plugin-admin', component: 'web:system' }])
-      expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'web:system' })).status).toBe(200)
+      // Admin APIs are independently gateable; admin no longer has a web:system component and settings stay decoupled.
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'api:users' })).status).toBe(200)
       expect((await api(server.url, admin.token, 'GET', '/api/users')).status).toBe(404)
       expect((await api(server.url, admin.token, 'GET', '/api/system/audits')).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-admin', component: 'api:audits' })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'GET', '/api/system/audits')).status).toBe(404)
+      const settingsComponent = (await api(server.url, admin.token, 'GET', '/api/plugins')).body.items
+        .find((p: any) => p.name === '@epscheduler/plugin-settings')?.components.find((c: any) => c.id === 'web:settings')
+      expect(settingsComponent).toMatchObject({ enabled: true, canDisable: false })
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: '@epscheduler/plugin-admin', component: 'api:users' })).status).toBe(200)
-      expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: '@epscheduler/plugin-admin', component: 'web:system' })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/components/enable', { name: '@epscheduler/plugin-admin', component: 'api:audits' })).status).toBe(200)
       expect((await api(server.url, admin.token, 'GET', '/api/users')).status).toBe(200)
       // Catalog component gate: web:catalog and jobs web:job-editor require api:catalog.
       const blockedCatalog = await api(server.url, admin.token, 'POST', '/api/plugins/components/disable', { name: '@epscheduler/plugin-catalog', component: 'api:catalog' })
@@ -535,7 +545,6 @@ describe('component API, gating, errors and persistence', () => {
         ['@epscheduler/plugin-jobs', 'web:job-editor'],
         ['@epscheduler/plugin-jobs', 'web:jobs'],
         ['@epscheduler/plugin-jobs', 'api:jobs'],
-        ['@epscheduler/plugin-admin', 'web:system'],
       ] as const) {
         const res = await api(first.url, a.token, 'POST', '/api/plugins/components/disable', { name, component })
         expect(res.status, `${name} ${component}: ${JSON.stringify(res.body)}`).toBe(200)
@@ -562,7 +571,6 @@ describe('component API, gating, errors and persistence', () => {
       expect(byName.get('@epscheduler/plugin-jobs')!.components.find((c: any) => c.id === 'api:jobs')).toMatchObject({ enabled: false })
       expect(byName.get('@epscheduler/plugin-jobs')!.components.find((c: any) => c.id === 'web:jobs')).toMatchObject({ enabled: false })
       expect(byName.get('@epscheduler/plugin-jobs')!.components.find((c: any) => c.id === 'web:job-editor')).toMatchObject({ enabled: false })
-      expect(byName.get('@epscheduler/plugin-admin')!.components.find((c: any) => c.id === 'web:system')).toMatchObject({ enabled: false })
       // Gates active after restart.
       expect((await api(second.url, b.token, 'GET', '/api/jobs')).status).toBe(404)
       expect((await api(second.url, b.token, 'GET', '/api/nodetypes/general.noop')).status).toBe(404)
@@ -581,7 +589,6 @@ describe('component API, gating, errors and persistence', () => {
         [ACME, 'web:accounts'],
         [ACME, 'cli:ping'],
         ['@epscheduler/plugin-general', 'node:general.noop'],
-        ['@epscheduler/plugin-admin', 'web:system'],
       ] as const) {
         const res = await api(second.url, b.token, 'POST', '/api/plugins/components/enable', { name, component })
         expect(res.status, `${name} ${component}`).toBe(200)

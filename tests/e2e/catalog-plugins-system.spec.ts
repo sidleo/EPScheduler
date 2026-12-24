@@ -26,9 +26,12 @@ const FINE_BUILTINS = [
   '@epscheduler/plugin-assets',
   '@epscheduler/plugin-jobs',
   '@epscheduler/plugin-runs',
+  '@epscheduler/plugin-backfill',
+  '@epscheduler/plugin-alerts',
   '@epscheduler/plugin-scheduler',
   '@epscheduler/plugin-catalog',
   '@epscheduler/plugin-plugins',
+  '@epscheduler/plugin-settings',
   '@epscheduler/plugin-admin',
 ] as const
 const REPLACE_JOBS_PKG = '@fixture/plugin-jobs'
@@ -55,6 +58,8 @@ async function restoreFineBuiltins(request: any, token: string): Promise<void> {
     '@epscheduler/plugin-assets',
     '@epscheduler/plugin-jobs',
     '@epscheduler/plugin-runs',
+    '@epscheduler/plugin-backfill',
+    '@epscheduler/plugin-alerts',
     '@epscheduler/plugin-scheduler',
     '@epscheduler/plugin-catalog',
     '@epscheduler/plugin-admin',
@@ -267,7 +272,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await expect(page.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
       await page.getByTestId('nav-plugins').click()
       await expect(page).toHaveURL(/\/plugins$/)
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       await expandBuiltinPlugins(page)
       const row = page.getByTestId(`plugin-card-${adminId}`)
       await expect(row).toBeVisible({ timeout: 10_000 })
@@ -276,7 +281,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await expect(row).toContainText('内置')
       await expect(row).toContainText('1.0.0')
       await expect(row).toContainText(/已启用|active/i)
-      await expect(row).toContainText('用户管理与系统设置（用户管理、审计查询）')
+      await expect(row).toContainText('用户管理与审计查询')
       // 紧凑行只有详情按钮；操作按钮在抽屉内
       await expect(row.getByTestId(`plugin-disable-${adminId}`)).toHaveCount(0)
       await row.getByTestId(`plugin-detail-${adminId}`).click()
@@ -285,7 +290,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await expect(drawer).toContainText('系统管理')
       await expect(drawer).toContainText(adminPluginName)
       await expect(drawer).toContainText('内置')
-      await expect(drawer).toContainText('用户管理与系统设置（用户管理、审计查询）')
+      await expect(drawer).toContainText('用户管理与审计查询')
       await expect(page.getByTestId(`plugin-disable-${adminId}`)).toBeVisible()
       await expect(page.getByTestId(`plugin-enable-${adminId}`)).toHaveCount(0)
       // admin 为 canDisable:true 内置：无切换版本/卸载、无只读提示
@@ -302,14 +307,16 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await expect(page.getByTestId(`plugin-enable-${adminId}`)).toBeVisible({ timeout: 10_000 })
       await expect(row).toContainText(/已停用|disabled/i)
       await expect(drawer).toContainText(/已停用|disabled/i)
-      await expect(page.getByTestId('nav-settings')).toHaveCount(0, { timeout: 10_000 })
+      // 设置页独立于 admin：停用 admin 后 nav-settings 保留，页面仍可打开并显示空态
+      await expect(page.getByTestId('nav-settings')).toBeVisible({ timeout: 10_000 })
       await page.locator('.ant-drawer-close').last().click()
       await expect(drawer).toHaveCount(0)
 
-      // 直访 /system → 重定向 /jobs；内核/扩展路由保持正常；users/audits 宿主路由 404 not_found
+      // 直访 /system → 重定向 /settings；admin 内置分区消失；内核/扩展路由保持正常；users/audits 宿主路由 404 not_found
       await page.goto('/system')
-      await expect(page).toHaveURL(/\/jobs$/, { timeout: 10_000 })
+      await expect(page).toHaveURL(/\/settings$/, { timeout: 10_000 })
       await expect(page.getByTestId('system-tab-info')).toHaveCount(0)
+      await expect(page.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
       for (const [method, path] of [['GET', '/api/users'], ['GET', '/api/system/audits']] as const) {
         const res = await request.fetch(path, { method, headers: bearer(token) })
         expect(res.status(), `admin 停用后 ${method} ${path}：${await res.text()}`).toBe(404)
@@ -360,7 +367,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     }
   })
 
-  test('细分内置插件与依赖/页面兜底：9 内置概览/行与 requires 展示、停用 jobs 被依赖 409 错误提示；按序 scheduler→runs→jobs→assets→catalog→admin 停用后页面消失、首可用页兜底 /plugins、viewer 空态 builtin-pages-empty、业务路由分组 404 与内核正常；缺依赖启用 409 与按序恢复', async ({ page, browser, request }) => {
+  test('细分内置插件与依赖/页面兜底：12 内置概览/行与 requires 展示、停用 jobs 被依赖 409 错误提示；按序 scheduler→backfill→alerts→runs→jobs→assets→catalog→admin 停用后 admin 兜底 /plugins、viewer 兜底 /settings 空态、业务路由分组 404 与内核正常；缺依赖启用 409 与按序恢复', async ({ page, browser, request }) => {
     const token = await apiLogin(request)
     const jobsId = safeId('@epscheduler/plugin-jobs')
     await restoreFineBuiltins(request, token)
@@ -380,14 +387,14 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await page.goto('/plugins')
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
       // 9 内置概览与行（无外部时）
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       const builtinGroup = page.getByTestId('plugin-group-builtin')
       const builtinToggle = page.getByTestId('plugin-builtin-toggle')
       await expect(builtinGroup).toBeVisible()
       // 单一「内置插件」折叠组：默认折叠（9 行不在 DOM；无子分组 testid）
       await expect(builtinToggle).toBeVisible()
       await expect(builtinToggle).toContainText('内置插件')
-      await expect(builtinToggle).toContainText('9 个')
+      await expect(builtinToggle).toContainText('12 个')
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('plugin-builtin-content')).toHaveCount(0)
       await expect(builtinGroup.locator('.plugin-row')).toHaveCount(0)
@@ -403,16 +410,19 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await expect(page.getByTestId('plugin-third-party-empty')).toContainText('安装后会显示在这里。')
       await expandBuiltinPlugins(page)
       await expect(builtinToggle).toHaveAttribute('aria-expanded', 'true')
-      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(9)
+      await expect(builtinGroup.locator('.plugin-row')).toHaveCount(12)
       const names: Record<string, string> = {
         'epscheduler-plugin-general': '通用节点',
         'epscheduler-plugin-nodes': '节点注册表',
         'epscheduler-plugin-assets': '代码资源',
         'epscheduler-plugin-jobs': '作业管理',
         'epscheduler-plugin-runs': '运行与历史',
+        'epscheduler-plugin-backfill': '批量运行',
+        'epscheduler-plugin-alerts': '告警中心',
         'epscheduler-plugin-scheduler': '调度器',
         'epscheduler-plugin-catalog': '节点目录',
         'epscheduler-plugin-plugins': '插件管理',
+        'epscheduler-plugin-settings': '设置',
         'epscheduler-plugin-admin': '系统管理',
       }
       for (const [id, label] of Object.entries(names)) {
@@ -451,6 +461,8 @@ test.describe('节点目录、插件管理、系统管理', () => {
       // 按依赖链停用：scheduler → runs → jobs → assets → catalog → admin（admin 停用不影响 /plugins 控制面与 kernel）
       for (const name of [
         '@epscheduler/plugin-scheduler',
+        '@epscheduler/plugin-backfill',
+        '@epscheduler/plugin-alerts',
         '@epscheduler/plugin-runs',
         '@epscheduler/plugin-jobs',
         '@epscheduler/plugin-assets',
@@ -462,15 +474,21 @@ test.describe('节点目录、插件管理、系统管理', () => {
       }
       // 被依赖时拦截仍生效（已停用插件再次停用 200/幂等；对 assets 被 jobs 依赖时已过）
       // workspace 业务页面消失：/jobs /runs /catalog /system /jobs/new / 均兜底到首个可用页（仅 plugins 可用）→ /plugins
-      for (const path of ['/jobs', '/runs', '/catalog', '/system', '/jobs/new', '/']) {
+      for (const path of ['/jobs', '/runs', '/catalog', '/jobs/new', '/']) {
         await page.goto(path)
         await expect(page, `${path} 应兜底到首个可用内置页 /plugins`).toHaveURL(/\/plugins$/, { timeout: 10_000 })
         await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
       }
+      // 旧 /system 重定向仍到 /settings；此时 admin 停用，设置页显示空态
+      await page.goto('/system')
+      await expect(page).toHaveURL(/\/settings$/, { timeout: 10_000 })
+      await expect(page.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
       // 业务路由分组在对应内置停用后 404 not_found（Bearer admin）；内核壳保持可用
       for (const [method, path] of [
         ['GET', '/api/jobs'],
         ['GET', '/api/runs'],
+        ['GET', '/api/backfills'],
+        ['GET', '/api/alerts'],
         ['GET', '/api/nodetypes'],
         ['GET', '/api/runtime-environments'],
         ['GET', '/api/assets/code?path=jobs/x.py'],
@@ -490,20 +508,20 @@ test.describe('节点目录、插件管理、系统管理', () => {
       expect((await request.get('/api/ext/ui', { headers: bearer(token) })).status()).toBe(200)
       const infoDown = await request.get('/api/system/info', { headers: bearer(token) })
       expect(infoDown.status()).toBe(200)
-      expect((await infoDown.json()).plugins).toBe(3)
+      expect((await infoDown.json()).plugins).toBe(4)
       expect((await request.get('/api/system/stats', { headers: bearer(token) })).status()).toBe(200)
 
-      // viewer 无可访问页面：/ 与 /jobs 渲染内核空态 builtin-pages-empty，无业务导航
+      // viewer：settings 不可停用，始终有设置页可访问；无业务页面/插件设置时显示空态，不显示其它导航
       await uiLogin(viewerPage, viewerName, viewerPass)
       viewerLoggedIn = true
       for (const path of ['/', '/jobs']) {
         await viewerPage.goto(path)
-        await expect(viewerPage.getByTestId('builtin-pages-empty')).toBeVisible({ timeout: 10_000 })
-        await expect(viewerPage.getByTestId('builtin-pages-empty')).toContainText('暂无可用页面')
-        await expect(viewerPage.getByTestId('builtin-pages-empty')).toContainText('当前没有可用的功能页面，请联系管理员启用或安装插件。')
-        for (const nav of ['nav-jobs', 'nav-runs', 'nav-catalog', 'nav-plugins', 'nav-settings']) {
+        await expect(viewerPage).toHaveURL(/\/settings$/, { timeout: 10_000 })
+        await expect(viewerPage.getByTestId('settings-empty')).toBeVisible({ timeout: 10_000 })
+        for (const nav of ['nav-jobs', 'nav-runs', 'nav-catalog', 'nav-plugins']) {
           await expect(viewerPage.getByTestId(nav), `viewer 不应看到 ${nav}`).toHaveCount(0)
         }
+        await expect(viewerPage.getByTestId('nav-settings')).toBeVisible()
       }
 
       // 缺依赖启用 409（API 错误码/details），再按序恢复
@@ -524,17 +542,19 @@ test.describe('节点目录、插件管理、系统管理', () => {
         '@epscheduler/plugin-catalog',
         '@epscheduler/plugin-jobs',
         '@epscheduler/plugin-runs',
+        '@epscheduler/plugin-backfill',
+        '@epscheduler/plugin-alerts',
         '@epscheduler/plugin-scheduler',
         '@epscheduler/plugin-admin',
       ]) {
         const en = await request.post('/api/plugins/enable', { headers: bearer(token), data: { name } })
         expect(en.status(), `启用 ${name}：${await en.text()}`).toBe(200)
       }
-      // 恢复：9 内置 active、业务页/路由回来；viewer / 回到首个可用页 /jobs
+      // 恢复：12 内置 active、业务页/路由回来；viewer / 回到首个可用页 /jobs
       const after = await request.get('/api/plugins', { headers: bearer(token) })
-      expect((await after.json()).items.slice(0, 9).map((p: any) => p.name)).toEqual([...FINE_BUILTINS])
-      expect((await after.json()).items.slice(0, 9).every((p: any) => p.enabled && p.status === 'active')).toBe(true)
-      expect((await request.get('/api/system/info', { headers: bearer(token) }).then((r: any) => r.json())).plugins).toBe(9)
+      expect((await after.json()).items.slice(0, 12).map((p: any) => p.name)).toEqual([...FINE_BUILTINS])
+      expect((await after.json()).items.slice(0, 12).every((p: any) => p.enabled && p.status === 'active')).toBe(true)
+      expect((await request.get('/api/system/info', { headers: bearer(token) }).then((r: any) => r.json())).plugins).toBe(12)
       await page.goto('/jobs')
       await expect(page).toHaveURL(/\/jobs$/)
       await expect(page.getByTestId('jobs-table')).toBeVisible({ timeout: 10_000 })
@@ -571,8 +591,8 @@ test.describe('节点目录、插件管理、系统管理', () => {
         displayName: '外部替换作业插件',
         release: 'fixture.replace.jobs.e2e',
       })
-      // 链式停用 scheduler→runs→jobs
-      for (const name of ['@epscheduler/plugin-scheduler', '@epscheduler/plugin-runs', '@epscheduler/plugin-jobs']) {
+      // 链式停用 scheduler→backfill→runs→jobs（backfill 依赖 jobs/runs）
+      for (const name of ['@epscheduler/plugin-scheduler', '@epscheduler/plugin-backfill', '@epscheduler/plugin-runs', '@epscheduler/plugin-jobs']) {
         const res = await request.post('/api/plugins/disable', { headers: bearer(token), data: { name } })
         expect(res.status(), `停用 ${name}：${await res.text()}`).toBe(200)
       }
@@ -584,9 +604,9 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await uiLogin(page)
       await page.goto('/plugins')
       await expect(page.getByTestId('plugins-install-open')).toBeVisible({ timeout: 10_000 })
-      await expect(page.locator('.section-meta')).toContainText('共 10 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 13 个插件（内置 12 个）')
       await expandBuiltinPlugins(page)
-      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(9)
+      await expect(page.getByTestId('plugin-group-builtin').locator('.plugin-row')).toHaveCount(12)
       await expect(page.locator('.plugin-third-party-list .plugin-row')).toHaveCount(1)
       await expect(page.locator('.plugin-third-party-list')).toContainText('外部替换作业插件')
       await expect(page.getByTestId('plugin-group-third-party')).toHaveCount(0)
@@ -622,7 +642,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
       await page.goto('/jobs')
       await page.reload()
       await expect(page.getByTestId('nav-ext-jobs-home')).toHaveCount(0, { timeout: 10_000 })
-      for (const name of ['@epscheduler/plugin-jobs', '@epscheduler/plugin-runs', '@epscheduler/plugin-scheduler']) {
+      for (const name of ['@epscheduler/plugin-jobs', '@epscheduler/plugin-runs', '@epscheduler/plugin-backfill', '@epscheduler/plugin-scheduler']) {
         const en = await request.post('/api/plugins/enable', { headers: bearer(token), data: { name } })
         expect(en.status(), `启用 ${name}：${await en.text()}`).toBe(200)
       }
@@ -633,7 +653,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
       const rm = await request.post('/api/plugins/remove', { headers: bearer(token), data: { name: REPLACE_JOBS_PKG } })
       expect(rm.status(), await rm.text()).toBe(204)
       await page.goto('/plugins')
-      await expect(page.locator('.section-meta')).toContainText('共 9 个插件（内置 9 个）')
+      await expect(page.locator('.section-meta')).toContainText('共 12 个插件（内置 12 个）')
       await expect(page.getByTestId('plugin-third-party-empty')).toBeVisible()
       await expect(page.getByTestId('plugin-third-party-empty')).toContainText('还没有安装其他插件')
       await expect(page.getByTestId('plugin-third-party-empty')).toContainText('安装后会显示在这里。')

@@ -9,30 +9,9 @@ import { PageHeader } from '../components/PageHeader'
 import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
 import { ToneTag } from '../components/StatusTag'
 import { useResource } from '../hooks/useResource'
-import { alertAckOf, alertRunPath, normalizeAlertsResponse } from '../utils/alerts'
+import { alertAckOf, alertKindLabel, alertKindTone, alertRunPath, alertSourceLabel, normalizeAlertsResponse } from '../utils/alerts'
 import { formatDateTime } from '../utils/format'
 import { safeTestId } from '../utils/plugins'
-
-const ALERT_KIND_LABEL: Record<string, string> = {
-  missed_schedule: '漏跑',
-  run_failed: '运行失败',
-  run_interrupted: '运行中断',
-  node_failed: '节点失败',
-  watchdog: '监控异常',
-}
-
-function alertKindLabel(kind: string | null | undefined): string {
-  const key = typeof kind === 'string' ? kind.trim() : ''
-  if (!key) return '告警'
-  return ALERT_KIND_LABEL[key] ?? key
-}
-
-function alertTone(kind: string | null | undefined): 'neutral' | 'info' | 'success' | 'danger' | 'warning' {
-  if (kind === 'run_failed' || kind === 'node_failed') return 'danger'
-  if (kind === 'missed_schedule' || kind === 'watchdog') return 'warning'
-  if (kind === 'run_interrupted') return 'info'
-  return 'neutral'
-}
 
 function AlertList({
   alerts,
@@ -65,7 +44,7 @@ function AlertList({
           >
             <header className="alert-item__head">
               <div className="alert-item__tags">
-                <ToneTag tone={alertTone(alert.kind)}>{alertKindLabel(alert.kind)}</ToneTag>
+                <ToneTag tone={alertKindTone(alert.kind)}>{alertKindLabel(alert.kind)}</ToneTag>
                 {ack ? (
                   <span className="alert-item__acked" data-testid={`alert-acked-${slug}`}>
                     已确认 · {ack.by} · {formatDateTime(ack.at)}
@@ -140,8 +119,9 @@ function AlertList({
 }
 
 /**
- * 告警中心（/alerts，runs 内置插件页）：
- * - 展示 watchdog 上报的 active 告警与最近 history；
+ * 告警中心（/alerts，独立 alerts 内置插件页）：
+ * - 展示 watchdog / provider 上报的 active 告警与最近 history；
+ * - stale=true 时展示数据可能过期的提示（含 lastTickAt）；并展示当前聚合来源；
  * - 有 job + runSeq 的告警提供「查看运行」链接（不提供未经确认的直接重试，重试在运行详情页）；
  * - 操作员及以上角色可「确认」告警（POST /api/alerts/:key/ack），写后更新 acked 显示并支持刷新；
  * - available=false 时显示未配置 watchdog 状态文件的空态。
@@ -207,6 +187,11 @@ export function AlertsPage() {
         }
       />
 
+      {data?.available && data.source && data.source !== 'none' && (
+        <div className="inline-note alerts-source" role="note" data-testid="alerts-source">
+          数据来源：{alertSourceLabel(data)}
+        </div>
+      )}
       {!canRun && data?.available && (
         <div className="inline-note" role="note">
           你当前只能查看告警；确认告警需要操作员及以上角色。
@@ -242,6 +227,20 @@ export function AlertsPage() {
         </section>
       ) : (
         <>
+          {data.stale === true && (
+            <Alert
+              className="alerts-stale"
+              type="warning"
+              showIcon
+              title="监控数据可能已过期/失联"
+              description={
+                data.lastTickAt
+                  ? `最近一次监控心跳：${formatDateTime(data.lastTickAt)}。监控源可能已停止上报，显示内容可能不是最新状态。`
+                  : '监控源尚未上报心跳，显示内容可能不是最新状态。'
+              }
+              data-testid="alerts-stale"
+            />
+          )}
           {alertsRes.error !== null && (
             <div className="inline-error" role="alert">
               <span>刷新告警失败，当前显示的可能不是最新状态。</span>

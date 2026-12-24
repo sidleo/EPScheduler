@@ -30,6 +30,7 @@ const GENERAL = '@epscheduler/plugin-general'
 const ASSETS = '@epscheduler/plugin-assets'
 const JOBS = '@epscheduler/plugin-jobs'
 const RUNS = '@epscheduler/plugin-runs'
+const BACKFILL = '@epscheduler/plugin-backfill'
 const SCHEDULER = '@epscheduler/plugin-scheduler'
 const CATALOG = '@epscheduler/plugin-catalog'
 const PLUGINS = '@epscheduler/plugin-plugins'
@@ -77,7 +78,7 @@ const FIXTURE_COMPONENTS = [
 let fixture: ExtensionFixture | undefined
 
 describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () => {
-  it('components 清单/字段/排序：9 内置精确组件（17 字段）；官方只读组件 web:plugins canDisable:false；GET plugins 四角色可见', async () => {
+  it('components 清单/字段/排序：12 内置精确组件（17 字段）；官方只读组件 web:plugins canDisable:false；GET plugins 四角色可见', async () => {
     const viewer = await createAccount(admin(), 'viewer')
     const operator = await createAccount(admin(), 'operator')
     const editor = await createAccount(admin(), 'editor')
@@ -108,7 +109,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
         // 默认全部启用；除 web:plugins 外 canDisable:true
         expect(entry.components.every((c: any) => c.enabled === true)).toBe(true)
         for (const c of entry.components) {
-          expect(c.canDisable, `${spec.name} ${c.id} canDisable`).toBe(c.id === 'web:plugins' ? false : true)
+          expect(c.canDisable, `${spec.name} ${c.id} canDisable`).toBe(c.id === 'web:plugins' || c.id === 'web:settings' ? false : true)
         }
       }
     }
@@ -169,15 +170,12 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       expect(roEnable.status, `启用只读组件幂等：${describeResponse(roEnable)}`).toBe(200)
       expect((await componentEntry(admin(), PLUGINS, 'web:plugins')).enabled).toBe(true)
 
-      // 成功禁用 api:audits（先停依赖它的 web:system，再停 api:audits；cookie + CSRF）→ 返回 PluginInfo（17 字段），仅该组件 enabled:false；audits 路由 404；其他 routes 正常
-      const disSys = await setComponent(admin(), ADMIN, 'web:system', false)
-      expect(disSys.status, `禁用 web:system：${describeResponse(disSys)}`).toBe(200)
+      // 成功禁用 api:audits（admin 不再有 web:system；直接停 api:audits；cookie + CSRF）→ 返回 PluginInfo（17 字段），仅该组件 enabled:false；audits 路由 404；其他 routes 正常
       const dis = await setComponent(admin(), ADMIN, 'api:audits', false)
       expect(dis.status, `禁用 api:audits：${describeResponse(dis)}`).toBe(200)
       expect(Object.keys(dis.body).sort()).toEqual(PLUGIN_INFO_KEYS)
       expect(dis.body.components.find((c: any) => c.id === 'api:audits').enabled).toBe(false)
       expect(dis.body.components.find((c: any) => c.id === 'api:users').enabled).toBe(true)
-      expect(dis.body.components.find((c: any) => c.id === 'web:system').enabled).toBe(false)
       expect((await pluginEntry(admin(), ADMIN)).components.find((c: any) => c.id === 'api:audits').enabled).toBe(false)
       expectErr(await admin().get('/api/system/audits'), 404, 'not_found', 'api:audits 停用后 audits 404')
       expect((await admin().get('/api/users')).status, 'api:users 仍可用').toBe(200)
@@ -186,8 +184,6 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       const en = await setComponent(admin(), ADMIN, 'api:audits', true)
       expect(en.status, `启用 api:audits：${describeResponse(en)}`).toBe(200)
       expect(en.body.components.find((c: any) => c.id === 'api:audits').enabled).toBe(true)
-      const enSys = await setComponent(admin(), ADMIN, 'web:system', true)
-      expect(enSys.status, `启用 web:system：${describeResponse(enSys)}`).toBe(200)
       expect((await admin().get('/api/system/audits')).status).toBe(200)
       const audits = await allAudits()
       for (const action of ['plugin.component.disable', 'plugin.component.enable']) {
@@ -227,7 +223,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
           /* ignore */
         }
       }
-      for (const [name, component] of [[ADMIN, 'api:audits'], [ADMIN, 'web:system'], [JOBS, 'api:transfer']] as const) {
+      for (const [name, component] of [[ADMIN, 'api:audits'], [JOBS, 'api:transfer']] as const) {
         try {
           await setComponent(admin(), name, component, true)
         } catch {
@@ -348,8 +344,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       await enable(JOBS, 'web:job-editor')
       expect((await admin().get('/api/nodetypes')).status).toBe(200)
 
-      // admin api:users / api:audits 独立（先停 web:system）
-      await disable(ADMIN, 'web:system')
+      // admin api:users / api:audits 独立（admin 不再有 web:system）
       await disable(ADMIN, 'api:users')
       for (const [method, path, body] of [
         ['GET', '/api/users', undefined],
@@ -366,7 +361,6 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       expectErr(await admin().get('/api/system/audits'), 404, 'not_found', 'api:audits 停用后 audits')
       expect((await admin().get('/api/users')).status).toBe(200)
       await enable(ADMIN, 'api:audits')
-      await enable(ADMIN, 'web:system')
       expect((await admin().get('/api/system/audits')).status).toBe(200)
 
       // 内核壳始终可用（components 停用期间亦同）
@@ -503,13 +497,12 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       inst = await startInstance({ dataDir: dir, env: {} })
       let ac = new ApiClient(inst.baseUrl)
       await ac.loginAdmin('cookie')
-      // 按依赖顺序禁用组件：web:job-editor→web:jobs→api:jobs、node:general.noop、web:system→api:audits；web:plugins 只读拒绝
+      // 按依赖顺序禁用组件：web:job-editor→web:jobs→api:jobs、node:general.noop、api:audits；web:plugins 只读拒绝
       for (const [name, component] of [
         [JOBS, 'web:job-editor'],
         [JOBS, 'web:jobs'],
         [JOBS, 'api:jobs'],
         [GENERAL, 'node:general.noop'],
-        [ADMIN, 'web:system'],
         [ADMIN, 'api:audits'],
       ] as const) {
         const res = await setComponent(ac, name, component, false)
@@ -527,20 +520,18 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       expect((await ac.post('/api/plugins/disable', { name: ADMIN })).status).toBe(200)
       const adminDisabledEntry = await pluginEntry(ac, ADMIN)
       expect(adminDisabledEntry).toMatchObject({ enabled: false, status: 'disabled' })
-      expect(adminDisabledEntry.components.find((c: any) => c.id === 'web:system').enabled).toBe(false)
       expect(adminDisabledEntry.components.find((c: any) => c.id === 'api:audits').enabled).toBe(false)
-      expectErr(await setComponent(ac, ADMIN, 'web:system', true), 409, 'plugin.disabled', 'admin 停用时组件 API')
+      expectErr(await setComponent(ac, ADMIN, 'api:audits', true), 409, 'plugin.disabled', 'admin 停用时组件 API')
       expect((await ac.post('/api/plugins/enable', { name: ADMIN })).status).toBe(200)
       const adminReenabled = await pluginEntry(ac, ADMIN)
-      expect(adminReenabled.components.find((c: any) => c.id === 'web:system').enabled, '父插件启用后 web:system 仍禁用').toBe(false)
-      expect(adminReenabled.components.find((c: any) => c.id === 'api:audits').enabled).toBe(false)
+      expect(adminReenabled.components.find((c: any) => c.id === 'api:audits').enabled, '父插件启用后 api:audits 仍禁用').toBe(false)
       expect((await ac.get('/api/system/audits')).status).toBe(404)
       // 启用 admin 只读回 api:audits 后恢复 audits
       expect((await setComponent(ac, ADMIN, 'api:audits', true)).status).toBe(200)
       expect((await ac.get('/api/system/audits')).status).toBe(200)
 
       // jobs 父插件停用链（scheduler→runs→jobs），保留 api:jobs/web:jobs 组件 disabled 状态；重启前验证
-      for (const name of [SCHEDULER, RUNS, JOBS]) {
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS]) {
         expect((await ac.post('/api/plugins/disable', { name })).status, `停用 ${name}`).toBe(200)
       }
       expectErr(await setComponent(ac, JOBS, 'api:jobs', true), 409, 'plugin.disabled', 'jobs 停用时组件 API')
@@ -563,7 +554,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
           expect(cols.sort()).toEqual(['component_id', 'enabled', 'plugin_name', 'updated_at'])
           const rows = db.prepare('SELECT plugin_name, component_id, enabled FROM plugin_component_state').all() as any[]
           const state = new Map(rows.map((r: any) => [`${r.plugin_name}|${r.component_id}`, Number(r.enabled)]))
-          for (const [name, component] of [[JOBS, 'web:job-editor'], [JOBS, 'web:jobs'], [JOBS, 'api:jobs'], [GENERAL, 'node:general.noop'], [ADMIN, 'web:system']] as const) {
+          for (const [name, component] of [[JOBS, 'web:job-editor'], [JOBS, 'web:jobs'], [JOBS, 'api:jobs'], [GENERAL, 'node:general.noop']] as const) {
             expect(state.get(`${name}|${component}`), `${name}|${component}=0`).toBe(0)
           }
           expect(state.has(`${PLUGINS}|web:plugins`), '只读组件不得写状态行').toBe(false)
@@ -589,7 +580,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       expect(jobsAfterRestart.components.find((c: any) => c.id === 'web:job-editor').enabled).toBe(false)
       expect(jobsAfterRestart.components.find((c: any) => c.id === 'api:jobs'), '重启后 disabled 外部/内置 API 组件元数据不缓存').toBeUndefined()
       expect(items.find((p: any) => p.name === ADMIN)).toMatchObject({ enabled: true, status: 'active' })
-      expect(items.find((p: any) => p.name === ADMIN).components.find((c: any) => c.id === 'web:system').enabled).toBe(false)
+      expect(items.find((p: any) => p.name === ADMIN).components.find((c: any) => c.id === 'api:audits').enabled, 'api:audits 在停用 admin 前已恢复启用').toBe(true)
       expect(items.find((p: any) => p.name === GENERAL).components.find((c: any) => c.id === 'node:general.noop').enabled).toBe(false)
       expect(items.find((p: any) => p.name === PLUGINS).components.find((c: any) => c.id === 'web:plugins').enabled).toBe(true)
       expect((await ac.get('/api/nodetypes')).body.items.some((i: any) => i.code === 'general.noop'), '重启后 node 禁用仍生效').toBe(false)
@@ -604,6 +595,7 @@ describe('组件级开关：目录/API/权限/审计/门控/持久化 v3', () =>
       expect((await setComponent(ac, JOBS, 'api:jobs', true)).status, '重新启用 api:jobs').toBe(200)
       expect((await ac.get('/api/jobs')).status).toBe(200)
       expect((await ac.post('/api/plugins/enable', { name: RUNS })).status).toBe(200)
+      expect((await ac.post('/api/plugins/enable', { name: BACKFILL })).status).toBe(200)
       expect((await ac.post('/api/plugins/enable', { name: SCHEDULER })).status).toBe(200)
       expect((await setComponent(ac, GENERAL, 'node:general.noop', true)).status).toBe(200)
       expect((await ac.get('/api/nodetypes')).body.items.some((i: any) => i.code === 'general.noop')).toBe(true)

@@ -17,12 +17,14 @@ import type { EdgeSpec, NodeRun, NodeSpec, NodeStatus } from '../../api/types'
 import { NODE_STATUS_LABEL } from '../../utils/format'
 import { ensureNodePositions, nextAutoPosition } from '../../utils/graph'
 import { NodeStatusIcon } from '../../components/StatusTag'
+import { reusedNodeLabel } from '../../utils/rerun'
 
 type RunNodeData = {
   title: string
   typeCode: string
   status: NodeStatus
   attempts: number
+  reusedLabel: string | null
   selected: boolean
   onSelect: (key: string) => void
 }
@@ -61,6 +63,7 @@ function RunNodeView({ id, data }: NodeProps<RunFlowNode>) {
           </span>
           <span className="run-node__status">{label}</span>
           {data.attempts > 1 && <span className="run-node__attempts">尝试 {data.attempts} 次</span>}
+          {data.reusedLabel && <span className="run-node__reused">{data.reusedLabel}</span>}
         </div>
       </div>
       <Handle type="target" position={Position.Left} isConnectable={false} className="run-node__handle" />
@@ -104,6 +107,7 @@ function RunDagInner({ nodes, graphNodes, edges, selectedKey, onSelect }: RunDag
           typeCode: node.typeCode,
           status: node.status,
           attempts: node.attempts,
+          reusedLabel: reusedNodeLabel(node),
           selected: node.nodeKey === selectedKey,
           onSelect,
         },

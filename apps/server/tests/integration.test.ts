@@ -797,9 +797,12 @@ describe('plugin manager end-to-end & restart with active plugin', () => {
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
       pluginName,
     ])

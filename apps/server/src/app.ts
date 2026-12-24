@@ -3,25 +3,21 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 import {
-  adminPlugin,
   apiPlugin,
-  assetsFeaturePlugin,
   extensionsPlugin,
   auditPlugin,
   authPlugin,
-  catalogFeaturePlugin,
   dbPlugin,
   eventsPlugin,
-  jobsFeaturePlugin,
   migrateLegacyAssets,
-  nodesPlugin,
   pluginsPlugin,
-  runsFeaturePlugin,
-  schedulerPlugin,
+  processPlugin,
+  secretsPlugin,
   type Fetcher,
   type Plugins,
   type Runner,
 } from '@epscheduler/core'
+import { builtinManifest } from './builtin-manifest.js'
 import type { ApiService, DbService } from '@epscheduler/sdk'
 
 export type LogLevel = 'info' | 'warn' | 'error'
@@ -132,6 +128,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   await ctx.plugin(auditPlugin)
   await ctx.plugin(authPlugin)
   await ctx.plugin(extensionsPlugin)
+  // Foundational runtime capabilities are loaded by the composition root (not owned by the
+  // disableable runs plugin) so node packs/other plugins can rely on them independently.
+  await ctx.plugin(processPlugin)
+  await ctx.plugin(secretsPlugin)
   await ctx.plugin(pluginsPlugin, {
     dataDir,
     hostVersion: version,
@@ -166,127 +166,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     log('warn', `Legacy assets migration failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  // Built-in functional plugins, loaded/unloaded by the plugin manager in memory. Registration
-  // order hints (order) keep the visible catalog as general → nodes → assets → jobs → runs →
-  // scheduler → catalog → plugins → admin → external.
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-nodes',
-    version: '1.0.0',
-    displayName: '节点注册表',
-    description: '管理节点类型注册与可用性目录',
-    permissions: [],
-    nodes: [],
-    canDisable: false,
-    requires: [],
-    order: 10,
-    component: nodesPlugin,
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-assets',
-    version: '1.0.0',
-    displayName: '代码资源',
-    description: '代码资源存储与在编辑器中的读取/写入',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: [],
-    components: [{ id: 'web:files', type: 'web', label: '文件管理', requires: ['api:assets'] }],
-    order: 20,
-    component: assetsFeaturePlugin,
-    config: { dir: assetsDir },
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-jobs',
-    version: '1.0.0',
-    displayName: '作业管理',
-    description: '作业管理、在线编辑、发布回滚、导入导出与 Webhook 触发',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: ['nodes', 'assets'],
-    components: [
-      { id: 'web:jobs', type: 'web', label: '作业列表', requires: ['api:jobs'] },
-      { id: 'web:job-editor', type: 'web', label: '在线编辑器', requires: ['api:assets', 'api:catalog', 'api:jobs'] },
-    ],
-    order: 30,
-    component: jobsFeaturePlugin,
-    config: { hostVersion: version, defaultTimezone },
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-runs',
-    version: '1.0.0',
-    displayName: '运行与历史',
-    description: '运行触发、历史查询、停止重试与节点日志',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: ['nodes', 'assets', 'jobs'],
-    components: [
-      { id: 'web:runs', type: 'web', label: '运行历史', requires: ['api:runs'] },
-      { id: 'web:run-detail', type: 'web', label: '运行详情', requires: ['api:runs'] },
-    ],
-    order: 40,
-    component: runsFeaturePlugin,
-    config: { hostVersion: version, dataDir },
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-scheduler',
-    version: '1.0.0',
-    displayName: '调度器',
-    description: '定时调度与错过触发回收',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: ['jobs', 'runs'],
-    order: 50,
-    component: schedulerPlugin,
-    config: { tickMs: schedulerTickMs, disabled: schedulerDisabled },
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-catalog',
-    version: '1.0.0',
-    displayName: '节点目录',
-    description: '节点类型目录与运行时环境目录',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: ['nodes'],
-    components: [{ id: 'web:catalog', type: 'web', label: '节点目录', requires: ['api:catalog'] }],
-    order: 60,
-    component: catalogFeaturePlugin,
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-plugins',
-    version: '1.0.0',
-    displayName: '插件管理',
-    description: '内置插件目录与插件管理控制面（管理 API 常驻内核）',
-    permissions: [],
-    nodes: [],
-    canDisable: false,
-    requires: [],
-    components: [{ id: 'web:plugins', type: 'web', label: '插件管理', canDisable: false }],
-    order: 70,
-  })
-
-  ctx.plugins.registerBuiltin({
-    name: '@epscheduler/plugin-admin',
-    version: '1.0.0',
-    displayName: '系统管理',
-    description: '用户管理与系统设置（用户管理、审计查询）',
-    permissions: [],
-    nodes: [],
-    canDisable: true,
-    requires: [],
-    components: [{ id: 'web:system', type: 'web', label: '系统管理', requires: ['api:audits', 'api:users'] }],
-    order: 80,
-    component: adminPlugin,
-  })
+  // Built-in functional plugins, loaded/unloaded by the plugin manager in memory. A single
+  // declarative manifest defines names, order, dependencies, components and config; register
+  // in manifest order so list order and init activation order agree.
+  for (const builtin of builtinManifest({ assetsDir, dataDir, version, defaultTimezone, schedulerTickMs, schedulerDisabled })) {
+    ctx.plugins.registerBuiltin(builtin)
+  }
 
   // Restore installed external plugins; built-in components load first (workspace provides the
   // node/graph/jobs/runner/etc services that installed plugins may depend on).
@@ -359,8 +244,16 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   const close = async (): Promise<void> => {
     if (closed) return
     closed = true
+    // Teardown order: stop producers (scheduler + backfill loops) before unloading plugins and
+    // shutting down the runner, so no new runs can be created while services are being removed.
     try {
       schedulerService?.stop()
+      lazyService<{ stop(): void }>('scheduler')?.stop()
+    } catch {
+      /* ignore */
+    }
+    try {
+      await lazyService<{ dispose?: (waitMs?: number) => Promise<void> }>('backfill')?.dispose?.(1500)
     } catch {
       /* ignore */
     }
@@ -370,7 +263,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
       /* ignore */
     }
     try {
-      await runner?.shutdown(1500)
+      await (runner ?? lazyService<Runner>('runner'))?.shutdown(1500)
     } catch {
       /* ignore */
     }

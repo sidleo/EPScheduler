@@ -24,6 +24,7 @@ const GENERAL = '@epscheduler/plugin-general'
 const ASSETS = '@epscheduler/plugin-assets'
 const JOBS = '@epscheduler/plugin-jobs'
 const RUNS = '@epscheduler/plugin-runs'
+const BACKFILL = '@epscheduler/plugin-backfill'
 const SCHEDULER = '@epscheduler/plugin-scheduler'
 const CATALOG = '@epscheduler/plugin-catalog'
 const ADMIN = '@epscheduler/plugin-admin'
@@ -56,7 +57,7 @@ function componentOrder(component: string): number {
 
 /** 恢复所有插件启用（依赖顺序）+ 组件启用（API 先于 web/node）。 */
 async function restoreAll(client: ApiClient = admin()): Promise<void> {
-  for (const name of [ASSETS, JOBS, RUNS, SCHEDULER, CATALOG, ADMIN]) {
+  for (const name of [ASSETS, JOBS, RUNS, BACKFILL, SCHEDULER, CATALOG, ADMIN]) {
     try {
       const entry = await pluginEntry(client, name)
       if (entry && !entry.enabled) await client.post('/api/plugins/enable', { name })
@@ -208,23 +209,11 @@ describe('组件启停安全：requires 依赖、插件级组件依赖、节点�
       expect((await setComponent(admin(), RUNS, 'web:runs', true)).status).toBe(200)
       expect((await setComponent(admin(), RUNS, 'web:run-detail', true)).status).toBe(200)
 
-      // api:users / api:audits 被 web:system 阻止；缺两个依赖时 missing 升序 ['api:audits','api:users']
-      const blockedUsers = await setComponent(admin(), ADMIN, 'api:users', false)
-      expectErr(blockedUsers, 409, 'plugin.component_required_by', 'api:users blocked')
-      expect(blockedUsers.body.error.details).toEqual({ name: ADMIN, component: 'api:users', dependents: [{ plugin: ADMIN, component: 'web:system' }] })
-      const blockedAudits = await setComponent(admin(), ADMIN, 'api:audits', false)
-      expectErr(blockedAudits, 409, 'plugin.component_required_by', 'api:audits blocked')
-      failedAuditTargets.push([ADMIN, 'api:users'], [ADMIN, 'api:audits'])
-      expect((await setComponent(admin(), ADMIN, 'web:system', false)).status).toBe(200)
+      // admin APIs are independent (admin no longer has web:system; the settings shell is decoupled): both toggle directly.
       expect((await setComponent(admin(), ADMIN, 'api:users', false)).status).toBe(200)
       expect((await setComponent(admin(), ADMIN, 'api:audits', false)).status).toBe(200)
-      const missingSystem = await setComponent(admin(), ADMIN, 'web:system', true)
-      expectErr(missingSystem, 409, 'plugin.component_dependency_unavailable', '启用 web:system 缺两个 API')
-      expect(missingSystem.body.error.details).toEqual({ name: ADMIN, component: 'web:system', missing: ['api:audits', 'api:users'] })
-      failedAuditTargets.push([ADMIN, 'web:system'])
-      expect((await setComponent(admin(), ADMIN, 'api:audits', true)).status).toBe(200)
       expect((await setComponent(admin(), ADMIN, 'api:users', true)).status).toBe(200)
-      expect((await setComponent(admin(), ADMIN, 'web:system', true)).status).toBe(200)
+      expect((await setComponent(admin(), ADMIN, 'api:audits', true)).status).toBe(200)
 
       // 失败操作不改状态且不写审计（成功启停会写审计，过滤失败目标：这里只统计 failure 阶段的组件没有 disable/enable 成功？成功恢复全部写审计；改为检查失败期间无审计：重新取失败时记录的 audit 最大 id 不便；改为检查 readonly/unknown 已有测试；此处验证失败的 409 没导致组件状态改变已覆盖）
       expect((await allAudits()).length).toBeGreaterThanOrEqual(beforeAudits.length)
@@ -258,7 +247,7 @@ describe('组件启停安全：requires 依赖、插件级组件依赖、节点�
       expect(disAssets.body.error.details.componentDependents).toEqual(expect.arrayContaining([{ plugin: JOBS, component: 'web:job-editor' }]))
       expect((await pluginEntry(admin(), ASSETS)).enabled).toBe(true)
 
-      // admin 无其它 active 插件组件依赖其组件（自身 web:system 依赖自身 api 不阻止）→ 可停/启用
+      // admin 无其它 active 插件组件依赖其组件（settings shell 独立）→ 可停/启用
       expect((await admin().post('/api/plugins/disable', { name: ADMIN })).status, '停 admin（无外部组件依赖）').toBe(200)
       expect((await pluginEntry(admin(), ADMIN)).enabled).toBe(false)
       expect((await admin().post('/api/plugins/enable', { name: ADMIN })).status).toBe(200)
@@ -277,7 +266,7 @@ describe('组件启停安全：requires 依赖、插件级组件依赖、节点�
       expect((await setComponent(admin(), JOBS, 'web:job-editor', true)).status).toBe(200)
 
       // 插件级 enable 组件依赖：停 scheduler→runs→jobs（此时 jobs web:job-editor 仍 enabled）；停 catalog（jobs 已停用，其组件不计 dependents）→ 启用 jobs → 409 dependency_unavailable（missing api:catalog / componentMissing web:job-editor）
-      for (const name of [SCHEDULER, RUNS, JOBS]) {
+      for (const name of [SCHEDULER, BACKFILL, RUNS, JOBS]) {
         const res = await admin().post('/api/plugins/disable', { name })
         expect(res.status, `停用 ${name}：${describeResponse(res)}`).toBe(200)
       }
@@ -305,6 +294,7 @@ describe('组件启停安全：requires 依赖、插件级组件依赖、节点�
       const enJobs2 = await admin().post('/api/plugins/enable', { name: JOBS })
       expect(enJobs2.status, `启用 catalog 后启用 jobs：${describeResponse(enJobs2)}`).toBe(200)
       expect((await admin().post('/api/plugins/enable', { name: RUNS })).status).toBe(200)
+      expect((await admin().post('/api/plugins/enable', { name: BACKFILL })).status).toBe(200)
       expect((await admin().post('/api/plugins/enable', { name: SCHEDULER })).status).toBe(200)
       const jobsBack = await pluginEntry(admin(), JOBS)
       expect(jobsBack.components.find((c: any) => c.id === 'web:job-editor').enabled, 'jobs 启用后 web:job-editor 保留 enabled').toBe(true)

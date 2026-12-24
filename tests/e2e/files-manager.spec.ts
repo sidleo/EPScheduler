@@ -502,7 +502,7 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
       await expect(page.getByTestId('nav-files')).toBeVisible({ timeout: 10_000 })
 
       // 2) 停用 assets 插件（按依赖链 scheduler→runs→jobs→assets）：nav-files 消失 & /files fallback（非 /files）
-      for (const name of [SCHEDULER, RUNS, JOBS, ASSETS]) {
+      for (const name of [SCHEDULER, '@epscheduler/plugin-backfill', RUNS, JOBS, ASSETS]) {
         const res = await request.post('/api/plugins/disable', { headers: auth, data: { name } })
         expect(res.status(), `停用 ${name}：${await res.text()}`).toBe(200)
       }
@@ -511,11 +511,11 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
       await expect(page.getByTestId('nav-files')).toHaveCount(0)
       await page.goto('/files')
       await expect(page).not.toHaveURL(/\/files$/, { timeout: 10_000 })
-      await expect(page).toHaveURL(/\/(jobs|runs|catalog|plugins)$/, { timeout: 10_000 })
+      await expect(page).toHaveURL(/\/(alerts|catalog|plugins|settings)$/, { timeout: 10_000 })
       await expect(page.getByTestId('files-page')).toHaveCount(0)
       await expect(page.getByTestId('nav-files')).toHaveCount(0)
       // 按依赖顺序恢复：assets → jobs → runs → scheduler
-      for (const name of [ASSETS, JOBS, RUNS, SCHEDULER]) {
+      for (const name of [ASSETS, JOBS, RUNS, '@epscheduler/plugin-backfill', SCHEDULER]) {
         const res = await request.post('/api/plugins/enable', { headers: auth, data: { name } })
         expect(res.status(), `启用 ${name}：${await res.text()}`).toBe(200)
       }
@@ -528,7 +528,7 @@ test.describe('个人文件管理（/files）与跨用户隔离', () => {
         try { await request.post('/api/plugins/components/enable', { headers: auth, data: { name: ASSETS, component: 'web:files' } }) } catch { /* ignore */ }
       }
       if (pluginChainDisabled) {
-        for (const name of [ASSETS, JOBS, RUNS, SCHEDULER]) {
+        for (const name of [ASSETS, JOBS, RUNS, '@epscheduler/plugin-backfill', SCHEDULER]) {
           try { await request.post('/api/plugins/enable', { headers: auth, data: { name } }) } catch { /* ignore */ }
         }
       }

@@ -35,13 +35,14 @@ feature plugins.
 | `ctx.api` | kernel | Fastify HTTP server, kernel/extension routes, dynamic host-route dispatcher, static Web hosting and SPA fallback |
 | `ctx.nodes` | nodes built-in | Node type registry; plugins register node definitions here; disabled node components are hidden |
 | `ctx.assets` | assets built-in | Legacy shared asset scope under `EPS_ASSETS_DIR` plus per-user personal scopes (`users/<userId>/`) for code/script editing, file management and runtime execution |
-| `ctx.graph` | jobs built-in | Graph normalization, variable/reference analysis and validation |
+| `ctx.graph` | jobs built-in | Graph normalization, job variable/reference analysis and validation (including secretRef rules) |
 | `ctx.jobs` | jobs built-in | Jobs, drafts, immutable revisions, publishing and version pins |
-| `ctx.secrets` | runs built-in | Credential reference resolution; values never enter storage or audit |
-| `ctx.process` | runs built-in | Bounded subprocess execution with process-tree termination |
-| `ctx.runner` | runs built-in | DAG execution, retries, per-node/downstream reruns with prior-run reuse, timeouts, cancellation, hooks and resource gates |
-| `ctx.backfill` | runs built-in | Optional in-memory batch-run manager: plan, serial execution, cancellation and the latest 50 records (not persisted) |
-| `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling and webhook dispatch |
+| `ctx.secrets` | kernel (root bootstrap) | Credential reference resolution (`EPS_SECRET_*` / in-memory); loaded by the composition root, not owned by the disableable runs plugin; values never enter storage or audit |
+| `ctx.process` | kernel (root bootstrap) | Bounded subprocess execution with process-tree termination; loaded by the composition root, independent of disableable runs |
+| `ctx.runner` | runs built-in | DAG execution, retries, per-node/downstream reruns (triggerType `rerun`, provenance, conservative prior-node reuse), timeouts, cancellation, hooks, resource gates and graceful shutdown (503 `runner_shutdown`) |
+| `ctx.backfill` | backfill built-in | Batch-run manager: plan, serial execution, cancel/cancelAll/dispose, abort signals, SQLite persistence (`backfill_records`/`backfill_items`), restart recovery and latest-50 in-memory view |
+| `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling; the scheduler plugin self-starts on enable, restarts ticking after disable→enable, and stops on fiber dispose; server bootstrap `start()` is idempotent |
+| `ctx.alerts` | alerts built-in | Alert provider registry, aggregate read/freshness (`lastTickAt`/`stale`/`sources`) and ack dispatch; default `watchdogFile` provider; `ctx.alerts.registerProvider()` SPI |
 
 The implementation may split these services across files or packages, but the
 names above are the public seam. Kernel routes are `GET /api/health`,
@@ -49,42 +50,59 @@ names above are the public seam. Kernel routes are `GET /api/health`,
 `/api/system/stats` and `/api/events`. All other API routes are host routes
 registered by built-in plugins (`/api/users*` and `/api/system/audits` by
 admin; code assets by assets; jobs, revisions, import and public webhooks by
-jobs; runs by runs; node catalog and runtime environments by catalog;
-scheduler has no routes and plugins is metadata-only).
+jobs; runs by runs; `/api/jobs/:code/backfill*` and `/api/backfills*` by
+backfill; `/api/alerts*` by alerts; node catalog and runtime environments by
+catalog; scheduler and settings have no routes; plugins is metadata-only).
+The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`;
+core feature modules are split into `feature-*.ts` (assets/jobs/runs/backfill/
+alerts/catalog/shared) with the plugin manager wiring metadata and config.
+`ctx.secrets` and `ctx.process` are bootstrapped at the composition root and
+are not disableable with the runs plugin.
 
-### Job variables and secret masking
+### Job variables, secretRef and masking
 
 `JobDraft.variableDefs?: JobVariableDef[]` declares job-level variables
 (`key`, `type` `string|number|boolean|json`, optional `required`, `secret`,
-`description`) while values stay in `defaultParams` and runtime params. A
-declared variable may have no default. `normalizeForComparison` defaults a
-missing `variableDefs` to `[]`, so legacy drafts and revisions do not become
-dirty; the field lives in the existing draft/revision JSON and YAML export
-(no database migration). `Graph.validate` checks definition shape, key pattern
-(`^[A-Za-z_][A-Za-z0-9_]*$`), duplicates, reserved names (built-in variables,
-`params`/`run`/`_eps`, and node keys), supported types, boolean/string metadata
-and strict default-value types, reporting `invalid_variable_*`,
-`duplicate_variable_key` and `reserved_variable_key`; publish rejects them
-with 422 `validation_failed`. Declared keys count as defined for
-`${params.key}` / `${key}` references even without a default, while
-undeclared references still fail with `unknown_variable`. At runtime
-`startRun`, `retryFailed` and `rerunFromNode` validate merged params against
-the effective definition and return 422 `variable_validation_failed` with
-`details.variables: [{key, reason: "missing" | "invalid_type"}]` before
-creating a run or audit.
+`description`, and `secretRef`) while ordinary values stay in `defaultParams`
+and runtime params. A declared ordinary variable may have no default.
+`normalizeForComparison` defaults a missing `variableDefs` to `[]`, so legacy
+drafts/revisions do not become dirty; the field lives in existing draft/
+revision JSON and YAML export (no database migration). `Graph.validate` checks
+shape, key pattern, duplicates, reserved names (built-ins, `params`/`run`/
+`_eps`, node keys), types, metadata booleans/strings, strict ordinary default
+types and secretRef rules, reporting `invalid_variable_*`,
+`duplicate_variable_key`, `reserved_variable_key`,
+`missing_variable_secret_ref` and `secret_variable_default_not_allowed`;
+publish rejects with 422 `validation_failed`. Declared keys count as defined
+for `${params.key}` / `${key}` references even without a default; undeclared
+references still fail with `unknown_variable`.
 
-Secret variables (`secret: true`) have present values replaced by `'***'` on
-read surfaces: `RunDetail`/`getRun` params, `run.updated` SSE params, node log
-text (`getNodeLog` and log SSE lines scrub secret strings/numbers), `run.start`
-audit params, and backfill records returned by the API. Execution and internal
-retry/rerun/backfill state retain raw values. This is not general data loss
-prevention: `defaultParams` in job drafts, revisions and YAML export stays
-plaintext, and node `output` is not automatically masked — do not store real
-credentials as defaults or in outputs; pass them at runtime.
+`secretRef` is the true-credential path: non-empty, no whitespace/control
+characters, implies `secret: true`, string type only, required whenever
+`secret: true` is set, and it forbids a plaintext `defaultParams` entry.
+`prepareRunParams` (used by startRun, retryFailed and rerunFromNode) rejects
+plaintext defaults/overrides for secretRef keys as `override_not_allowed`,
+ignores prior persisted markers, and resolves the value from
+`ctx.secrets.require(ref)` (`secret_unavailable` on failure). Only the
+`secret://<ref>` marker is written to `runs.params_json`; execution, hooks and
+templates resolve the actual string in memory. Failures return 422
+`variable_validation_failed` with `details.variables: [{key, reason:
+"missing" | "invalid_type" | "override_not_allowed" | "secret_unavailable"}]`
+before creating a run or audit.
+
+Read surfaces mask secret values (`secret: true` or `secretRef`) as `'***'`:
+`RunDetail`/`getRun` params, `run.updated` SSE params, node log text
+(`getNodeLog` and log SSE lines scrub resolved secret strings, longer first),
+`run.start` audit params and backfill records returned by the API. Drafts,
+revisions and YAML contain `secretRef` definitions but no secret values from
+the secret store. Limits: ordinary non-secret `defaultParams` remain plaintext
+in drafts/revisions/YAML/`GET /api/jobs`; node `output` is not automatically
+masked — never put real credentials in plaintext defaults or outputs.
 
 ## Built-in plugins
 
-The composition root registers built-ins in memory with
+The composition root registers the twelve built-ins in memory from the single
+declarative manifest `apps/server/src/builtin-manifest.ts` via
 `ctx.plugins.registerBuiltin(input)` with fields `name`, `version`,
 `displayName`, `description`, `permissions`, `nodes`, and optional
 `canDisable`, `component`, `config`, `order`, `requires` and `components`.
@@ -99,11 +117,13 @@ a restart; a missing row means enabled and `canDisable: false` built-ins ignore
 stored state. `PluginInfo` has 17 fields; the Web plugin list uses a fixed
 presentation (one built-in collapsible group and a flat third-party list)
 rather than grouping metadata.
-Built-ins with `canDisable: false` (general, nodes, plugins)
+Built-ins with `canDisable: false` (general, nodes, plugins, settings)
 reject enable/disable/rollback/remove with 409 `plugin.builtin_readonly`;
-built-ins with `canDisable: true` (assets, jobs, runs, scheduler, catalog,
-admin) allow enable/disable while rollback/remove still return 409
-`plugin.builtin_readonly`.
+built-ins with `canDisable: true` (assets, jobs, runs, backfill, alerts,
+scheduler, catalog, admin) allow enable/disable while rollback/remove still
+return 409 `plugin.builtin_readonly`. The settings shell is independent of
+admin: `@epscheduler/plugin-settings` provides `web:settings` and admin keeps
+only `api:users`/`api:audits`.
 
 Dependencies are declared as derived plugin ids in `requires`. Enabling a
 built-in with missing active dependencies returns 409
@@ -136,25 +156,30 @@ loaded), and a fresh set — including an empty set — replaces the cache so
 upgrade/rollback leaves no stale ghost components; inactive owners retain the
 last cache. There is no migration beyond v3. Default static Web
 components are assets `web:files` (文件管理), jobs `web:jobs`/`web:job-editor`,
-runs `web:runs`/`web:run-detail`, catalog `web:catalog`, plugins `web:plugins`
-(`canDisable: false`) and admin `web:system`; API components are grouped as
-`api:assets`, `api:jobs`, `api:transfer`, `api:webhooks`, `api:runs`,
-`api:catalog`, `api:users` and `api:audits`. Built-in dependency matrix: assets
-`web:files` → `['api:assets']`; jobs `web:jobs` → `['api:jobs']` and
-`web:job-editor` → `['api:assets', 'api:catalog', 'api:jobs']`; runs
-`web:runs`/`web:run-detail` → `['api:runs']`; catalog `web:catalog` →
-`['api:catalog']`; admin `web:system` → `['api:audits', 'api:users']`; API
-groups, assets `api:assets`, plugins `web:plugins` and general's thirteen
-`node:*` components are `[]`. See
+runs `web:runs`/`web:run-detail`, backfill `web:batch-runs`/`api:backfill`,
+alerts `web:alerts`/`api:alerts`, catalog `web:catalog`, plugins `web:plugins`
+(`canDisable: false`) and settings `web:settings` (`canDisable: false`); API
+components are grouped as `api:assets`, `api:jobs`, `api:transfer`,
+`api:webhooks`, `api:runs`, `api:backfill`, `api:alerts`, `api:catalog`,
+`api:users` and `api:audits`. Admin has no `web:system` component. Built-in
+dependency matrix: assets `web:files` → `['api:assets']`; jobs `web:jobs` →
+`['api:jobs']` and `web:job-editor` → `['api:assets', 'api:catalog',
+'api:jobs']`; runs `web:runs`/`web:run-detail` → `['api:runs']`; backfill
+`web:batch-runs` → `['api:backfill']` and plugin `requires: ['jobs', 'runs']`;
+alerts `web:alerts` → `['api:alerts']`; catalog `web:catalog` →
+`['api:catalog']`; API groups, assets `api:assets`, plugins `web:plugins`,
+settings `web:settings` and general's thirteen `node:*` components are `[]`. See
 [api-contract.md](api-contract.md#plugin-components) for the toggle API and
 error codes.
 
 A disabled built-in releases its derived plugin id so an external package with
 the same derived id but a different package name (for example
-`@acme/plugin-jobs` → `jobs`) can replace it. The replacement is listed next to
-the disabled built-in and persists across restarts; it takes over
-`/api/ext/api/<id>/*`, `/ext/<id>/*` pages and `eps ext` commands, but not the
-built-in host routes or compiled console pages. Installing a same-id external
+`@acme/plugin-jobs` → `jobs`) can take over only the extension surface. The
+replacement is listed next to the disabled built-in and persists across
+restarts; it owns `/api/ext/api/<id>/*`, `/ext/<id>/*` pages and `eps ext`
+commands, but never the built-in host routes (`/api/jobs*`, `/api/runs*`,
+etc.) or compiled console pages. Being disableable / replaceable on the
+extension surface does not mean the built-in as a whole can be replaced. Installing a same-id external
 package while the built-in is enabled fails with 409
 `plugin.extension_id_conflict` and keeps a removable failed record; enabling a
 built-in while an active external plugin owns the id also returns 409
@@ -181,24 +206,39 @@ Default built-ins:
   registers job, revision, import/export and public webhook host routes.
 - `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
   `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`) — the
-  `runsFeaturePlugin` component; provides `ctx.process`, `ctx.secrets`,
-  `ctx.runner` and the optional in-memory `ctx.backfill`, and registers
-  `POST /api/jobs/:code/runs`, `/api/runs*`, `/api/jobs/:code/backfill*`,
-  `/api/backfills*` and `/api/alerts*`.
+  `runsFeaturePlugin` component; provides `ctx.runner` and registers
+  `POST /api/jobs/:code/runs` and `/api/runs*`; declares `web:runs` and
+  `web:run-detail` (requires `api:runs`). `ctx.secrets`/`ctx.process` are
+  root-bootstrapped, not owned by runs.
+- `@epscheduler/plugin-backfill` (id `backfill`, "批量运行", order 45,
+  `canDisable: true`, `requires: ['jobs', 'runs']`) — `backfillFeaturePlugin`;
+  provides `ctx.backfill` and registers `/api/jobs/:code/backfill*` and
+  `/api/backfills*`; components `web:batch-runs` (批量运行, requires
+  `api:backfill`) and `api:backfill`.
+- `@epscheduler/plugin-alerts` (id `alerts`, "告警中心", order 47,
+  `canDisable: true`, `requires: []`) — `alertsFeaturePlugin` with `dataDir`;
+  provides `ctx.alerts` (provider registry/aggregation/freshness/ack) and
+  `/api/alerts*`; components `web:alerts` and `api:alerts`.
 - `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
   `canDisable: true`, `requires: ['jobs', 'runs']`) — the `schedulerPlugin`
-  component; provides `ctx.scheduler` and has no HTTP routes.
+  component; provides `ctx.scheduler`, self-starts its ticker while active
+  (disabled config stays idle), restarts on re-enable, stops on dispose, and
+  has no HTTP routes.
 - `@epscheduler/plugin-catalog` (id `catalog`, "节点目录", order 60,
   `canDisable: true`, `requires: ['nodes']`) — the `catalogFeaturePlugin`
   component; registers `/api/nodetypes*` and `/api/runtime-environments`.
 - `@epscheduler/plugin-plugins` (id `plugins`, "插件管理", order 70,
   `canDisable: false`, `requires: []`) — metadata-only control-plane entry; the
   plugin management API remains in the kernel.
+- `@epscheduler/plugin-settings` (id `settings`, "设置", order 75,
+  `canDisable: false`, `requires: []`) — metadata-only settings shell providing
+  compiled page `web:settings` (non-disableable); the Settings page is
+  independent of admin.
 - `@epscheduler/plugin-admin` (id `admin`, "系统管理", order 80,
   `canDisable: true`, `requires: []`) — the `adminPlugin` component, which
-  registers the user and audit host routes (`/api/users*`,
-  `/api/system/audits`). Disabling it disposes the component and removes those
-  routes immediately, and enabling restores them.
+  registers only user and audit host routes (`/api/users*`,
+  `/api/system/audits`, components `api:users`/`api:audits`; no `web:system`).
+  Disabling it removes only those APIs; the Settings page remains available.
 
 `GET /api/plugins` is readable by every authenticated role (`read`); all other
 plugin management endpoints require `admin`.
@@ -236,8 +276,11 @@ want Web hints.
 ## Persistence
 
 SQLite is the only source of truth for job definitions, revisions, runs,
-users and installed plugins. Run artifacts and logs live under the configured
-data directory. The database schema is created by ordered SQL migrations: v1
+users and installed plugins. Run state and node logs are stored in SQLite
+(with their JSON payloads); there is no core artifact store under the data
+directory — a node may emit explicit `output.artifacts` links in its output,
+which the host stores verbatim and the Web only displays as external http/https
+links. The database schema is created by ordered SQL migrations: v1
 is the initial schema and v2 creates `builtin_plugin_state` (`name`, `enabled`
 with CHECK 0/1, `updated_at`) for enable/disable state of disableable built-in
 plugins; v3 creates `plugin_component_state` (`plugin_name`, `component_id`,
@@ -251,19 +294,34 @@ columns to older databases idempotently and creates the parent index; this is
 an in-place schema compatibility step, so `schema_migrations` remains `[1, 2,
 3]` and legacy runs read back with `null` parent fields.
 
-Batch-run state is not stored in SQLite: the runs plugin keeps plans and
-records in memory (`ctx.backfill`), newest first up to 50 records, and executes
-pending items serially as real runs with `triggerType: "backfill"`; a restart
-drops batch-run records. API paths and identifiers remain `/api/backfills*`
-and `backfill.*`. Alert data is external as well: `GET /api/alerts`
-reads the watchdog state file (`EPS_WATCHDOG_STATE_FILE`, otherwise
-`<dataDir>/../watchdog/state.json`) and its sibling `acks.json`;
-acknowledgements are merged with a same-directory temp file and atomic rename.
+Batch-run records and items are persisted in SQLite (`backfill_records` and
+`backfill_items`, created idempotently at startup; no new migration version —
+`schema_migrations` remains `[1, 2, 3]`), with `params_json` storing only the
+masked public params snapshot. Every state change/finish writes the record and
+rebuilds items in a transaction (a persistence failure is logged, not fatal).
+The DB retains all records; `Backfill.list()`/`GET /api/backfills` still return
+the latest 50 newest-first while `get(id)` can retrieve older persisted
+records. Startup first recovers records left `running`: the batch becomes
+`failed`, its `running` items become `failed`, `pending` items become
+`cancelled` with `error: "Interrupted by server restart"`/`finishedAt = now`,
+other statuses stay unchanged; recovery is written back, never auto-resumes,
+and does not touch `runs`; then the latest 50 are loaded. Terminal batches emit
+`backfill.finish` once plus `backfill.complete`/`backfill.failed`; explicit
+cancel adds `backfill.cancel`; audit details contain ids/status/counts only
+(no params/secrets). API paths/identifiers remain `/api/backfills*` and
+`backfill.*`; `dispose`/`cancelAll` abort loops and reject new batches with 503
+`backfill_unavailable`. Alert data is external and provider-based
+(`ctx.alerts`): the default `watchdogFile` provider reads the watchdog state
+file (`EPS_WATCHDOG_STATE_FILE`, otherwise `<dataDir>/../watchdog/state.json`)
+and sibling `acks.json`; acknowledgements are merged with a same-directory
+temp file and atomic rename, and providers may supply their own `read`/`ack`.
 The API never modifies the watchdog state file and adds no schema migration.
-Job variables add no table or migration either: `variableDefs` is stored in
-the existing draft/revision JSON and YAML, with legacy rows normalizing to
-`[]`; `defaultParams` values (including defaults for `secret` variables) stay
-plaintext there.
+Job variables add no table or migration either: `variableDefs` (including
+`secretRef` names) is stored in existing draft/revision JSON and YAML, with
+legacy rows normalizing to `[]`; secret values are resolved from
+`ctx.secrets`, only `secret://<ref>` markers are stored in `runs.params_json`,
+and `secretRef` values never appear in drafts, revisions, YAML, audit or logs.
+Ordinary non-secret `defaultParams` remain plaintext there.
 
 Extensions are an in-memory registry served as `ctx.extensions`: active
 plugins register Web pages, extension API routes, CLI commands, settings
@@ -348,17 +406,26 @@ stored revision with the draft uses normalized definitions, so adding an
 optional field with a default must not mark existing revisions dirty.
 
 Node-level rerun (`POST /api/runs/:jobCode/:runSeq/rerun`) creates a new
-`triggerType: "retry"` run in the prior run's mode. It reruns the target node
-and, by default (`scope: "downstream"`), its transitive descendants; with
-`scope: "node"` only the target. When the effective definition equals the prior
-run's definition, other terminal node rows are reused as-is (outputs, status
-and timings) while selected nodes execute fresh; if the definition changed, all
-nodes run fresh. Override params merge on top of the prior run's params and
-revision defaults. Test reruns use the current draft and the rerunning user's
-identity; real reruns require the clean latest revision, verify host version
-and provider pins, and run as the publisher. Reruns record a `run.rerun` audit
-entry with `fromRunSeq`, `nodeKey`, `scope`, `mode`, `revisionNo` and
-`paramsOverride` (override key list).
+`triggerType: "rerun"` run (`RunDetail.rerunOf = {jobCode, runSeq, nodeKey,
+scope}`) in the prior run's mode; `retryFailed` remains `triggerType:
+"retry"` with `rerunOf: null`. Rerun targets the node plus, by default
+(`scope: "downstream"`), its transitive descendants; `scope: "node"` reruns
+only the target and reuses downstream rows too (the Web marks such stale
+reuse). Other terminal node rows from the prior run are copied as-is
+(`NodeRun.reused = true`, `reusedFromRunSeq = prior runSeq`) only when the
+normalized effective definition, plugin pins and host version all match. If an
+override param affects a top-level param referenced by a node that would be
+reused (conservative scan of node config templates for `${params.x}` / `${x}`
+/ `${params}`), the whole graph runs fresh instead; an unused override keeps
+reuse. Fresh nodes carry `reused: false`, `reusedFromRunSeq: null`. Params
+merge `defaultParams <- prior params <- override params`, with secretRef values
+re-resolved rather than overridden. Test reruns use the current draft and
+rerunning user identity; real reruns require the clean latest revision, host
+version and provider pins, and run as the publisher. Reruns record a
+`run.rerun` audit entry with `fromRunSeq`, `nodeKey`, `scope`, `mode`,
+`revisionNo` and `paramsOverride` (override key list). A runner shutting down
+rejects new runs (including reruns/retries) with 503 `runner_shutdown` and
+aborts active runs with a shutdown reason.
 
 Scheduling uses croner for `kind: "cron"`: standard 5-field expressions
 (`minute hour day month weekday`) and croner's optional 6-field form with
@@ -380,32 +447,42 @@ Business pages are compiled React pages registered in
 
 - jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
   and `/jobs/:code` (not in navigation);
-- runs: `/runs` (navigation, order 20), `/runs/:jobCode/:runSeq` (not in
-  navigation), `/batch-runs` (批量运行, navigation order 22; internal page id remains
-  `backfill`; legacy `/backfill` redirects to `/batch-runs` preserving query
-  string and hash) and `/alerts` (告警中心, navigation order 24); the list has a **仅顶层运行** (`rootOnly`)
+- runs: `/runs` (navigation, order 20) and `/runs/:jobCode/:runSeq` (not in
+  navigation), owned by the disableable `runs` plugin (`web:runs`,
+  `web:run-detail`, `api:runs`); the list has a **仅顶层运行** (`rootOnly`)
   toggle, the detail page links a child run to its parent run/node and lists
   its child job runs, offers node/downstream rerun with optional parameter
-  overrides, and shows artifacts extracted from node outputs (`output.artifacts`
-  plus common `*_url` fields, http/https only);
+  overrides, marks reused nodes (`复用自 #N`) and warns about stale reuse for
+  `scope: "node"` downstream nodes, and shows explicit output artifacts;
+- backfill: `/batch-runs` (批量运行, navigation order 22; internal page id
+  remains `backfill`, owned by the disableable `backfill` plugin; component
+  `web:batch-runs` requires `api:backfill`; legacy `/backfill` redirects to
+  `/batch-runs` preserving query string and hash);
+- alerts: `/alerts` (告警中心, navigation order 24, owned by the disableable
+  `alerts` plugin; component `web:alerts`, internal page id `alerts`);
 - catalog: `/catalog` (navigation, order 30);
 - assets: `/files` (navigation label 文件管理, order 35, all authenticated roles,
   owned by the disableable `assets` plugin; internal page id `files`, component
   `web:files` requiring `api:assets`);
 - plugins: `/plugins` (navigation, order 40, admin-only, built-in read-only);
-- admin: `/settings` (navigation label 设置, order 50, all authenticated roles,
-  disableable; internal page id `system`, component `web:system`, SPA path
-  `/settings`; built-in system sections remain admin-only inside the page).
+- settings: `/settings` (navigation label 设置, order 50, all authenticated
+  roles, owned by the non-disableable `settings` plugin; internal page id
+  `settings`, component `web:settings`; independent of `admin`, whose plugin
+  now exposes only `api:users`/`api:audits`).
 
 In the job editor, job settings present **作业变量** as rows (key, type,
-default value or “no default”, required, secret, description) for variables
-declared in `variableDefs`; legacy `defaultParams` without definitions appear
-as rows with inferred types and are preserved until edited. The variable
-picker lists every declared variable, including declarations without defaults,
-with type/required/secret/description markers (never previewing a secret
-default). The run dialog edits runtime params as JSON (本次运行参数（高级）),
-pre-fills declared secret variables as `***`, and omits unchanged `***`
-entries on submit so the backend uses the stored default or previous value.
+default value or “no default”, required, secretRef and description) for
+variables declared in `variableDefs`; legacy `defaultParams` without
+definitions appear as rows with inferred types and are preserved until edited.
+`secretRef` variables require a server secret name, are string-only and cannot
+have a default; legacy `secret: true` without `secretRef` is rejected. The
+variable picker lists every declared variable, including declarations without
+defaults, with type/required/secret/description markers (never previewing a
+secret default; secretRef variables show the reference name only). The run
+dialog keeps editing runtime params as JSON (本次运行参数（高级）); secretRef
+variables are injected by the server, never displayed and rejected if entered
+as same-named override keys, while legacy secret values remain masked as
+`***` (unchanged `***` omitted on submit).
 
 Navigation order is jobs 10, runs 20, batch runs 22, alerts 24, catalog 30, files 35,
 plugins 40, settings 50, followed by external iframe pages (1000+). Navigation visibility and route
@@ -418,16 +495,19 @@ available built-in navigation page for the current role and plugin state, then
 the first external iframe page, and otherwise render the kernel empty state
 (`builtin-pages-empty`: "当前没有可用的功能页面，请联系管理员启用或安装插件。").
 `web:jobs` and `web:job-editor` toggle independently, as do `web:runs`,
-`web:run-detail`, `web:catalog`, `web:files` and `web:system`; `web:files`
-requires `api:assets` (disable `web:files` before disabling `api:assets`), and
-`web:plugins` is read-only. The batch-runs (`/batch-runs`) and alerts (`/alerts`)
-pages have no dedicated backend component entries and are available whenever the `runs` plugin is
-enabled (missing `web:<pageId>` components are treated as enabled).
+`web:run-detail`, `web:batch-runs`, `web:alerts`, `web:catalog`, `web:files`
+and `web:settings`; `web:batch-runs` requires `api:backfill` (`api:backfill`
+must be enabled); `web:alerts` requires `api:alerts`; `web:files` requires
+`api:assets` (disable `web:files` before disabling `api:assets`); `web:plugins`
+and `web:settings` are read-only. Disabling the `backfill` or `alerts` plugin
+removes its routes/page together with its components.
 The legacy `/system` path redirects to `/settings` (preserving query string and
 hash), so `?tab=info|users|audit` deep links keep working. The Settings page is
-available to every authenticated role while the `admin` plugin and its
-`web:system` component are enabled; the header reads 管理用户、查看操作记录，并配置插件。
-for admins and 管理个人设置与插件提供的设置。 for other roles. Admins see
+provided by the always-active `@epscheduler/plugin-settings` (`web:settings`)
+and is available to every authenticated role independently of `admin`; the
+header reads 管理用户、查看操作记录，并配置插件。 for admins and 管理个人设置与插件提供的设置。
+for other roles. Disabling `admin` removes only `/api/users*` and
+`/api/system/audits`; the Settings shell remains. Admins see
 three fixed built-in sections in order — 系统概览 (`info`), 用户管理 (`users`)
 and 操作记录 (`audit`) — plus a 插件设置 group listing plugin sections from
 `GET /api/ext/settings`; non-admins see only plugin sections, default to the
@@ -451,8 +531,8 @@ External plugin pages referenced by active settings sections (matching
 `pluginId` + `pageId`) are hidden from the main sidebar only while the
 Settings page is available and the settings list loaded successfully. During
 the initial settings request, external entries wait for the result; on a
-settings error or when the admin plugin/`web:system` is unavailable, external
-navigation fails open and entries remain visible. Direct
+settings error or when the Settings page is unavailable, external navigation
+fails open and entries remain visible. Direct
 `/ext/<pluginId>/<pageId>` routes and iframe pages remain available regardless
 of navigation visibility, unreferenced external pages remain in navigation,
 and extension-page/settings caches refresh after plugin lifecycle/component
@@ -704,10 +784,12 @@ API; disableable built-ins (assets, jobs, runs, scheduler, catalog, admin) can
 be enabled or disabled, persist that choice in `builtin_plugin_state`, and
 lose their host routes and compiled console pages while disabled. Disabling a
 built-in releases its derived plugin id: an external plugin with the same
-derived id but a different package name can replace it for extension routes,
-iframe pages and CLI commands only; the built-in host routes and compiled
-console pages do not return until the built-in is enabled again (which
-requires the conflicting external plugin to be disabled or removed first).
+derived id but a different package name can take over only extension routes
+(`/api/ext/api/<id>/*`), iframe pages and CLI commands; it never takes over
+the built-in host routes or compiled console pages. Disableability and
+extension-surface replacement do not mean the built-in as a whole can be
+replaced; built-in host routes/pages return only when the built-in is enabled
+again (after the conflicting external plugin is disabled or removed).
 Component-level enable/disable is an admin-only, audited availability gate
 (`POST /api/plugins/components/*`), not a sandbox: plugin code remains loaded
 and other components continue running. Disabling a node component is blocked

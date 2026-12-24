@@ -12,12 +12,15 @@ const NAMES = {
   assets: '@epscheduler/plugin-assets',
   jobs: '@epscheduler/plugin-jobs',
   runs: '@epscheduler/plugin-runs',
+  backfill: '@epscheduler/plugin-backfill',
+  alerts: '@epscheduler/plugin-alerts',
   scheduler: '@epscheduler/plugin-scheduler',
   catalog: '@epscheduler/plugin-catalog',
   plugins: '@epscheduler/plugin-plugins',
+  settings: '@epscheduler/plugin-settings',
   admin: '@epscheduler/plugin-admin',
 } as const
-const ALL_BUILTINS = [NAMES.general, NAMES.nodes, NAMES.assets, NAMES.jobs, NAMES.runs, NAMES.scheduler, NAMES.catalog, NAMES.plugins, NAMES.admin]
+const ALL_BUILTINS = [NAMES.general, NAMES.nodes, NAMES.assets, NAMES.jobs, NAMES.runs, NAMES.backfill, NAMES.alerts, NAMES.scheduler, NAMES.catalog, NAMES.plugins, NAMES.settings, NAMES.admin]
 const cleanup: string[] = []
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -99,7 +102,7 @@ describe('split built-in plugins: dependency validation, route groups and recove
   let editor: { token: string }
   let viewer: { token: string }
 
-  it('lists nine builtins with requires, enforces required_by/dependency_unavailable and toggles route groups', async () => {
+  it('lists twelve builtins with requires, enforces required_by/dependency_unavailable and toggles route groups', async () => {
     server = await start(dataDir)
     try {
       admin = await login(server.url)
@@ -122,14 +125,17 @@ describe('split built-in plugins: dependency validation, route groups and recove
       expect(byName(NAMES.assets)).toMatchObject({ builtin: true, canDisable: true, requires: [], displayName: '代码资源' })
       expect(byName(NAMES.jobs)).toMatchObject({ builtin: true, canDisable: true, requires: ['nodes', 'assets'], displayName: '作业管理' })
       expect(byName(NAMES.runs)).toMatchObject({ builtin: true, canDisable: true, requires: ['nodes', 'assets', 'jobs'], displayName: '运行与历史' })
+      expect(byName(NAMES.backfill)).toMatchObject({ builtin: true, canDisable: true, requires: ['jobs', 'runs'], displayName: '批量运行' })
+      expect(byName(NAMES.alerts)).toMatchObject({ builtin: true, canDisable: true, requires: [], displayName: '告警中心' })
       expect(byName(NAMES.scheduler)).toMatchObject({ builtin: true, canDisable: true, requires: ['jobs', 'runs'], displayName: '调度器' })
       expect(byName(NAMES.catalog)).toMatchObject({ builtin: true, canDisable: true, requires: ['nodes'], displayName: '节点目录' })
       expect(byName(NAMES.plugins)).toMatchObject({ builtin: true, canDisable: false, requires: [], displayName: '插件管理' })
+      expect(byName(NAMES.settings)).toMatchObject({ builtin: true, canDisable: false, requires: [], displayName: '设置' })
       expect(byName(NAMES.admin)).toMatchObject({ builtin: true, canDisable: true, requires: [], displayName: '系统管理' })
       expect(server.ctx.db.all('SELECT name FROM plugins')).toEqual([])
       expect(server.ctx.db.all('SELECT name FROM plugin_versions')).toEqual([])
       const info = await api(server.url, viewer.token, 'GET', '/api/system/info')
-      expect(info.body.plugins).toBe(9)
+      expect(info.body.plugins).toBe(12)
 
       // All business groups are served while their builtins are enabled.
       expect((await api(server.url, viewer.token, 'GET', '/api/nodetypes')).status).toBe(200)
@@ -152,11 +158,11 @@ describe('split built-in plugins: dependency validation, route groups and recove
       expect(jobsBlocked.status).toBe(409)
       expect(jobsBlocked.body.error.code).toBe('plugin.required_by')
       expect(jobsBlocked.body.error.details).toMatchObject({ name: NAMES.jobs, id: 'jobs' })
-      expect(jobsBlocked.body.error.details.dependents).toEqual(expect.arrayContaining([NAMES.runs, NAMES.scheduler]))
+      expect(jobsBlocked.body.error.details.dependents).toEqual(expect.arrayContaining([NAMES.runs, NAMES.backfill, NAMES.scheduler]))
       const runsBlocked = await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: NAMES.runs })
       expect(runsBlocked.status).toBe(409)
       expect(runsBlocked.body.error.code).toBe('plugin.required_by')
-      expect(runsBlocked.body.error.details.dependents).toEqual(expect.arrayContaining([NAMES.scheduler]))
+      expect(runsBlocked.body.error.details.dependents).toEqual(expect.arrayContaining([NAMES.backfill, NAMES.scheduler]))
       const assetsBlocked = await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: NAMES.assets })
       expect(assetsBlocked.status).toBe(409)
       expect(assetsBlocked.body.error.code).toBe('plugin.required_by')
@@ -168,6 +174,21 @@ describe('split built-in plugins: dependency validation, route groups and recove
       expect(offScheduler.status, JSON.stringify(offScheduler.body)).toBe(200)
       expect(offScheduler.body).toMatchObject({ enabled: false, status: 'disabled', requires: ['jobs', 'runs'] })
       expect((server.ctx as any).get('scheduler')).toBeUndefined()
+
+      // Disable backfill independently: its routes 404 while runs/jobs keep working; backfill service is gone.
+      const offBackfill = await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: NAMES.backfill })
+      expect(offBackfill.status, JSON.stringify(offBackfill.body)).toBe(200)
+      for (const [method, path, body] of [
+        ['POST', '/api/jobs/any/backfill/plan', {}],
+        ['POST', '/api/jobs/any/backfill', {}],
+        ['GET', '/api/backfills', undefined],
+      ] as const) {
+        const res = await api(server.url, admin.token, method, path, body)
+        expect(res.status, `${method} ${path}`).toBe(404)
+        expect(res.body.error.code).toBe('not_found')
+      }
+      expect((server.ctx as any).get('backfill')).toBeUndefined()
+      expect((await api(server.url, admin.token, 'GET', '/api/runs')).status).toBe(200)
 
       // Disable runs: its routes 404 while jobs/catalog routes keep working; runner service is gone.
       const offRuns = await api(server.url, admin.token, 'POST', '/api/plugins/disable', { name: NAMES.runs })
@@ -242,12 +263,14 @@ describe('split built-in plugins: dependency validation, route groups and recove
       expect((await api(server.url, admin.token, 'GET', '/api/jobs')).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: NAMES.runs })).status).toBe(200)
       expect((await api(server.url, admin.token, 'GET', '/api/runs')).status).toBe(200)
+      expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: NAMES.backfill })).status).toBe(200)
+      expect((await api(server.url, admin.token, 'GET', '/api/backfills')).status).toBe(200)
       expect((await api(server.url, admin.token, 'POST', '/api/plugins/enable', { name: NAMES.scheduler })).status).toBe(200)
       expect((server.ctx as any).get('scheduler')).toBeTruthy()
       expect((await api(server.url, viewer.token, 'GET', '/api/nodetypes')).status).toBe(200)
       expect((await api(server.url, viewer.token, 'GET', '/api/runtime-environments')).status).toBe(200)
       const finalInfo = await api(server.url, viewer.token, 'GET', '/api/system/info')
-      expect(finalInfo.body.plugins).toBe(9)
+      expect(finalInfo.body.plugins).toBe(12)
     } finally {
       await server.close()
     }
@@ -267,7 +290,7 @@ describe('builtin state persistence and same-id external replacement', () => {
       first = await start(dataDir)
       let creds = await login(first.url)
       // Disable dependents then jobs (persisted).
-      for (const name of [NAMES.scheduler, NAMES.runs, NAMES.jobs]) {
+      for (const name of [NAMES.scheduler, NAMES.backfill, NAMES.runs, NAMES.jobs]) {
         const res = await api(first.url, creds.token, 'POST', '/api/plugins/disable', { name })
         expect(res.status, `${name}: ${JSON.stringify(res.body)}`).toBe(200)
       }
@@ -302,6 +325,7 @@ describe('builtin state persistence and same-id external replacement', () => {
       expect(list2.body.items.map((p: any) => p.name)).toEqual([...ALL_BUILTINS, EXTERNAL_JOBS])
       expect(list2.body.items.find((p: any) => p.name === NAMES.jobs)).toMatchObject({ enabled: false, status: 'disabled' })
       expect(list2.body.items.find((p: any) => p.name === NAMES.runs)).toMatchObject({ enabled: false, status: 'disabled' })
+      expect(list2.body.items.find((p: any) => p.name === NAMES.backfill)).toMatchObject({ enabled: false, status: 'disabled' })
       expect(list2.body.items.find((p: any) => p.name === NAMES.scheduler)).toMatchObject({ enabled: false, status: 'disabled' })
       expect(list2.body.items.find((p: any) => p.name === NAMES.assets)).toMatchObject({ enabled: true, status: 'active' })
       expect(list2.body.items.find((p: any) => p.name === EXTERNAL_JOBS)).toMatchObject({ enabled: true, status: 'active', builtin: false })
@@ -319,6 +343,8 @@ describe('builtin state persistence and same-id external replacement', () => {
       expect((await api(second.url, creds.token, 'GET', '/api/jobs')).status).toBe(200)
       expect((await api(second.url, creds.token, 'POST', '/api/plugins/enable', { name: NAMES.runs })).status).toBe(200)
       expect((await api(second.url, creds.token, 'GET', '/api/runs')).status).toBe(200)
+      expect((await api(second.url, creds.token, 'POST', '/api/plugins/enable', { name: NAMES.backfill })).status).toBe(200)
+      expect((await api(second.url, creds.token, 'GET', '/api/backfills')).status).toBe(200)
       expect((await api(second.url, creds.token, 'POST', '/api/plugins/enable', { name: NAMES.scheduler })).status).toBe(200)
       expect((serverService(second, 'scheduler'))).toBeTruthy()
       expect(second.ctx.db.get<{ enabled: number }>('SELECT enabled FROM builtin_plugin_state WHERE name = ?', [NAMES.jobs])).toEqual({ enabled: 1 })
@@ -349,7 +375,7 @@ describe('inconsistent persisted builtin states are normalised on restart (F-1)'
       // with runs/scheduler disabled (normal API cannot produce this due to required_by checks).
       first.ctx.db.run("INSERT INTO builtin_plugin_state (name, enabled, updated_at) VALUES (?, 1, '2026-01-01T00:00:00.000Z') ON CONFLICT(name) DO UPDATE SET enabled = 1", [NAMES.jobs])
       first.ctx.db.run("INSERT INTO builtin_plugin_state (name, enabled, updated_at) VALUES (?, 0, '2026-01-01T00:00:00.000Z') ON CONFLICT(name) DO UPDATE SET enabled = 0", [NAMES.assets])
-      for (const n of [NAMES.scheduler, NAMES.runs]) {
+      for (const n of [NAMES.scheduler, NAMES.backfill, NAMES.runs]) {
         first.ctx.db.run("INSERT INTO builtin_plugin_state (name, enabled, updated_at) VALUES (?, 0, '2026-01-01T00:00:00.000Z') ON CONFLICT(name) DO UPDATE SET enabled = 0", [n])
       }
       void creds
@@ -364,8 +390,8 @@ describe('inconsistent persisted builtin states are normalised on restart (F-1)'
       expect(String(jobs.error)).toMatch(/Missing dependencies: assets/)
       expect((await api(second.url, c2.token, 'GET', '/api/jobs')).status).toBe(404)
       const info = await api(second.url, c2.token, 'GET', '/api/system/info')
-      // Active builtins: general, nodes, catalog, plugins, admin = 5 (jobs failed, assets/runs/scheduler disabled).
-      expect(info.body.plugins).toBe(5)
+      // Active builtins: general, nodes, alerts, catalog, plugins, settings, admin = 7 (jobs/backfill failed, assets/runs/scheduler disabled).
+      expect(info.body.plugins).toBe(7)
       // Enabling still fails cleanly while the dependency is missing.
       const denied = await api(second.url, c2.token, 'POST', '/api/plugins/enable', { name: NAMES.jobs })
       expect(denied.status).toBe(409)

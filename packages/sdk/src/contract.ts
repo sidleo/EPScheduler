@@ -119,7 +119,16 @@ export interface JobVariableDef {
   type: JobVariableType
   required?: boolean
   secret?: boolean
+  /** Server secret name resolved through `ctx.secrets.require(ref)`; implies `secret: true`. */
+  secretRef?: string
   description?: string
+}
+
+export type VariableValidationReason = 'missing' | 'invalid_type' | 'override_not_allowed' | 'secret_unavailable'
+
+export interface VariableValidationIssue {
+  key: string
+  reason: VariableValidationReason
 }
 
 export interface JobSummary {
@@ -201,6 +210,7 @@ export type RunTriggerType =
   | 'cron'
   | 'webhook'
   | 'retry'
+  | 'rerun'
   | 'backfill'
 
 export interface RunSummary {
@@ -233,11 +243,37 @@ export interface NodeRun {
   output: unknown
   error: string | null
   logs: string[]
+  /** True when this node row was copied from a prior run instead of executing in this run. */
+  reused: boolean
+  /** Source run sequence for a reused node row; null for fresh nodes. */
+  reusedFromRunSeq: number | null
+}
+
+export interface RerunOf {
+  jobCode: string
+  runSeq: number
+  nodeKey: string
+  scope: 'node' | 'downstream'
 }
 
 export interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+  /** Provenance for a rerunFromNode run; null for all other runs. */
+  rerunOf: RerunOf | null
+}
+
+/**
+ * Optional item in a node's `output.artifacts` array. The host stores node output verbatim and
+ * does not validate URLs or persist artifacts; consumers (Web/CLI) may render http/https URLs
+ * and offer a rerun action using `rerun.nodeKey` / `rerun.params`.
+ */
+export interface NodeArtifact {
+  name: string
+  url: string
+  kind?: string
+  description?: string
+  rerun?: { nodeKey: string; params?: Record<string, unknown> }
 }
 
 /** Entry shape written by the external watchdog into its state file (returned as-is). */
@@ -260,11 +296,42 @@ export interface AlertAck {
   at: string
 }
 
+export interface AlertSourceInfo {
+  id: string
+  label: string
+  available: boolean
+  lastTickAt: string | null
+  stale: boolean
+}
+
+/** Normalized view of one alert source (default: watchdogFile). */
+export interface AlertFeed {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
+  lastTickAt?: string | null
+  stale?: boolean
+}
+
+/** Provider SPI registered through `ctx.alerts.registerProvider()`. */
+export interface AlertProvider {
+  id: string
+  label?: string
+  read(): AlertFeed | Promise<AlertFeed>
+  ack?(key: string, by: string): AlertAck | Promise<AlertAck>
+}
+
 export interface AlertsResponse {
   available: boolean
   active: AlertEntry[]
   history: AlertEntry[]
   acked: Record<string, AlertAck>
+  lastTickAt: string | null
+  stale: boolean
+  /** Single provider id (e.g. `watchdogFile`) when one provider is queried, `aggregate` for multiple, `none` for zero. */
+  source: string
+  sources: AlertSourceInfo[]
 }
 
 export interface NodeTypeInfo {

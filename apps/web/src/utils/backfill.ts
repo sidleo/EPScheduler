@@ -214,7 +214,7 @@ export function parseBackfillParams(input: string): ParseResult<Record<string, u
     return { ok: false, error: '自定义参数不是合法的 JSON，请检查括号、引号与逗号。' }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: '自定义参数必须是 JSON 对象，例如 {"force_resend": true}。' }
+    return { ok: false, error: '自定义参数必须是 JSON 对象，例如 {"flag": true}。' }
   }
   return { ok: true, value: parsed as Record<string, unknown> }
 }
@@ -242,7 +242,10 @@ function replacePlaceholders(value: unknown, tokens: Record<string, string>): un
   return value
 }
 
-/** 生成某一批量运行项的运行参数：注入 date/run_hhmm/run_ts/run_date，并递归替换自定义参数中的占位符。 */
+/**
+ * 生成某一批量运行项的运行参数：注入 params.batch = { date, dateCompact, slot, slotCompact, runTs }，
+ * 再浅合并自定义参数（自定义参数可覆盖 batch 或其它键），并递归替换自定义参数中的占位符。
+ */
 export function buildBackfillRunParams(
   custom: Record<string, unknown> | undefined,
   date: string,
@@ -252,10 +255,13 @@ export function buildBackfillRunParams(
   const slotCompact = slot.replace(':', '')
   const runTs = `${dateCompact}${slotCompact}`
   const base: Record<string, unknown> = {
-    date: dateCompact,
-    run_hhmm: slotCompact,
-    run_ts: runTs,
-    run_date: date,
+    batch: {
+      date,
+      dateCompact,
+      slot,
+      slotCompact,
+      runTs,
+    },
   }
   if (!custom) return base
   const tokens: Record<string, string> = {

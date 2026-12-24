@@ -130,7 +130,7 @@ describe('built-in admin functional plugin: lifecycle, host routes and kernel sh
       status: 'active',
       error: null,
       displayName: '系统管理',
-      description: '用户管理与系统设置（用户管理、审计查询）',
+      description: '用户管理与审计查询',
       source: null,
       permissions: [],
       nodes: [],
@@ -166,10 +166,17 @@ describe('built-in admin functional plugin: lifecycle, host routes and kernel sh
       '@epscheduler/plugin-assets',
       '@epscheduler/plugin-jobs',
       '@epscheduler/plugin-runs',
+      '@epscheduler/plugin-backfill',
+      '@epscheduler/plugin-alerts',
       '@epscheduler/plugin-scheduler',
       '@epscheduler/plugin-catalog',
       '@epscheduler/plugin-plugins',
+      '@epscheduler/plugin-settings',
       '@epscheduler/plugin-admin',
+    ])
+    expect(adminEntry.components).toEqual([
+      { id: 'api:audits', type: 'api', label: 'API audits', enabled: true, canDisable: true, requires: [] },
+      { id: 'api:users', type: 'api', label: 'API users', enabled: true, canDisable: true, requires: [] },
     ])
     expect(res.body.items.find((p: any) => p.name === '@epscheduler/plugin-nodes')).toMatchObject({
       builtin: true,
@@ -312,6 +319,9 @@ describe('built-in admin functional plugin: lifecycle, host routes and kernel sh
     expect(list.status).toBe(200)
     expect(list.body.items.find((p: any) => p.name === ADMIN_PLUGIN)).toMatchObject({ enabled: false, status: 'disabled', canDisable: true, builtin: true })
     expect(list.body.items.find((p: any) => p.name === '@epscheduler/plugin-general')).toMatchObject({ enabled: true, status: 'active', canDisable: false })
+    const settingsEntry = list.body.items.find((p: any) => p.name === '@epscheduler/plugin-settings')
+    expect(settingsEntry).toMatchObject({ enabled: true, status: 'active', canDisable: false, displayName: '设置', requires: [] })
+    expect(settingsEntry.components).toEqual([{ id: 'web:settings', type: 'web', label: '设置', enabled: true, canDisable: false, requires: [] }])
     // No DB records for builtins were created by disabling.
     expect(server.ctx.db.all('SELECT name FROM plugins')).toEqual([])
     expect(server.ctx.db.all('SELECT name FROM plugin_versions')).toEqual([])
@@ -344,8 +354,8 @@ describe('built-in admin functional plugin: lifecycle, host routes and kernel sh
     const info = await api(server.url, viewer.token, 'GET', '/api/system/info')
     expect(info.status).toBe(200)
     for (const key of ['version', 'node', 'cordis', 'uptimeSeconds', 'plugins', 'nodes']) expect(info.body).toHaveProperty(key)
-    // general + nodes/assets/jobs/runs/scheduler/catalog/plugins stay active while admin is disabled
-    expect(info.body.plugins).toBe(8)
+    // general/nodes/assets/jobs/runs/backfill/alerts/scheduler/catalog/plugins/settings stay active while admin is disabled
+    expect(info.body.plugins).toBe(11)
     const statsAdmin = await api(server.url, admin.token, 'GET', '/api/system/stats')
     expect(statsAdmin.status).toBe(200)
     expect(statsAdmin.body).toMatchObject({ jobs: 0, enabledJobs: 0, runs: 0, plugins: 0 })

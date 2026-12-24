@@ -226,11 +226,17 @@ describe('runner: rerunFromNode', () => {
 
       const rerun = await c.runner.rerunFromNode('rerun-down', first.runSeq, 'mid', { scope: 'downstream', params: { force_resend: true } }, 'initiator')
       expect(rerun.mode).toBe('test')
-      expect(rerun.triggerType).toBe('retry')
+      expect(rerun.triggerType).toBe('rerun')
+      expect(rerun.rerunOf).toEqual({ jobCode: 'rerun-down', runSeq: first.runSeq, nodeKey: 'mid', scope: 'downstream' })
       expect(rerun.parentJobCode).toBeNull()
       const done = await waitTerminal(c, 'rerun-down', rerun.runSeq)
       expect(done.status).toBe('success')
       expect(c.counters.root).toBe(1) // reused, not executed
+      expect(done.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: first.runSeq })
+      expect(done.nodes.find((n) => n.nodeKey === 'mid')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      expect(done.nodes.find((n) => n.nodeKey === 'leaf')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      expect(failed.rerunOf).toBeNull()
+      expect(failed.nodes.every((n) => n.reused === false && n.reusedFromRunSeq === null)).toBe(true)
       expect(c.counters.mid).toBe(2) // target executes again (2nd call succeeds)
       expect(c.counters.side).toBe(1)
       expect(c.counters.leaf).toBe(1)
@@ -286,6 +292,11 @@ describe('runner: rerunFromNode', () => {
       expect(c.counters.nmid).toBe(2)
       expect(c.counters.nleaf).toBe(1) // downstream not rerun
       expect(done.nodes.find((n) => n.nodeKey === 'leaf')!.output).toEqual(ok.nodes.find((n) => n.nodeKey === 'leaf')!.output)
+      expect(done.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: first.runSeq })
+      expect(done.nodes.find((n) => n.nodeKey === 'leaf')).toMatchObject({ reused: true, reusedFromRunSeq: first.runSeq })
+      expect(done.nodes.find((n) => n.nodeKey === 'mid')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      expect(done.rerunOf).toEqual({ jobCode: 'rerun-node-ok', runSeq: first.runSeq, nodeKey: 'mid', scope: 'node' })
+      expect(done.nodes.find((n) => n.nodeKey === 'root')!.startedAt).toBe(ok.nodes.find((n) => n.nodeKey === 'root')!.startedAt)
 
       // Failed prior run with skipped downstream: scope=node keeps the downstream skipped.
       storeJob(
@@ -319,6 +330,9 @@ describe('runner: rerunFromNode', () => {
       const leaf = doneFail.nodes.find((n) => n.nodeKey === 'leaf')!
       expect(leaf.status).toBe('skipped')
       expect(leaf.error).toContain('upstream')
+      expect(leaf).toMatchObject({ reused: true, reusedFromRunSeq: f.runSeq })
+      expect(doneFail.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: f.runSeq })
+      expect(doneFail.nodes.find((n) => n.nodeKey === 'mid')).toMatchObject({ reused: false, reusedFromRunSeq: null })
       expect(rerunAudit(c, `rerun-node-fail/${rerunFail.runSeq}`).details.scope).toBe('node')
     } finally {
       c.dispose()
@@ -340,7 +354,7 @@ describe('runner: rerunFromNode', () => {
       const done = await waitTerminal(c, 'rerun-params', rerun.runSeq)
       expect(done.status).toBe('success')
       expect(done.params).toEqual({ keep: 'yes', who: 'second', extra: 7 })
-      expect((done.nodes[0]!.output as any).value).toEqual({ userId: expect.any(Number), params: { keep: 'yes', who: 'second', extra: 7 }, trigger: 'retry' })
+      expect((done.nodes[0]!.output as any).value).toEqual({ userId: expect.any(Number), params: { keep: 'yes', who: 'second', extra: 7 }, trigger: 'rerun' })
       expect((done.nodes[0]!.output as any).value.userId).toBe(c.db.get<{ id: number }>("SELECT id FROM users WHERE username = 'initiator'")!.id)
       expect(rerunAudit(c, `rerun-params/${rerun.runSeq}`).details.paramsOverride).toEqual(['who', 'extra'])
 
@@ -371,7 +385,7 @@ describe('runner: rerunFromNode', () => {
       const realRerun = await c.runner.rerunFromNode('rerun-real', realDone.runSeq, 'side', { scope: 'node' }, 'initiator')
       expect(realRerun.mode).toBe('real')
       expect(realRerun.revisionNo).toBe(1)
-      expect(realRerun.triggerType).toBe('retry')
+      expect(realRerun.triggerType).toBe('rerun')
       const realRerunDone = await waitTerminal(c, 'rerun-real', realRerun.runSeq)
       expect(realRerunDone.status).toBe('success')
       expect(c.counters.sideExec).toBe(2)
@@ -379,6 +393,9 @@ describe('runner: rerunFromNode', () => {
       expect((realRerunDone.nodes.find((n) => n.nodeKey === 'side')!.output as any).value).toEqual({ exec: 2, userId: publisherId })
       expect(c.counters.rroot).toBe(1)
       expect(c.counters.rleaf).toBe(1)
+      expect(realRerunDone.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: realDone.runSeq })
+      expect(realRerunDone.nodes.find((n) => n.nodeKey === 'leaf')).toMatchObject({ reused: true, reusedFromRunSeq: realDone.runSeq })
+      expect(realRerunDone.nodes.find((n) => n.nodeKey === 'side')).toMatchObject({ reused: false, reusedFromRunSeq: null })
       expect(rerunAudit(c, `rerun-real/${realRerun.runSeq}`).actor).toBe('initiator')
 
       // Draft dirty blocks real reruns with the same code as retry-failed.
@@ -472,6 +489,8 @@ describe('runner: rerunFromNode', () => {
       expect(freshDone.status).toBe('success')
       expect(c.counters.va2).toBe(1)
       expect(c.counters.vb2).toBe(1)
+      expect(freshDone.nodes.every((n) => n.reused === false && n.reusedFromRunSeq === null)).toBe(true)
+      expect(freshDone.rerunOf).toEqual({ jobCode: 'rerun-validate', runSeq: start.runSeq, nodeKey: 'a', scope: 'node' })
     } finally {
       c.dispose()
     }
@@ -486,6 +505,198 @@ describe('runner: rerunFromNode', () => {
       expect(done.status).toBe('success')
       expect(done.triggerType).toBe('backfill')
       expect(done.params).toEqual({ date: '20260101' })
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('falls back to a fresh graph when an override changes params referenced by reused nodes (and keeps reuse otherwise)', async () => {
+    const c = setup()
+    try {
+      storeJob(
+        c,
+        'rerun-ref',
+        draft({
+          defaultParams: { p: 'one', unused: 'u' },
+          graph: {
+            nodes: [
+              { nodeKey: 'root', typeCode: 'r.work', config: { tag: 'r-${params.p}' } },
+              { nodeKey: 'mid', typeCode: 'r.who', config: { tag: 'm' } },
+              { nodeKey: 'leaf', typeCode: 'r.who', config: { tag: 'l' } },
+            ],
+            edges: [
+              { fromNodeKey: 'root', toNodeKey: 'mid' },
+              { fromNodeKey: 'mid', toNodeKey: 'leaf' },
+            ],
+            hooks: [],
+          },
+        }),
+      )
+      const first = await c.runner.startRun({ jobCode: 'rerun-ref', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const firstDone = await waitTerminal(c, 'rerun-ref', first.runSeq)
+      expect(firstDone.status).toBe('success')
+      expect(c.counters['r-one']).toBe(1)
+      expect(c.counters.m).toBe(1)
+      expect(c.counters.l).toBe(1)
+
+      // Override p is referenced by reused root -> whole graph runs fresh.
+      const freshRerun = await c.runner.rerunFromNode('rerun-ref', first.runSeq, 'mid', { scope: 'downstream', params: { p: 'two', unused: 'v' } }, 'initiator')
+      const freshDone = await waitTerminal(c, 'rerun-ref', freshRerun.runSeq)
+      expect(freshDone.status).toBe('success')
+      expect(c.counters['r-two']).toBe(1)
+      expect(c.counters.m).toBe(2)
+      expect(c.counters.l).toBe(2)
+      expect(c.counters['r-one']).toBe(1)
+      expect(freshDone.params).toEqual({ p: 'two', unused: 'v' })
+      expect(freshDone.nodes.every((n) => n.reused === false && n.reusedFromRunSeq === null)).toBe(true)
+      expect(freshDone.rerunOf).toEqual({ jobCode: 'rerun-ref', runSeq: first.runSeq, nodeKey: 'mid', scope: 'downstream' })
+
+      // Override unused does not affect reused root's config reference (${params.p}) -> root is reused.
+      const reuseRerun = await c.runner.rerunFromNode('rerun-ref', first.runSeq, 'mid', { scope: 'downstream', params: { unused: 'w' } }, 'initiator')
+      const reuseDone = await waitTerminal(c, 'rerun-ref', reuseRerun.runSeq)
+      expect(reuseDone.status).toBe('success')
+      expect(c.counters['r-one']).toBe(1) // not executed again
+      expect(c.counters.m).toBe(3)
+      expect(c.counters.l).toBe(3)
+      expect(reuseDone.params).toEqual({ p: 'one', unused: 'w' })
+      expect(reuseDone.nodes.find((n) => n.nodeKey === 'root')).toEqual(
+        expect.objectContaining({ reused: true, reusedFromRunSeq: first.runSeq, status: 'success' }),
+      )
+      expect(reuseDone.nodes.find((n) => n.nodeKey === 'mid')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      expect(reuseDone.nodes.find((n) => n.nodeKey === 'leaf')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+
+      // Bare ${p} reference in a reused node is detected too.
+      storeJob(
+        c,
+        'rerun-bareref',
+        draft({
+          defaultParams: { p: 'one' },
+          graph: {
+            nodes: [
+              { nodeKey: 'root', typeCode: 'r.work', config: { tag: 'bar-${p}' } },
+              { nodeKey: 'mid', typeCode: 'r.work', config: { tag: 'barmid' } },
+            ],
+            edges: [{ fromNodeKey: 'root', toNodeKey: 'mid' }],
+            hooks: [],
+          },
+        }),
+      )
+      const bf = await c.runner.startRun({ jobCode: 'rerun-bareref', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const bfDone = await waitTerminal(c, 'rerun-bareref', bf.runSeq)
+      expect(bfDone.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: false })
+      const bareRerun = await c.runner.rerunFromNode('rerun-bareref', bf.runSeq, 'mid', { params: { p: 'two' } }, 'initiator')
+      const bareDone = await waitTerminal(c, 'rerun-bareref', bareRerun.runSeq)
+      expect(bareDone.status).toBe('success')
+      expect(c.counters['bar-two']).toBe(1)
+      expect(bareDone.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('requires equal plugin pins and hostVersion for node reuse', async () => {
+    const c = setup()
+    try {
+      storeJob(
+        c,
+        'rerun-pins',
+        draft({
+          graph: {
+            nodes: [
+              { nodeKey: 'root', typeCode: 'r.work', config: { tag: 'pinroot' } },
+              { nodeKey: 'mid', typeCode: 'r.work', config: { tag: 'pinmid' } },
+            ],
+            edges: [{ fromNodeKey: 'root', toNodeKey: 'mid' }],
+            hooks: [],
+          },
+        }),
+      )
+      const first = await c.runner.startRun({ jobCode: 'rerun-pins', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const firstDone = await waitTerminal(c, 'rerun-pins', first.runSeq)
+      expect(firstDone.status).toBe('success')
+      expect(c.counters.pinroot).toBe(1)
+      expect(c.counters.pinmid).toBe(1)
+
+      // Pins differ -> no reuse; root and mid both execute fresh.
+      c.db.run('UPDATE runs SET plugin_pins_json = ? WHERE job_code = ? AND run_seq = ?', [
+        JSON.stringify({ [PROVIDER]: { version: '9.9.9' } }),
+        'rerun-pins',
+        first.runSeq,
+      ])
+      const pinRerun = await c.runner.rerunFromNode('rerun-pins', first.runSeq, 'mid', {}, 'initiator')
+      const pinDone = await waitTerminal(c, 'rerun-pins', pinRerun.runSeq)
+      expect(pinDone.status).toBe('success')
+      expect(c.counters.pinroot).toBe(2)
+      expect(c.counters.pinmid).toBe(2)
+      expect(pinDone.nodes.every((n) => n.reused === false && n.reusedFromRunSeq === null)).toBe(true)
+
+      // Host version differs -> no reuse.
+      c.db.run('UPDATE runs SET host_version = ? WHERE job_code = ? AND run_seq = ?', ['0.0.1', 'rerun-pins', pinRerun.runSeq])
+      const hostRerun = await c.runner.rerunFromNode('rerun-pins', pinRerun.runSeq, 'mid', {}, 'initiator')
+      const hostDone = await waitTerminal(c, 'rerun-pins', hostRerun.runSeq)
+      expect(hostDone.status).toBe('success')
+      expect(c.counters.pinroot).toBe(3)
+      expect(c.counters.pinmid).toBe(3)
+      expect(hostDone.nodes.every((n) => n.reused === false && n.reusedFromRunSeq === null)).toBe(true)
+
+      // Matching pins + host -> reuse works again.
+      c.db.run('UPDATE runs SET host_version = ?, plugin_pins_json = ? WHERE job_code = ? AND run_seq = ?', ['1.0.0', '{}', 'rerun-pins', first.runSeq])
+      const okFromFirst = await c.runner.rerunFromNode('rerun-pins', first.runSeq, 'mid', {}, 'initiator')
+      const okDone = await waitTerminal(c, 'rerun-pins', okFromFirst.runSeq)
+      expect(okDone.status).toBe('success')
+      expect(c.counters.pinroot).toBe(3)
+      expect(c.counters.pinmid).toBe(4)
+      expect(okDone.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: first.runSeq })
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('keeps retryFailed as triggerType=retry, marks reused nodes, and rejects new runs after shutdown', async () => {
+    const c = setup()
+    try {
+      storeJob(
+        c,
+        'retry-semantics',
+        draft({
+          graph: {
+            nodes: [
+              { nodeKey: 'root', typeCode: 'r.work', config: { tag: 'troot' } },
+              { nodeKey: 'flaky', typeCode: 'r.work', config: { tag: 'tflaky', failUntil: 1 } },
+            ],
+            edges: [{ fromNodeKey: 'root', toNodeKey: 'flaky' }],
+            hooks: [],
+          },
+        }),
+      )
+      const first = await c.runner.startRun({ jobCode: 'retry-semantics', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const failed = await waitTerminal(c, 'retry-semantics', first.runSeq)
+      expect(failed.status).toBe('failed')
+      const retry = await c.runner.retryFailed('retry-semantics', first.runSeq, 'initiator')
+      expect(retry.triggerType).toBe('retry')
+      expect(retry.rerunOf).toBeNull()
+      const retryDone = await waitTerminal(c, 'retry-semantics', retry.runSeq)
+      expect(retryDone.status).toBe('success')
+      expect(c.counters.troot).toBe(1) // reused, not executed
+      expect(c.counters.tflaky).toBe(2) // retried
+      expect(retryDone.nodes.find((n) => n.nodeKey === 'root')).toMatchObject({ reused: true, reusedFromRunSeq: first.runSeq })
+      expect(retryDone.nodes.find((n) => n.nodeKey === 'flaky')).toMatchObject({ reused: false, reusedFromRunSeq: null })
+      const retryAudit = c.db.get<{ details: string }>(
+        "SELECT details FROM audits WHERE action = 'run.retry' AND target = ? ORDER BY id DESC LIMIT 1",
+        [`retry-semantics/${retry.runSeq}`],
+      )
+      expect(retryAudit).toBeTruthy()
+
+      await c.runner.shutdown(100)
+      await expect(c.runner.startRun({ jobCode: 'retry-semantics', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })).rejects.toMatchObject({
+        status: 503,
+        code: 'runner_shutdown',
+      })
+      await expect(c.runner.retryFailed('retry-semantics', first.runSeq, 'initiator')).rejects.toMatchObject({ status: 503, code: 'runner_shutdown' })
+      await expect(c.runner.rerunFromNode('retry-semantics', first.runSeq, 'root', {}, 'initiator')).rejects.toMatchObject({
+        status: 503,
+        code: 'runner_shutdown',
+      })
     } finally {
       c.dispose()
     }
