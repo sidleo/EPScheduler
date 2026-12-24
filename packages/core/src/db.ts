@@ -164,6 +164,23 @@ CREATE TABLE IF NOT EXISTS plugin_component_state (
   },
 ]
 
+/**
+ * Idempotent ALTER for subjob parent provenance on `runs`. Applied on every open (outside the
+ * versioned migration list) so existing databases and legacy fixtures gain the nullable columns
+ * without rewriting rows; old runs keep NULL parents. Each column/index is added only if missing.
+ */
+export function ensureRunParentColumns(db: DatabaseSync): void {
+  const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get()
+  if (!table) return
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+  )
+  if (!columns.has('parent_job_code')) db.exec('ALTER TABLE runs ADD COLUMN parent_job_code TEXT')
+  if (!columns.has('parent_run_seq')) db.exec('ALTER TABLE runs ADD COLUMN parent_run_seq INTEGER')
+  if (!columns.has('parent_node_key')) db.exec('ALTER TABLE runs ADD COLUMN parent_node_key TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_job_code, parent_run_seq)')
+}
+
 export function runMigrations(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -192,6 +209,7 @@ export function runMigrations(db: DatabaseSync): void {
       throw err
     }
   }
+  ensureRunParentColumns(db)
 }
 
 export class Db implements DbService {

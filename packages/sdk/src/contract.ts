@@ -201,6 +201,10 @@ export interface RunSummary {
   finishedAt: string | null
   durationMs: number | null
   error: string | null
+  /** Parent run for synchronous subjob runs; null for top-level and legacy runs. */
+  parentJobCode: string | null
+  parentRunSeq: number | null
+  parentNodeKey: string | null
 }
 
 export interface NodeRun {

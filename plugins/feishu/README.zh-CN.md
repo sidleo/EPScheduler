@@ -31,6 +31,27 @@ node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 
 打包命令需要先构建 `packages/plugin-kit`（`pnpm --filter @epscheduler/plugin-kit build`）。生成的 `/tmp/eps-feishu-release/` 目录包含 `eps-plugins.json` 与 `epscheduler-plugin-feishu-1.2.2.tgz`，可通过离线 bundle 流程安装。
 
+## 真实飞书 API 契约测试（env-gated）
+
+`tests/live.test.ts` 会针对一个临时多维表格调用真实飞书开放平台接口。该文件**默认跳过**，只有设置 `EPS_FEISHU_LIVE_TEST=1` 才会运行，普通 `pnpm test` / `vitest run` 不会联网。不要把凭据写入仓库。
+
+```bash
+# 在 plugins/feishu 下（或使用 --filter @epscheduler/plugin-feishu test:live）
+EPS_FEISHU_LIVE_TEST=1 \
+EPS_FEISHU_APP_ID="<租户应用 id>" \
+EPS_FEISHU_APP_SECRET="<租户应用 secret>" \
+pnpm --filter @epscheduler/plugin-feishu test:live
+
+# 等价地直接调用二进制
+cd plugins/feishu
+EPS_FEISHU_LIVE_TEST=1 EPS_FEISHU_APP_ID=... EPS_FEISHU_APP_SECRET=... \
+  ./node_modules/.bin/vitest run tests/live.test.ts
+```
+
+- **所需应用权限（tenant_access_token）**：`bitable:app`（创建临时多维表格/数据表、读写记录、读取多维表格元数据）与 `space:document:delete`（清理时调用云空间 `DELETE /open-apis/drive/v1/files/:file_token?type=bitable`）；同一应用还需开通 `space:document:retrieve` 以便读取云空间文件元数据。运行真实测试时不要设置 `EPS_FEISHU_BASE_URL`（默认 `https://open.feishu.cn`），也不要指向假服务。可选 `EPS_FEISHU_LIVE_VERBOSE=1` 输出进度日志。
+- **覆盖场景**：模板行（rows 为 JSON 字符串）写入、full 模式 1200 行（按 500 条分片）写入与读回 1200 行、full 模式替换为 650 行（删除 1200 行）、增量更新 2 行 + 新增 1 行（`update_keys`）、`output_format=table`、把 table 输出中的读回值（富文本/多选/URL/日期/复选框等）原样回写、`filter_conditions` 与兼容的 `filter_formula`、full 模式空 rows 默认拒绝且数据不变、非法日期拒绝、`allow_empty=true` 清空到 0 行。
+- **安全说明**：测试只创建一个唯一命名的临时 Base（`EPScheduler-LiveTest-<时间戳>-<随机串>`），从创建响应中捕获 `app_token`，所有数据都写入该 Base 自己的数据表。清理在 `finally` 中执行：先读取 Base 元数据并核对名称一致才允许删除，再用捕获的 `app_token` 调 Drive DELETE（只删这一个 token，不列目录/不搜索/不批量删除），最后确认该 Base 已无法访问——GET bitable app 返回 HTTP 404、HTTP 200 且 code `1002`/msg “has been deleted”、带已删除字样的消息，或 not-found 错误码 `1254040`/`1254003`/`1061003`/`1061007`/`91402` 均视为已删除；其他错误仍判测试失败。若清理失败，错误会带上临时 Base 名称/app_token，便于只手工删除该 Base。凭据只从环境变量读取，不写入日志或夹具。
+
 ## 环境变量
 
 凭据在执行时从服务器进程环境变量读取，绝不写入作业/节点配置、日志或输出：

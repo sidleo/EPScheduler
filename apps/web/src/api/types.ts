@@ -186,6 +186,10 @@ export interface RunSummary {
   finishedAt: string | null
   durationMs: number | null
   error: string | null
+  /** 同步子作业运行所属的父运行；顶层运行与历史运行均为 null。 */
+  parentJobCode: string | null
+  parentRunSeq: number | null
+  parentNodeKey: string | null
 }
 
 export interface NodeRun {

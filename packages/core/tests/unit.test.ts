@@ -643,3 +643,57 @@ describe('migration v3 compatibility with legacy account-provider rows', () => {
     }
   })
 })
+
+describe('run parent provenance schema ensure', () => {
+  it('adds nullable parent columns to an existing runs table without touching legacy rows or migration rows', () => {
+    const raw = new DatabaseSync(':memory:')
+    try {
+      raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`)
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial schema', '2026-01-01T00:00:00.000Z')")
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, 'builtin plugin state', '2026-01-01T00:00:00.000Z')")
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, 'plugin component state', '2026-01-01T00:00:00.000Z')")
+      raw.exec('CREATE TABLE runs (job_code TEXT NOT NULL, run_seq INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (job_code, run_seq))')
+      raw.exec("INSERT INTO runs (job_code, run_seq, status) VALUES ('legacy-job', 7, 'success')")
+      runMigrations(raw)
+      const columns = (raw.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => c.name)
+      expect(columns).toEqual(expect.arrayContaining(['parent_job_code', 'parent_run_seq', 'parent_node_key']))
+      expect(raw.prepare('SELECT job_code, run_seq, status, parent_job_code, parent_run_seq, parent_node_key FROM runs').all()).toEqual([
+        { job_code: 'legacy-job', run_seq: 7, status: 'success', parent_job_code: null, parent_run_seq: null, parent_node_key: null },
+      ])
+      // The idempotent ALTER is not a versioned migration: existing migration rows stay unchanged.
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_runs_parent'").get()).toBeTruthy()
+      // Second run is a no-op (no duplicate-column errors, same row count).
+      runMigrations(raw)
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 3 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 1 })
+    } finally {
+      raw.close()
+    }
+  })
+
+  it('fills in only the missing columns on a partially migrated runs table and preserves parent values', () => {
+    const raw = new DatabaseSync(':memory:')
+    try {
+      raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`)
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial schema', '2026-01-01T00:00:00.000Z')")
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, 'builtin plugin state', '2026-01-01T00:00:00.000Z')")
+      raw.exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, 'plugin component state', '2026-01-01T00:00:00.000Z')")
+      raw.exec("CREATE TABLE runs (job_code TEXT NOT NULL, run_seq INTEGER NOT NULL, parent_job_code TEXT, PRIMARY KEY (job_code, run_seq))")
+      raw.exec("INSERT INTO runs (job_code, run_seq, parent_job_code) VALUES ('child', 1, 'parent')")
+      runMigrations(raw)
+      const columns = (raw.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => c.name)
+      expect(columns.filter((c) => c.startsWith('parent_')).sort()).toEqual(['parent_job_code', 'parent_node_key', 'parent_run_seq'])
+      expect(raw.prepare('SELECT parent_job_code, parent_run_seq, parent_node_key FROM runs').get()).toEqual({
+        parent_job_code: 'parent',
+        parent_run_seq: null,
+        parent_node_key: null,
+      })
+      // Re-running stays idempotent.
+      runMigrations(raw)
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 1 })
+    } finally {
+      raw.close()
+    }
+  })
+})

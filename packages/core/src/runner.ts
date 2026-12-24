@@ -67,6 +67,9 @@ interface RunRow {
   finished_at: string | null
   duration_ms: number | null
   error: string | null
+  parent_job_code: string | null
+  parent_run_seq: number | null
+  parent_node_key: string | null
 }
 
 interface NodeRunRow {
@@ -453,6 +456,9 @@ export class Runner implements RunnerService {
       finishedAt: row.finished_at,
       durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
       error: row.error,
+      parentJobCode: row.parent_job_code ?? null,
+      parentRunSeq: row.parent_run_seq === null || row.parent_run_seq === undefined ? null : Number(row.parent_run_seq),
+      parentNodeKey: row.parent_node_key ?? null,
       params: safeJsonParse<Record<string, unknown>>(row.params_json, {}),
       nodes: nodeRows.map((n) => this.nodeRunFromRow(n)),
     }
@@ -489,6 +495,9 @@ export class Runner implements RunnerService {
       finishedAt: row.finished_at,
       durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
       error: row.error,
+      parentJobCode: row.parent_job_code ?? null,
+      parentRunSeq: row.parent_run_seq === null || row.parent_run_seq === undefined ? null : Number(row.parent_run_seq),
+      parentNodeKey: row.parent_node_key ?? null,
     }
   }
 
@@ -503,12 +512,34 @@ export class Runner implements RunnerService {
 
   listRuns(query: RunListQuery = {}): { items: RunSummary[]; total: number; page: number; size: number } {
     const { page, size } = parsePagination({ page: query.page, size: query.size })
-    let rows: RunRow[]
-    if (query.jobCode) {
-      rows = this.db.all<RunRow>('SELECT * FROM runs WHERE job_code = ? ORDER BY run_seq DESC', [query.jobCode])
-    } else {
-      rows = this.db.all<RunRow>('SELECT * FROM runs ORDER BY created_at DESC, run_seq DESC')
+    const hasParentJob = query.parentJobCode !== undefined && query.parentJobCode !== null
+    const hasParentSeq = query.parentRunSeq !== undefined && query.parentRunSeq !== null
+    if (hasParentJob !== hasParentSeq) {
+      throw ERR.invalidRequest('parentJobCode and parentRunSeq must be provided together')
     }
+    const where: string[] = []
+    const params: Array<string | number> = []
+    if (query.jobCode) {
+      where.push('job_code = ?')
+      params.push(query.jobCode)
+    }
+    if (hasParentJob) {
+      if (typeof query.parentJobCode !== 'string' || query.parentJobCode.trim() === '') {
+        throw ERR.invalidRequest('parentJobCode must be a non-empty string')
+      }
+      if (typeof query.parentRunSeq !== 'number' || !Number.isInteger(query.parentRunSeq) || query.parentRunSeq < 1) {
+        throw ERR.invalidRequest('parentRunSeq must be a positive integer')
+      }
+      where.push('parent_job_code = ? AND parent_run_seq = ?')
+      params.push(query.parentJobCode, query.parentRunSeq)
+    }
+    if (query.rootOnly === true) {
+      if (hasParentJob) throw ERR.invalidRequest('rootOnly cannot be combined with parentJobCode/parentRunSeq')
+      where.push('parent_job_code IS NULL')
+    }
+    const order = query.jobCode ? ' ORDER BY run_seq DESC' : ' ORDER BY created_at DESC, run_seq DESC'
+    const sql = `SELECT * FROM runs${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}${order}`
+    const rows = this.db.all<RunRow>(sql, params)
     return paginate(
       rows.map((r) => this.summaryFromRow(r)),
       { page, size },
@@ -599,15 +630,16 @@ export class Runner implements RunnerService {
       pins: Record<string, PluginPin>
       params: Record<string, unknown>
       reuseFrom?: { jobCode: string; runSeq: number }
+      subjobOrigin?: SubjobOrigin
     },
   ): { runSeq: number; detail: RunDetail } {
-    const { jobCode, mode, triggerType, revisionNo, definition, pins, params } = input
+    const { jobCode, mode, triggerType, revisionNo, definition, pins, params, subjobOrigin } = input
     const tx = this.db.transaction(() => {
       const maxRow = this.db.get<{ m: number | null }>('SELECT MAX(run_seq) AS m FROM runs WHERE job_code = ?', [jobCode])
       const runSeq = Number(maxRow?.m ?? 0) + 1
       const now = nowIso()
       this.db.run(
-        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO runs (job_code, run_seq, revision_no, mode, trigger_type, status, params_json, definition_json, plugin_pins_json, host_version, created_at, parent_job_code, parent_run_seq, parent_node_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           jobCode,
           runSeq,
@@ -620,6 +652,9 @@ export class Runner implements RunnerService {
           JSON.stringify(pins),
           this.deps.hostVersion,
           now,
+          subjobOrigin?.jobCode ?? null,
+          subjobOrigin?.runSeq ?? null,
+          subjobOrigin?.nodeKey ?? null,
         ],
       )
       let priorNodes: Map<string, NodeRunRow> | undefined
@@ -864,6 +899,7 @@ export class Runner implements RunnerService {
       definition,
       pins,
       params: mergedParams,
+      subjobOrigin: input.subjobOrigin,
     })
     const runKey = this.key(jobCode, runSeq)
     if (effectiveUserId !== undefined) this.runUserIds.set(runKey, effectiveUserId)

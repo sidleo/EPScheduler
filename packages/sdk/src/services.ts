@@ -207,6 +207,11 @@ export interface StartRunInput {
 
 export interface RunListQuery {
   jobCode?: string
+  /** Filter subjob runs by their parent run; must be paired with `parentRunSeq`. */
+  parentJobCode?: string
+  parentRunSeq?: number
+  /** When true, return only root runs (`parentJobCode` is null). */
+  rootOnly?: boolean
   page?: number
   size?: number
 }

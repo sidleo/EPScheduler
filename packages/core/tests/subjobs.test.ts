@@ -50,8 +50,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-function setup(): Ctx {
-  const db = new Db(':memory:')
+function setup(options: { dbFile?: string; seedUsers?: boolean } = {}): Ctx {
+  const db = new Db(options.dbFile ?? ':memory:')
   const events = new Events()
   const audit = new Audit(db)
   const nodes = new NodeRegistry()
@@ -82,12 +82,14 @@ function setup(): Ctx {
 
   const now = nowIso()
   const userIds: Record<string, number> = {}
-  for (const username of ['initiator', 'parentpub', 'childpub']) {
-    db.run(
-      "INSERT INTO users (username, display_name, password_hash, role, active, created_at, updated_at) VALUES (?, ?, 'x', 'user', 1, ?, ?)",
-      [username, username, now, now],
-    )
-    userIds[username] = Number(db.get<{ id: number }>('SELECT id FROM users WHERE username = ?', [username])!.id)
+  if (options.seedUsers !== false) {
+    for (const username of ['initiator', 'parentpub', 'childpub']) {
+      db.run(
+        "INSERT INTO users (username, display_name, password_hash, role, active, created_at, updated_at) VALUES (?, ?, 'x', 'user', 1, ?, ?)",
+        [username, username, now, now],
+      )
+      userIds[username] = Number(db.get<{ id: number }>('SELECT id FROM users WHERE username = ?', [username])!.id)
+    }
   }
 
   const defs: any[] = [
@@ -848,6 +850,165 @@ describe('runner: hooks can call subjobs', () => {
       })
     } finally {
       c.dispose()
+    }
+  })
+})
+
+describe('runner: persisted subjob parent provenance', () => {
+  it('persists parent fields, survives run cleanup, and filters by parent / rootOnly', async () => {
+    const c = setup()
+    try {
+      storeJob(
+        c,
+        'persist-child',
+        draft({ graph: { nodes: [{ nodeKey: 'echo', typeCode: 's.echo', config: { value: 'kid' } }], edges: [], hooks: [] } }),
+      )
+      storeJob(
+        c,
+        'persist-parent',
+        draft({
+          graph: {
+            nodes: [
+              { nodeKey: 'call', typeCode: 's.call', config: { target: 'persist-child' } },
+              { nodeKey: 'who', typeCode: 's.who', config: {} },
+            ],
+            edges: [],
+            hooks: [],
+          },
+        }),
+      )
+      const p = await c.runner.startRun({ jobCode: 'persist-parent', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const pr = await waitTerminal(c, 'persist-parent', p.runSeq)
+      expect(pr.status).toBe('success')
+      // Direct root run of the same child job: runSeq 2 has no parent.
+      const r = await c.runner.startRun({ jobCode: 'persist-child', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      const rr = await waitTerminal(c, 'persist-child', r.runSeq)
+      expect(rr.status).toBe('success')
+      await c.runner.whenIdle()
+
+      for (const root of [p, r]) {
+        expect(root.parentJobCode).toBeNull()
+        expect(root.parentRunSeq).toBeNull()
+        expect(root.parentNodeKey).toBeNull()
+      }
+      const child = c.runner.getRun('persist-child', 1)!
+      expect(child.status).toBe('success')
+      expect(child.parentJobCode).toBe('persist-parent')
+      expect(child.parentRunSeq).toBe(p.runSeq)
+      expect(child.parentNodeKey).toBe('call')
+      expect(child.nodes.find((n) => n.nodeKey === 'echo')!.output).toEqual({ value: 'kid' })
+      const rootChild = c.runner.getRun('persist-child', 2)!
+      expect(rootChild.parentJobCode).toBeNull()
+      expect(rootChild.parentRunSeq).toBeNull()
+      expect(rootChild.parentNodeKey).toBeNull()
+
+      const allChild = c.runner.listRuns({ jobCode: 'persist-child' })
+      expect(allChild.total).toBe(2)
+      expect(allChild.items.find((i) => i.runSeq === 1)).toMatchObject({
+        jobCode: 'persist-child',
+        runSeq: 1,
+        parentJobCode: 'persist-parent',
+        parentRunSeq: p.runSeq,
+        parentNodeKey: 'call',
+      })
+      expect(allChild.items.find((i) => i.runSeq === 2)).toMatchObject({
+        jobCode: 'persist-child',
+        runSeq: 2,
+        parentJobCode: null,
+        parentRunSeq: null,
+        parentNodeKey: null,
+      })
+
+      const byParent = c.runner.listRuns({ parentJobCode: 'persist-parent', parentRunSeq: p.runSeq })
+      expect(byParent.total).toBe(1)
+      expect(byParent.items[0]).toMatchObject({
+        jobCode: 'persist-child',
+        runSeq: 1,
+        parentJobCode: 'persist-parent',
+        parentRunSeq: p.runSeq,
+        parentNodeKey: 'call',
+      })
+      expect(c.runner.listRuns({ parentJobCode: 'persist-parent', parentRunSeq: 999 }).total).toBe(0)
+      expect(c.runner.listRuns({ parentJobCode: 'persist-parent', parentRunSeq: p.runSeq, jobCode: 'persist-parent' }).total).toBe(0)
+
+      const roots = c.runner.listRuns({ rootOnly: true })
+      const rootKeys = roots.items.map((i) => `${i.jobCode}/${i.runSeq}`)
+      expect(rootKeys).toEqual(expect.arrayContaining(['persist-parent/1', 'persist-child/2']))
+      expect(rootKeys).not.toContain('persist-child/1')
+      expect(roots.items.every((i) => i.parentJobCode === null)).toBe(true)
+      expect(c.runner.listRuns({ rootOnly: true, jobCode: 'persist-child' }).items.map((i) => i.runSeq)).toEqual([2])
+      expect(c.runner.listRuns({ rootOnly: true, page: 1, size: 1 }).items).toHaveLength(1)
+
+      // Query validation: paired parent filter, positive run seq, no rootOnly conflict.
+      expect(() => c.runner.listRuns({ parentJobCode: 'persist-parent' })).toThrow(/parentJobCode and parentRunSeq must be provided together/)
+      expect(() => c.runner.listRuns({ parentRunSeq: 1 })).toThrow(/parentJobCode and parentRunSeq must be provided together/)
+      expect(() => c.runner.listRuns({ parentJobCode: '', parentRunSeq: 1 })).toThrow(/parentJobCode must be a non-empty string/)
+      expect(() => c.runner.listRuns({ parentJobCode: 'persist-parent', parentRunSeq: 0 })).toThrow(/parentRunSeq must be a positive integer/)
+      expect(() => c.runner.listRuns({ rootOnly: true, parentJobCode: 'persist-parent', parentRunSeq: 1 })).toThrow(/rootOnly cannot be combined/)
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('keeps parent provenance after closing and reopening the database', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eps-subjobs-reopen-'))
+    const dbFile = join(dir, 'eps.db')
+    const c = setup({ dbFile })
+    let closed = false
+    try {
+      storeJob(
+        c,
+        'reopen-child',
+        draft({ graph: { nodes: [{ nodeKey: 'echo', typeCode: 's.echo', config: { value: 'persisted' } }], edges: [], hooks: [] } }),
+      )
+      storeJob(c, 'reopen-parent', callJob('reopen-child'))
+      const p = await c.runner.startRun({ jobCode: 'reopen-parent', mode: 'test', triggerType: 'manual_test', actor: 'initiator' })
+      expect((await waitTerminal(c, 'reopen-parent', p.runSeq)).status).toBe('success')
+      await c.runner.whenIdle()
+      const before = c.runner.getRun('reopen-child', 1)!
+      expect(before.parentJobCode).toBe('reopen-parent')
+      expect(before.parentRunSeq).toBe(p.runSeq)
+      expect(before.parentNodeKey).toBe('call')
+      c.dispose()
+      closed = true
+
+      const reopened = setup({ dbFile, seedUsers: false })
+      try {
+        const parent = reopened.runner.getRun('reopen-parent', 1)!
+        expect(parent.status).toBe('success')
+        expect(parent.parentJobCode).toBeNull()
+        expect(parent.parentRunSeq).toBeNull()
+        expect(parent.parentNodeKey).toBeNull()
+        const child = reopened.runner.getRun('reopen-child', 1)!
+        expect(child.status).toBe('success')
+        expect(child.parentJobCode).toBe('reopen-parent')
+        expect(child.parentRunSeq).toBe(1)
+        expect(child.parentNodeKey).toBe('call')
+        expect(child.nodes[0]!.output).toEqual({ value: 'persisted' })
+        const byParent = reopened.runner.listRuns({ parentJobCode: 'reopen-parent', parentRunSeq: 1 })
+        expect(byParent.total).toBe(1)
+        expect(byParent.items[0]).toMatchObject({
+          jobCode: 'reopen-child',
+          runSeq: 1,
+          parentJobCode: 'reopen-parent',
+          parentRunSeq: 1,
+          parentNodeKey: 'call',
+        })
+        const roots = reopened.runner.listRuns({ rootOnly: true })
+        expect(roots.total).toBe(1)
+        expect(roots.items[0]).toMatchObject({
+          jobCode: 'reopen-parent',
+          runSeq: 1,
+          parentJobCode: null,
+          parentRunSeq: null,
+          parentNodeKey: null,
+        })
+      } finally {
+        reopened.dispose()
+      }
+    } finally {
+      if (!closed) c.dispose()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

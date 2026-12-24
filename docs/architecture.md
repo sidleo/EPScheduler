@@ -212,6 +212,11 @@ plugins; v3 creates `plugin_component_state` (`plugin_name`, `component_id`,
 for component-level state. The migrations are idempotent, so a legacy database
 with old v2 "user accounts" or v3 "account providers" rows is relabelled in
 place and upgraded; legacy account/provider tables are left untouched.
+Run records also store nullable `parent_job_code`, `parent_run_seq` and
+`parent_node_key` columns for synchronous subjob runs. Startup adds missing
+columns to older databases idempotently and creates the parent index; this is
+an in-place schema compatibility step, so `schema_migrations` remains `[1, 2,
+3]` and legacy runs read back with `null` parent fields.
 
 Extensions are an in-memory registry served as `ctx.extensions`: active
 plugins register Web pages, extension API routes, CLI commands, settings
@@ -316,7 +321,9 @@ Business pages are compiled React pages registered in
 - jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
   and `/jobs/:code` (not in navigation);
 - runs: `/runs` (navigation, order 20) and `/runs/:jobCode/:runSeq` (not in
-  navigation);
+  navigation); the list has a **仅顶层运行** (`rootOnly`) toggle, and the
+  detail page links a child run to its parent run/node and lists its child job
+  runs;
 - catalog: `/catalog` (navigation, order 30);
 - assets: `/files` (navigation label 文件管理, order 35, all authenticated roles,
   owned by the disableable `assets` plugin; internal page id `files`, component

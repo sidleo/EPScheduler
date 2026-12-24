@@ -312,10 +312,34 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       const q = c.query
       const { page, size } = parsePagination(q)
       const jobCodeRaw = q.jobCode ?? q.job_code
+      const parentJobRaw = q.parentJobCode ?? q.parent_job_code
+      const parentSeqRaw = q.parentRunSeq ?? q.parent_run_seq
+      if ((parentJobRaw === undefined) !== (parentSeqRaw === undefined)) {
+        throw ERR.invalidRequest('parentJobCode and parentRunSeq must be provided together')
+      }
+      let parentJobCode: string | undefined
+      let parentRunSeq: number | undefined
+      if (parentJobRaw !== undefined && parentSeqRaw !== undefined) {
+        if (typeof parentJobRaw !== 'string' || parentJobRaw.trim() === '') {
+          throw ERR.invalidRequest('parentJobCode must be a non-empty string')
+        }
+        if (typeof parentSeqRaw !== 'string' || !/^[1-9]\d*$/.test(parentSeqRaw.trim())) {
+          throw ERR.invalidRequest('parentRunSeq must be a positive integer')
+        }
+        parentJobCode = parentJobRaw
+        parentRunSeq = Number(parentSeqRaw)
+      }
+      const rootOnly = parseBooleanQuery(q.rootOnly ?? q.root_only, 'rootOnly')
+      if (rootOnly === true && parentJobCode !== undefined) {
+        throw ERR.invalidRequest('rootOnly cannot be combined with parentJobCode/parentRunSeq')
+      }
       return runner.listRuns({
         page,
         size,
         jobCode: typeof jobCodeRaw === 'string' && jobCodeRaw !== '' ? jobCodeRaw : undefined,
+        parentJobCode,
+        parentRunSeq,
+        rootOnly: rootOnly === true ? true : undefined,
       })
     })
     register('GET', '/api/runs/:jobCode/:runSeq', 'read', 200, (c) => {

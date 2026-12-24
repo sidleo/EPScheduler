@@ -641,6 +641,39 @@ that the fetched release's commit matches the confirmed commit and that the
 index commit matches it. Checksums protect against corruption and substitution
 between resolve and install; they are not signatures.
 
+### Local release pipeline
+
+`scripts/release-plugin.mjs` is a dependency-free Node.js script that builds
+one package into a deterministic offline bundle and can optionally deploy it
+through the admin API. Run it directly with `node` (no package install or
+`packages/plugin-kit` build is required):
+
+```bash
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+  --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
+```
+
+- A release is refused when the package directory or the script itself has
+  dirty, staged or untracked git files; `--allow-dirty` skips that check
+  explicitly. The package manifest, entry targets, `epscheduler` metadata,
+  non-empty node catalog, README version references (including
+  `README.zh-CN.md` when present) and the `files` allowlist are validated
+  before packing.
+- The tarball is deterministic (sorted paths under `package/`, `mtime=0`,
+  `uid=gid=0`) and `eps-plugins.json` follows the format above with the git
+  commit of `HEAD`. `--check-only` validates and computes the same digest
+  without writing artifacts.
+- `--deploy` resolves the offline bundle, verifies the server-returned
+  commit/release/version/digest/node catalog, installs with confirmation and
+  the expected commit and digest, and with `--activate` switches to the target
+  version through the rollback endpoint and verifies `activeVersion`,
+  `status`, `enabled` and the node catalog from `GET /api/plugins`. Any
+  failure after installation attempts to restore the previously active
+  version (or deactivate a first-time activation) and reports the outcome;
+  the token file contents are never printed. The bundle path is resolved on
+  the server, so it must be readable by the server process.
+
 ## 7. Installation flow
 
 1. Resolve a canonical GitHub URL `https://github.com/<owner>/<repo>` with an

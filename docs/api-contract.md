@@ -322,7 +322,25 @@ type NodeStatus =
 - `POST /api/jobs/:code/runs` body `{mode: "test" | "real", params?: object}`
   → 201 `RunDetail`. Runs asynchronously; poll or follow `/api/events`.
 - `GET /api/runs?jobCode=&page=&size=` →
-  `{items: RunSummary[], total, page, size}`.
+  `{items: RunSummary[], total, page, size}`. Runs created synchronously by
+  `general.job_call`/`general.foreach` carry `parentJobCode`, `parentRunSeq`
+  and `parentNodeKey`; top-level and legacy runs have `null` in all three.
+  Optional tree filters:
+  - `parentJobCode` + `parentRunSeq` must be supplied together and return only
+    child runs of that parent run; `jobCode`, when also present, matches the
+    listed run's own job code.
+  - `rootOnly=1` (or `true`) returns only top-level runs
+    (`parentJobCode` is `null`); it cannot be combined with
+    `parentJobCode`/`parentRunSeq`.
+  - `job_code`, `parent_job_code`, `parent_run_seq` and `root_only` are
+    accepted snake_case aliases; `rootOnly` accepts `1`/`0`/`true`/`false`
+    (an empty `rootOnly` value is ignored).
+  - Supplying only one parent parameter, an empty `parentJobCode`, a
+    non-positive/non-integer `parentRunSeq`, an invalid boolean for `rootOnly`,
+    or combining `rootOnly` with the parent pair returns 400 `invalid_request`.
+  - Examples: `GET /api/runs?rootOnly=1&page=1&size=20`;
+    `GET /api/runs?parentJobCode=daily-metrics&parentRunSeq=42`;
+    `GET /api/runs?parent_job_code=daily-metrics&parent_run_seq=42`.
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`.
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`.
 - `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail` (new run,
@@ -365,6 +383,10 @@ interface RunSummary {
   finishedAt: string | null
   durationMs: number | null
   error: string | null
+  /** Parent run for synchronous subjob runs; null for top-level and legacy runs. */
+  parentJobCode: string | null
+  parentRunSeq: number | null
+  parentNodeKey: string | null
 }
 
 interface NodeRun {

@@ -3821,6 +3821,119 @@ textarea.mono-input {
   overflow: auto;
 }
 
+/* 运行关系（父子运行入口与子作业运行列表） */
+.run-relations {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.run-relation-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.run-relations__label {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.run-relations__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.run-relations__link:hover {
+  color: var(--color-primary-hover);
+}
+
+.run-relations__node {
+  color: var(--color-text-secondary);
+}
+
+.run-relations__node code {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-subtle);
+  font-size: 12px;
+}
+
+.run-children {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.run-children__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.run-children__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.run-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 20px;
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast);
+}
+
+.run-child:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary-border);
+}
+
+.run-child__job {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run-child__seq,
+.run-child__trigger,
+.run-child__duration {
+  color: var(--color-text-secondary);
+}
+
+.run-child__duration {
+  margin-left: auto;
+}
+
+@media (max-width: 640px) {
+  .run-child__duration {
+    margin-left: 0;
+  }
+}
+
 .overview-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

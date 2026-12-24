@@ -6,7 +6,7 @@ import {
   RedoOutlined,
   StopOutlined,
 } from '@ant-design/icons'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { api, errorMessage, isAbortError, isApiError } from '../api/client'
 import type { NodeUpdatedPayload, RunMode, RunStatus } from '../api/types'
@@ -31,6 +31,7 @@ import {
   isNodeActive,
   isRunActive,
 } from '../utils/format'
+import { runParentOf, runPath } from '../utils/runTree'
 import { RunDag } from './runs/RunDag'
 import { LogViewer } from './runs/LogViewer'
 
@@ -67,6 +68,13 @@ export function RunDetailPage() {
     (signal) => api.getJob(jobCode, signal),
     [jobCode, runSeq],
     { keepPreviousData: true },
+  )
+  const childRunsRes = useResource(
+    (signal) =>
+      Number.isInteger(runSeq) && runSeq >= 1
+        ? api.listRuns({ parentJobCode: jobCode, parentRunSeq: runSeq, page: 1, size: 50 }, signal)
+        : Promise.resolve({ items: [], total: 0, page: 1, size: 50 }),
+    [jobCode, runSeq],
   )
   const jobName = jobRes.data?.name ?? jobCode
   const jobResRef = jobRes
@@ -365,6 +373,9 @@ export function RunDetailPage() {
 
   if (!detail) return null
 
+  const parentRef = runParentOf(detail)
+  const childRuns = childRunsRes.data?.items ?? []
+
   const statusAlert =
     detail.status === 'failed' ? (
       <Alert
@@ -530,6 +541,60 @@ export function RunDetailPage() {
           />
         </details>
       </section>
+
+      {(parentRef || childRuns.length > 0) && (
+        <section className="card run-relations" aria-label="运行关系" data-testid="run-relations">
+          {parentRef && (
+            <div className="run-relation-line">
+              <span className="run-relations__label">父运行</span>
+              <Link
+                to={runPath(parentRef.jobCode, parentRef.runSeq)}
+                className="run-relations__link"
+                data-testid="run-parent-link"
+              >
+                <span className="mono">{parentRef.jobCode}</span>
+                <span className="mono">#{parentRef.runSeq}</span>
+              </Link>
+              {parentRef.nodeKey && (
+                <span className="run-relations__node">
+                  所在节点 <code className="mono" data-testid="run-parent-node">{parentRef.nodeKey}</code>
+                </span>
+              )}
+            </div>
+          )}
+          {childRuns.length > 0 && (
+            <div className="run-children" data-testid="run-children">
+              <div className="run-children__head">
+                <h2 className="card__title">子作业运行</h2>
+                <span className="card__hint">共 {childRunsRes.data?.total ?? childRuns.length} 条</span>
+              </div>
+              <ul className="run-children__list">
+                {childRuns.map((child) => (
+                  <li key={`${child.jobCode}-${child.runSeq}`}>
+                    <Link
+                      to={runPath(child.jobCode, child.runSeq)}
+                      className="run-child"
+                      data-testid={`run-child-${child.jobCode}-${child.runSeq}`}
+                      aria-label={`查看子作业运行 ${child.jobCode} #${child.runSeq}`}
+                    >
+                      <span className="run-child__job mono">{child.jobCode}</span>
+                      <span className="run-child__seq mono">#{child.runSeq}</span>
+                      <RunStatusTag status={child.status} />
+                      <span className="run-child__trigger">{triggerTypeLabel(child.triggerType)}</span>
+                      <span className="run-child__duration mono-soft num">{formatDuration(child.durationMs)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {childRunsRes.data && childRunsRes.data.total > childRuns.length ? (
+                <p className="small-text muted">
+                  仅显示最近的 {childRuns.length} 条子作业运行，共 {childRunsRes.data.total} 条。
+                </p>
+              ) : null}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="run-workspace">
         <section className="card run-dag-card" aria-label="运行流程">

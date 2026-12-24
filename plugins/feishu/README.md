@@ -31,6 +31,27 @@ node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 
 The packing commands require `packages/plugin-kit` to be built first (`pnpm --filter @epscheduler/plugin-kit build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.2.2.tgz`, which can be installed through the offline-bundle flow.
 
+## Live Feishu API contract tests (env-gated)
+
+`tests/live.test.ts` exercises the real Feishu OpenAPI against a temporary Base. It is **skipped by default** and never runs as part of normal `pnpm test` / `vitest run` unless `EPS_FEISHU_LIVE_TEST=1` is set. Do not commit credentials.
+
+```bash
+# From plugins/feishu (or use --filter @epscheduler/plugin-feishu test:live)
+EPS_FEISHU_LIVE_TEST=1 \
+EPS_FEISHU_APP_ID="<tenant app id>" \
+EPS_FEISHU_APP_SECRET="<tenant app secret>" \
+pnpm --filter @epscheduler/plugin-feishu test:live
+
+# Equivalent direct binary invocation
+cd plugins/feishu
+EPS_FEISHU_LIVE_TEST=1 EPS_FEISHU_APP_ID=... EPS_FEISHU_APP_SECRET=... \
+  ./node_modules/.bin/vitest run tests/live.test.ts
+```
+
+- **Required app permissions (tenant_access_token)**: `bitable:app` (create the temporary Base/table, read/write records and read Bitable metadata) and `space:document:delete` (Drive `DELETE /open-apis/drive/v1/files/:file_token?type=bitable` for cleanup); `space:document:retrieve` is expected to be enabled on the same app for Drive metadata access. Leave `EPS_FEISHU_BASE_URL` unset (default `https://open.feishu.cn`) and do not point it at a fake server for live runs. Optional `EPS_FEISHU_LIVE_VERBOSE=1` prints progress lines.
+- **What it covers**: writing template rows (JSON string rows), full-mode 1200-row write split into 500-record batches, read-back of 1200 rows, full replacement with 650 rows (deletes 1200), incremental update of 2 rows + insert 1 row (`update_keys`), `output_format=table`, feeding the table's raw read-back values (rich-text/multi-select/URL/date/checkbox) back into `feishu.bitable_write`, `filter_conditions` and legacy `filter_formula`, default rejection of full-mode empty rows with data unchanged, invalid-date rejection, and `allow_empty=true` clearing to zero records.
+- **Safety**: the suite creates exactly one uniquely named temporary Base (`EPScheduler-LiveTest-<timestamp>-<random>`), captures its `app_token` from the create response, and stores all data in that Base's own table. Cleanup runs in `finally`: it first reads the Base metadata and refuses to delete unless the name matches, then calls Drive DELETE with only that captured `app_token` (no list/search/bulk deletion), and finally confirms the Base is no longer accessible — accepted as deleted when GET bitable app returns HTTP 404, HTTP 200 with code `1002` / message “has been deleted”, deletion-worded messages, or not-found codes `1254040`/`1254003`/`1061003`/`1061007`/`91402`; other errors still fail the test. If cleanup fails, the error includes the temporary name/app_token so only that Base can be removed manually. Credentials are read only from environment variables and are never logged or written to fixtures.
+
 ## Environment variables
 
 Credentials are read from the server process environment at execution time; they are never stored in job/node configs, logs or outputs:

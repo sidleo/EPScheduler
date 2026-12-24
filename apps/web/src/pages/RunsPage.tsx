@@ -15,6 +15,7 @@ export function RunsPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const jobCode = searchParams.get('jobCode') ?? searchParams.get('job_code') ?? ''
+  const rootOnly = searchParams.get('rootOnly') === '1' || searchParams.get('rootOnly') === 'true'
   const page = Math.max(1, Number(searchParams.get('page') ?? '1') || 1)
   const size = Number(searchParams.get('size') ?? '10') || 10
   const [autoRefresh, setAutoRefresh] = useState(true)
@@ -33,8 +34,12 @@ export function RunsPage() {
   )
 
   const runsRes = useResource(
-    (signal) => api.listRuns({ jobCode: jobCode || undefined, page, size }, signal),
-    [jobCode, page, size],
+    (signal) =>
+      api.listRuns(
+        { jobCode: jobCode || undefined, rootOnly: rootOnly || undefined, page, size },
+        signal,
+      ),
+    [jobCode, rootOnly, page, size],
     { keepPreviousData: true },
   )
 
@@ -60,12 +65,12 @@ export function RunsPage() {
 
   const reloadSilently = useCallback(() => {
     api
-      .listRuns({ jobCode: jobCode || undefined, page, size })
+      .listRuns({ jobCode: jobCode || undefined, rootOnly: rootOnly || undefined, page, size })
       .then((res) => runsRes.setData(res))
       .catch(() => {
         /* 静默轮询失败不打断页面，下一次轮询或手动刷新会重试 */
       })
-  }, [jobCode, page, size, runsRes])
+  }, [jobCode, rootOnly, page, size, runsRes])
 
   // SSE：run.updated 触发合并刷新
   const refreshTimer = useRef<number | null>(null)
@@ -232,6 +237,19 @@ export function RunsPage() {
               className="filter-select filter-select--wide"
               data-testid="runs-job-filter"
             />
+            <label
+              className="switch-field"
+              title="只显示没有父运行的顶层运行，隐藏子作业调用产生的运行"
+            >
+              <Switch
+                size="small"
+                checked={rootOnly}
+                onChange={(checked) => updateParams({ rootOnly: checked ? '1' : null, page: '1' })}
+                aria-label="仅显示顶层运行"
+                data-testid="runs-root-only"
+              />
+              <span>仅顶层运行</span>
+            </label>
             <label className="switch-field">
               <Switch
                 size="small"
@@ -286,13 +304,19 @@ export function RunsPage() {
                 updateParams({ page: String(nextPage), size: String(nextSize) }),
             }}
             locale={{
-              emptyText: jobCode ? (
+              emptyText: jobCode || rootOnly ? (
                 <EmptyState
                   compact
-                  title="该作业暂无运行记录"
-                  description="切换到全部作业，或在作业编辑器中发起试运行或正式运行。"
+                  title={jobCode ? '该作业暂无运行记录' : '暂无顶层运行记录'}
+                  description={
+                    rootOnly
+                      ? '当前只显示顶层运行；关闭「仅顶层运行」可查看子作业运行。'
+                      : '切换到全部作业，或在作业编辑器中发起试运行或正式运行。'
+                  }
                   action={
-                    <Button onClick={() => updateParams({ jobCode: null, page: '1' })}>查看全部运行</Button>
+                    <Button onClick={() => updateParams({ jobCode: null, rootOnly: null, page: '1' })}>
+                      查看全部运行
+                    </Button>
                   }
                 />
               ) : (

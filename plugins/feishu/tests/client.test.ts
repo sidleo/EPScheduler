@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_BASE_URL, clearTokenCache, feishuRequest, getTenantToken, readFeishuCredentials } from '../src/client.js'
+import { DEFAULT_BASE_URL, FeishuApiError, clearTokenCache, feishuRequest, getTenantToken, readFeishuCredentials } from '../src/client.js'
 import { clearFeishuEnv, installFetchStub, setFeishuEnv, type StubCall } from './helpers.js'
+import { isBaseDeletedError } from './live-helpers.js'
 
 beforeEach(() => {
   setFeishuEnv()
@@ -301,5 +302,29 @@ describe('feishu client safe retries and token inflight', () => {
     await expect(getTenantToken()).resolves.toBe('t-shared')
     expect(tokenCalls).toBe(1)
     second.abort()
+  })
+})
+
+describe('feishu live cleanup deletion classification', () => {
+  it('treats 1002 ("has been deleted"), deleted messages and common not-found errors as deleted', () => {
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 1002, msg: 'has been deleted' }))).toBe(true)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 1002, msg: '任意说明' }))).toBe(true)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 99999, msg: 'has been deleted' }))).toBe(true)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 99999, msg: 'already deleted' }))).toBe(true)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 99999, msg: '资源已被删除' }))).toBe(true)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 404, msg: 'not found' }))).toBe(true)
+    for (const code of [1254040, 1254003, 1061003, 1061007, 91402, '1002', '1254040']) {
+      expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code, msg: 'x' })), String(code)).toBe(true)
+    }
+  })
+
+  it('keeps permission, server, generic and non-Feishu errors as real failures', () => {
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 403, code: 1061004, msg: 'forbidden' }))).toBe(false)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格已删除', status: 403, code: 1061004, msg: 'forbidden' }))).toBe(false)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 1254002, msg: 'internal error' }))).toBe(false)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 500, code: 500, msg: 'server exploded' }))).toBe(false)
+    expect(isBaseDeletedError(new FeishuApiError({ apiName: '确认临时测试多维表格状态', status: 200, code: 1254041, msg: 'table id not found' }))).toBe(false)
+    expect(isBaseDeletedError(new Error('network down'))).toBe(false)
+    expect(isBaseDeletedError(null)).toBe(false)
   })
 })

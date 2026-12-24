@@ -1213,6 +1213,9 @@ interface MockRunRecord {
   finishedAt: string | null
   durationMs: number | null
   error: string | null
+  parentJobCode: string | null
+  parentRunSeq: number | null
+  parentNodeKey: string | null
   params: Record<string, unknown>
   nodes: NodeRun[]
   order: string[]
@@ -2129,6 +2132,9 @@ function seedRuns(state: MockState): void {
       finishedAt: string | null
       durationMs: number | null
       error: string | null
+      parentJobCode?: string | null
+      parentRunSeq?: number | null
+      parentNodeKey?: string | null
       params?: Record<string, unknown>
       nodeStates: Array<{ key: string; status: NodeStatus; startedAt?: string | null; finishedAt?: string | null; durationMs?: number | null; error?: string | null; logs?: string[]; attempts?: number; output?: unknown }>
     },
@@ -2166,6 +2172,9 @@ function seedRuns(state: MockState): void {
       finishedAt: data.finishedAt,
       durationMs: data.durationMs,
       error: data.error,
+      parentJobCode: data.parentJobCode ?? null,
+      parentRunSeq: data.parentRunSeq ?? null,
+      parentNodeKey: data.parentNodeKey ?? null,
       params: data.params ?? clone(job.draft.defaultParams),
       nodes,
       order: nodes.map((n) => n.nodeKey),
@@ -2274,6 +2283,17 @@ function seedRuns(state: MockState): void {
     revNo: 4, mode: 'real', triggerType: 'cron', status: 'success', createdAt: daysAgo(2), startedAt: daysAgo(2), finishedAt: iso(now - 2 * 86_400_000 + 64_000), durationMs: 64_000, error: null,
     nodeStates: allDone(['collect_weekly', 'rollup_weekly', 'export_weekly']),
   })
+
+  // 子作业运行示例：api-health-check #4 由 daily-metrics #2 的 aggregate_metrics 节点同步调用
+  {
+    const childAt = now - 10 * 3_600_000 + 45_000
+    addRun('api-health-check', 4, {
+      revNo: 2, mode: 'real', triggerType: 'cron', status: 'success',
+      createdAt: iso(childAt), startedAt: iso(childAt), finishedAt: iso(childAt + 4_200), durationMs: 4_200, error: null,
+      parentJobCode: 'daily-metrics', parentRunSeq: 2, parentNodeKey: 'aggregate_metrics',
+      nodeStates: allDone(['ping_gateway', 'check_result', 'alert_on_failure']),
+    })
+  }
 }
 
 function createSeedAudits(state: MockState): void {
@@ -2455,7 +2475,37 @@ function runSummary(rec: MockRunRecord): RunSummary {
     finishedAt: rec.finishedAt,
     durationMs: runDuration(rec),
     error: rec.error,
+    parentJobCode: rec.parentJobCode,
+    parentRunSeq: rec.parentRunSeq,
+    parentNodeKey: rec.parentNodeKey,
   }
+}
+
+interface MockRunFilter {
+  jobCode?: string
+  parentJobCode?: string
+  parentRunSeq?: number
+  rootOnly?: boolean
+}
+
+/** 与后端 GET /api/runs 过滤语义一致：parent 两参数必须成对且不能与 rootOnly 同用。 */
+function filterMockRuns(state: MockState, filter: MockRunFilter): MockRunRecord[] {
+  const hasParentJob = filter.parentJobCode !== undefined
+  const hasParentSeq = filter.parentRunSeq !== undefined
+  if (hasParentJob !== hasParentSeq) {
+    throw new MockHttpError(400, 'invalid_request', 'parentJobCode and parentRunSeq must be provided together')
+  }
+  if (filter.rootOnly === true && hasParentJob) {
+    throw new MockHttpError(400, 'invalid_request', 'rootOnly cannot be combined with parentJobCode/parentRunSeq')
+  }
+  let list = [...state.runs]
+  if (filter.jobCode) list = list.filter((r) => r.jobCode === filter.jobCode)
+  if (hasParentJob) {
+    list = list.filter((r) => r.parentJobCode === filter.parentJobCode && r.parentRunSeq === filter.parentRunSeq)
+  }
+  if (filter.rootOnly === true) list = list.filter((r) => r.parentJobCode === null)
+  list.sort((a, b) => (b.createdAt > a.createdAt ? 1 : b.createdAt < a.createdAt ? -1 : b.runSeq - a.runSeq))
+  return list
 }
 
 function runDetail(rec: MockRunRecord): RunDetail {
@@ -2914,6 +2964,9 @@ function createRunRecord(
     finishedAt: null,
     durationMs: null,
     error: null,
+    parentJobCode: null,
+    parentRunSeq: null,
+    parentNodeKey: null,
     params: clone(params),
     nodes,
     order: orderedSpecs.map((s) => s.nodeKey),
@@ -3513,9 +3566,34 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
   if (segments[1] === 'runs') {
     if (segments.length === 2 && method === 'GET') {
       const jobCode = (url.searchParams.get('jobCode') ?? '').trim()
-      let list = [...state.runs]
-      if (jobCode) list = list.filter((r) => r.jobCode === jobCode)
-      list.sort((a, b) => (b.createdAt > a.createdAt ? 1 : b.createdAt < a.createdAt ? -1 : b.runSeq - a.runSeq))
+      const parentJobRaw = url.searchParams.get('parentJobCode')
+      const parentSeqRaw = url.searchParams.get('parentRunSeq')
+      if ((parentJobRaw === null) !== (parentSeqRaw === null)) {
+        throw new MockHttpError(400, 'invalid_request', 'parentJobCode and parentRunSeq must be provided together')
+      }
+      let parentJobCode: string | undefined
+      let parentRunSeq: number | undefined
+      if (parentJobRaw !== null && parentSeqRaw !== null) {
+        if (parentJobRaw.trim() === '') {
+          throw new MockHttpError(400, 'invalid_request', 'parentJobCode must be a non-empty string')
+        }
+        if (!/^[1-9]\d*$/.test(parentSeqRaw.trim())) {
+          throw new MockHttpError(400, 'invalid_request', 'parentRunSeq must be a positive integer')
+        }
+        parentJobCode = parentJobRaw
+        parentRunSeq = Number(parentSeqRaw)
+      }
+      const rootRaw = url.searchParams.get('rootOnly')
+      let rootOnly: boolean | undefined
+      if (rootRaw !== null && rootRaw !== '') {
+        if (rootRaw === '1' || rootRaw === 'true') rootOnly = true
+        else if (rootRaw === '0' || rootRaw === 'false') rootOnly = false
+        else throw new MockHttpError(400, 'invalid_request', 'rootOnly must be true or false')
+      }
+      if (rootOnly === true && parentJobCode !== undefined) {
+        throw new MockHttpError(400, 'invalid_request', 'rootOnly cannot be combined with parentJobCode/parentRunSeq')
+      }
+      const list = filterMockRuns(state, { jobCode: jobCode || undefined, parentJobCode, parentRunSeq, rootOnly })
       const paged = pageOf(list, url)
       return jsonResponse(200, { ...paged, items: paged.items.map(runSummary) })
     }
@@ -3937,6 +4015,17 @@ export function getMockNodeCatalogForTesting(): Array<{
     configSchema: node.configSchema,
     docs: node.docs,
   }))
+}
+
+/** 仅供单元测试：与 GET /api/runs 同语义读取 mock 运行列表（默认按创建时间倒序）。 */
+export function getMockRunsForTesting(query: MockRunFilter = {}): RunSummary[] {
+  return filterMockRuns(stateRef, query).map(runSummary)
+}
+
+/** 仅供单元测试：读取 mock 运行详情（含 parentJobCode/parentRunSeq/parentNodeKey）。 */
+export function getMockRunDetailForTesting(jobCode: string, runSeq: number): RunDetail | null {
+  const rec = stateRef.runs.find((r) => r.jobCode === jobCode && r.runSeq === runSeq)
+  return rec ? runDetail(rec) : null
 }
 
 /** 仅供单元测试/审查读取当前演示插件页面列表。 */

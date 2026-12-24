@@ -178,6 +178,11 @@ export interface JobListQuery {
 
 export interface RunListQuery {
   jobCode?: string
+  /** 按父运行筛选子作业运行；必须与 parentRunSeq 同时提供。 */
+  parentJobCode?: string
+  parentRunSeq?: number
+  /** 仅返回顶层运行（parentJobCode 为 null）；不能与 parentJobCode/parentRunSeq 同时使用。 */
+  rootOnly?: boolean
   page?: number
   size?: number
 }
@@ -294,7 +299,14 @@ export const api = {
   },
   listRuns(query: RunListQuery = {}, signal?: AbortSignal): Promise<Page<RunSummary>> {
     return request<Page<RunSummary>>('GET', '/api/runs', {
-      query: { jobCode: query.jobCode, page: query.page, size: query.size },
+      query: {
+        jobCode: query.jobCode,
+        parentJobCode: query.parentJobCode,
+        parentRunSeq: query.parentRunSeq,
+        rootOnly: query.rootOnly ? 1 : undefined,
+        page: query.page,
+        size: query.size,
+      },
       signal,
     })
   },

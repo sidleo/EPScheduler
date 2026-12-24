@@ -101,6 +101,15 @@ v1 图校验器检查类型、schema、变量来源、
 前拒绝非对象行、full 模式空 `rows`（除非显式 `allow_empty=true` 或 `expect_rows=0`）
 以及 incremental 模式更新键缺失/为空的行（校验、测试预览与真实运行一致）。
 
+## 运行历史模式兼容
+
+升级时会在启动阶段为现有 `runs` 表幂等补上可为空的 `parent_job_code`、
+`parent_run_seq` 与 `parent_node_key` 列，并创建 `(parent_job_code, parent_run_seq)`
+索引。这是原地兼容步骤：`schema_migrations` 仍为 `[1, 2, 3]`，历史运行数据保留且
+父字段读回为 `null`，不需要单独执行迁移命令。`RunSummary`/`RunDetail` 始终包含这
+三个可空字段；`GET /api/runs` 支持成对使用 `parentJobCode`+`parentRunSeq` 或使用
+`rootOnly=1` 查看运行树。
+
 ## 私有提供者
 
 私有插件仓库每次发版发布一个 `eps-plugins.json`，并为每个包发布一个

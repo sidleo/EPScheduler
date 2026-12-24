@@ -12,6 +12,7 @@
     "typecheck": "pnpm build && pnpm -r --if-present typecheck",
     "test": "pnpm build && vitest run",
     "scan:public": "node scripts/scan-public.mjs",
+    "release:plugin": "node scripts/release-plugin.mjs",
     "dev:server": "pnpm --filter @epscheduler/server dev",
     "dev:web": "pnpm --filter @epscheduler/web dev"
   },

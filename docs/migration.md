@@ -111,6 +111,18 @@ empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental rows
 with missing/empty update keys in validation, test previews and real runs
 before reading or modifying the target table.
 
+## Run history schema compatibility
+
+Upgrading adds nullable `parent_job_code`, `parent_run_seq` and
+`parent_node_key` columns to the existing `runs` table at startup if they are
+missing, plus the `(parent_job_code, parent_run_seq)` index. This is an
+idempotent in-place compatibility step: `schema_migrations` stays `[1, 2, 3]`,
+legacy runs keep their data and read back with `null` parent fields, and no
+separate migration command is required. `RunSummary`/`RunDetail` always
+include the three fields (nullable), and `GET /api/runs` accepts
+`parentJobCode`+`parentRunSeq` (paired) or `rootOnly=1` to inspect the run
+tree.
+
 ## Private providers
 
 A private plugin repository publishes one `eps-plugins.json` and one tarball

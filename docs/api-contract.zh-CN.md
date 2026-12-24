@@ -239,7 +239,20 @@ type NodeStatus =
 ```
 
 - `POST /api/jobs/:code/runs` 请求体 `{mode: "test" | "real", params?: object}` → 201 `RunDetail`。运行异步执行；请轮询或订阅 `/api/events`。
-- `GET /api/runs?jobCode=&page=&size=` → `{items: RunSummary[], total, page, size}`。
+- `GET /api/runs?jobCode=&page=&size=` → `{items: RunSummary[], total, page, size}`。由
+  `general.job_call`/`general.foreach` 同步调用创建的运行带有 `parentJobCode`、
+  `parentRunSeq` 与 `parentNodeKey`；顶层运行与历史运行这三个字段均为 `null`。可选树筛选：
+  - `parentJobCode` 与 `parentRunSeq` 必须成对提供，只返回该父运行的子运行；同时提供
+    `jobCode` 时匹配被列出运行自身的作业 code。
+  - `rootOnly=1`（或 `true`）只返回顶层运行（`parentJobCode` 为 `null`），不能与
+    `parentJobCode`/`parentRunSeq` 同时使用。
+  - 接受 snake_case 别名 `job_code`、`parent_job_code`、`parent_run_seq`、`root_only`；
+    `rootOnly` 接受 `1`/`0`/`true`/`false`（空值 `rootOnly=` 视为未提供）。
+  - 只提供一个父参数、`parentJobCode` 为空、`parentRunSeq` 非正整数或不是整数、
+    `rootOnly` 布尔值非法，或 `rootOnly` 与父参数同时出现，均返回 400 `invalid_request`。
+  - 示例：`GET /api/runs?rootOnly=1&page=1&size=20`；
+    `GET /api/runs?parentJobCode=daily-metrics&parentRunSeq=42`；
+    `GET /api/runs?parent_job_code=daily-metrics&parent_run_seq=42`。
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail`（新模式同旧运行；test 使用当前草稿，real 要求最新已发布修订为干净状态）。只有 `failed`、`cancelled` 或 `interrupted` 的运行可以重试；`pending` 与 `running` 的运行返回 409。
@@ -267,6 +280,10 @@ interface RunSummary {
   finishedAt: string | null
   durationMs: number | null
   error: string | null
+  /** 同步子作业运行所属的父运行；顶层运行与历史运行均为 null。 */
+  parentJobCode: string | null
+  parentRunSeq: number | null
+  parentNodeKey: string | null
 }
 
 interface NodeRun {

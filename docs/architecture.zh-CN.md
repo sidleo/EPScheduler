@@ -161,6 +161,9 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 `(plugin_name, component_id)`），用于保存组件级状态。迁移是幂等的：旧数据库中 v2 名称若为
 旧的 "user accounts"、v3 名称若为旧的 "account providers"，都会在原地改标签并补齐表，
 旧账号/提供方表保持原样。
+运行记录还保存可为空的 `parent_job_code`、`parent_run_seq` 与 `parent_node_key` 列，
+用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
+模式兼容步骤，`schema_migrations` 仍为 `[1, 2, 3]`，历史运行的父字段读回为 `null`。
 
 扩展是作为 `ctx.extensions` 提供的内存态注册表：活动插件以其运行时身份
 （`config.epsPlugin`）注册 Web 页面、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
@@ -235,7 +238,9 @@ failed/disabled；
 
 - jobs：`/jobs`（导航，order 10），以及由 `/jobs/new` 与 `/jobs/:code` 共用的作业编辑器
   （不在导航中）；
-- runs：`/runs`（导航，order 20）与 `/runs/:jobCode/:runSeq`（不在导航中）；
+- runs：`/runs`（导航，order 20）与 `/runs/:jobCode/:runSeq`（不在导航中）；列表提供
+  **仅顶层运行**（`rootOnly`）开关；详情页可跳转到子运行的父运行/所在节点，并列出
+  子作业运行；
 - catalog：`/catalog`（导航，order 30）；
 - assets：`/files`（导航「文件管理」，order 35，所有已登录角色，属于可停用的 `assets` 内置
   插件；内部页面 id `files`，组件 `web:files` requires `api:assets`）；

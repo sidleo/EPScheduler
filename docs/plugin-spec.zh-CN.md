@@ -435,6 +435,20 @@ requires `api:assets`）允许所有已认证角色上传到 `files/<basename>`�
 
 发布标签和 commit 是已解析身份的一部分。宿主验证获取到的 release 的 commit 与已确认的 commit 一致，并验证索引中的 commit 与之匹配。校验和防止解析与安装之间的损坏和替换；它们不是签名。
 
+### 本地发布流水线
+
+`scripts/release-plugin.mjs` 是零依赖 Node.js 脚本，可将单个包构建为确定性的离线 bundle，并可通过管理员 API 部署。用 `node` 直接运行（无需安装依赖或先构建 `packages/plugin-kit`）：
+
+```bash
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+  --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
+```
+
+- 包目录或脚本自身在 git 中存在已修改、已暂存或未跟踪文件时拒绝发布；`--allow-dirty` 可显式跳过该检查。打包前校验包清单、入口目标、`epscheduler` 元数据、非空节点目录、README 版本号（存在 `README.zh-CN.md` 时一并校验）与 `files` 白名单。
+- tarball 具有确定性（`package/` 下路径排序、`mtime=0`、`uid=gid=0`），`eps-plugins.json` 按上文格式生成并使用 `HEAD` 的 git commit。`--check-only` 只做校验并计算相同摘要，不写产物。
+- `--deploy` 解析离线 bundle，核对服务端返回的 commit/release/版本/摘要/节点目录，以确认标志及预期 commit 与摘要安装；带 `--activate` 时通过回滚端点切换到目标版本，并从 `GET /api/plugins` 验证 `activeVersion`、`status`、`enabled` 与节点目录。安装后的任一步失败都会尝试恢复上一活动版本（首次安装激活失败则尝试停用）并报告结果；token 文件内容绝不打印。bundle 路径由服务端解析，因此必须对服务进程可读。
+
 ## 7. 安装流程
 
 1. 解析规范的 GitHub URL `https://github.com/<owner>/<repo>`，可附带可选的 release 标签/ref。宿主拒绝其他 scheme、主机、端口、userinfo、IP 字面量以及 URL 中的凭据。凭据只来自 `EPS_GITHUB_TOKEN` 或服务器的 git credential helper，绝不会被持久化或记录到日志。重定向绝不携带 token。

@@ -179,6 +179,59 @@ file (`.zip`, `.tgz` or `.tar.gz`, up to 64 MiB). The file must contain
 one top-level folder. Select the archive, resolve it, choose one package and
 confirm the source, version, checksum and capabilities before installation.
 
+### Build and deploy a plugin release
+
+`scripts/release-plugin.mjs` is a dependency-free Node.js script (run it
+directly with `node`; no package install or `packages/plugin-kit` build is
+required) that validates and packs one plugin package and can deploy the
+offline bundle to an already-running server:
+
+```bash
+# validate, check git cleanliness and print the digest without writing files
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --check-only
+
+# write eps-plugins.json + the deterministic tarball
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
+
+# install and activate on a running server (the server must be able to read --out)
+node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+  --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
+```
+
+- By default the release fails when the package directory or the script itself
+  has dirty, staged or untracked files in git; unrelated worktree changes do
+  not block it. Generated output inside the package is excluded, and
+  `--allow-dirty` skips the check explicitly.
+- Validation covers `name`, `version`, `type: "module"`, `main` and `exports`
+  (targets must exist and be packed), `engines.epscheduler` (checked against
+  `--engine` or `$EPS_VERSION` when set), `epscheduler.apiVersion` (must be
+  `1`), non-empty `displayName`, non-empty unique valid `nodes`, forbidden
+  install-time lifecycle scripts and runtime dependencies, and `README.md`
+  plus optional `README.zh-CN.md` version references. `files` is an allowlist
+  of files or directories (for example `dist`, `src`, `web`, `files`);
+  `package.json` and root README/LICENSE/CHANGELOG files are always included.
+  Symlinks are refused.
+- The tarball is deterministic: `package/` ustar entries sorted by path,
+  `mtime=0`, `uid=gid=0`, normalized modes and gzip header. `eps-plugins.json`
+  contains `format: 1`, `release`, the 40-character git `commit`, and one
+  plugin entry with the manifest metadata, tarball name, SHA-256, engines,
+  API version, permissions and node catalog. `--check-only` runs every check
+  and computes the same digest without creating files.
+- `--deploy` posts to `/api/plugins/resolve-bundle` and verifies the returned
+  commit, release, version, SHA-256 and node catalog against the local bundle,
+  then calls `install-bundle` with `confirm: true` and
+  `expected: { commit, sha256 }`. With `--activate` it activates the target
+  version through `POST /api/plugins/rollback` (skipped when already active),
+  then checks `GET /api/plugins` for `activeVersion`, `enabled`, `status:
+  "active"` and the exact manifest node catalog; without `--activate` it only
+  installs and verifies `installedVersions`. Any failure after install
+  attempts to restore the previous active version (or deactivate a first-time
+  activation) and reports the rollback result. The bearer token is read from
+  `--token-file` and is never printed, including in error output. Because the
+  server resolves the bundle path itself, `--out` must be readable by the
+  server process. The script never restarts the server and never deploys by
+  itself to a real environment.
+
 A generic Feishu integration plugin lives in `plugins/feishu`
 (`@epscheduler/plugin-feishu`) and provides `feishu.message`,
 `feishu.sheets`, `feishu.bitable_read` and `feishu.bitable_write`. It calls the Feishu Open Platform
@@ -280,7 +333,9 @@ full host routes under their original `/api/*` paths (and public webhook
 paths) through `ctx.extensions.registerHostRoute`; external plugins cannot.
 The Web console keeps compiled-in React pages for the jobs, runs, catalog,
 assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/catalog`,
-`/files`, `/plugins`, `/settings`) next to external plugin iframe pages. The Settings
+`/files`, `/plugins`, `/settings`) next to external plugin iframe pages. The
+Runs list offers a 仅顶层运行 (`rootOnly`) filter, and the run detail page
+links a child run to its parent run/node and lists its child job runs. The Settings
 page (`/settings`, navigation label 设置; legacy `/system` redirects there
 preserving query and hash) is available to every authenticated role while the
 `admin` built-in plugin and its `web:system` component are enabled; internal
