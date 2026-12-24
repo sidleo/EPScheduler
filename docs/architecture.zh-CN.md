@@ -36,7 +36,8 @@
 | `ctx.jobs` | 内置 jobs | 作业、草稿、不可变修订、发布与版本钉住 |
 | `ctx.secrets` | 内置 runs | 凭据引用解析；值永不进入存储或审计 |
 | `ctx.process` | 内置 runs | 有界子进程执行与进程树终止 |
-| `ctx.runner` | 内置 runs | DAG 执行、重试、超时、取消、钩子与资源闸门 |
+| `ctx.runner` | 内置 runs | DAG 执行、重试、按节点/下游重跑与旧运行复用、超时、取消、钩子与资源闸门 |
+| `ctx.backfill` | 内置 runs | 可选的内存态补数管理器：计划、串行执行、取消与最近 50 条记录（不持久化） |
 | `ctx.scheduler` | 内置 scheduler | 持久化的数据库支撑 cron/interval/date 调度与 webhook 分发 |
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
@@ -115,8 +116,9 @@ runs `web:runs`/`web:run-detail` → `['api:runs']`；catalog `web:catalog` →
   提供 `ctx.graph` 与 `ctx.jobs`，注册作业、修订、导入导出与公开 webhook 宿主路由。
 - `@epscheduler/plugin-runs`（id `runs`，显示名「运行与历史」，order 40，
   `canDisable: true`，`requires: ['nodes', 'assets', 'jobs']`）— `runsFeaturePlugin`
-  组件；提供 `ctx.process`、`ctx.secrets` 与 `ctx.runner`，注册
-  `POST /api/jobs/:code/runs` 与 `/api/runs*`。
+  组件；提供 `ctx.process`、`ctx.secrets`、`ctx.runner` 与可选的内存态 `ctx.backfill`，
+  注册 `POST /api/jobs/:code/runs`、`/api/runs*`、`/api/jobs/:code/backfill*`、
+  `/api/backfills*` 与 `/api/alerts*`。
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）— `schedulerPlugin` 组件；提供
   `ctx.scheduler`，没有 HTTP 路由。
@@ -164,6 +166,13 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 运行记录还保存可为空的 `parent_job_code`、`parent_run_seq` 与 `parent_node_key` 列，
 用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
 模式兼容步骤，`schema_migrations` 仍为 `[1, 2, 3]`，历史运行的父字段读回为 `null`。
+
+补数状态不存入 SQLite：runs 插件在内存中保存计划与记录（`ctx.backfill`），最多保留最近
+50 条记录、最新在前，并按串行方式以 `triggerType: "backfill"` 启动真实运行；服务重启后
+补数记录丢失。告警数据也位于外部：`GET /api/alerts` 读取 watchdog 状态文件
+（`EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`）及同目录
+`acks.json`，确认记录通过同目录临时文件与原子重命名合并写入。API 绝不修改 watchdog
+状态文件，也不新增数据库迁移。
 
 扩展是作为 `ctx.extensions` 提供的内存态注册表：活动插件以其运行时身份
 （`config.epsPlugin`）注册 Web 页面、扩展 API 路由、CLI 命令、设置分区与（内置插件的）
@@ -222,6 +231,14 @@ failed/disabled；
 比较存储的修订与草稿时使用归一化后的定义，因此新增带默认值的可选字段
 不得把既有修订标记为脏。
 
+按节点重跑（`POST /api/runs/:jobCode/:runSeq/rerun`）会在旧运行的模式下创建一条新的
+`triggerType: "retry"` 运行。默认 `scope: "downstream"` 重跑目标节点及其全部传递下游，
+`scope: "node"` 仅重跑目标节点。有效定义与旧运行定义一致时，其余已终态节点行按原样复用
+（输出、状态与耗时），选中节点重新执行；定义变化时所有节点重新执行。覆盖参数合并到旧
+运行参数与修订默认参数之上。test 重跑使用当前草稿与重跑用户身份；real 重跑要求最新修订
+干净、校验宿主版本与插件钉住，并以修订发布者身份执行。重跑记录 `run.rerun` 审计，
+包含 `fromRunSeq`、`nodeKey`、`scope`、`mode`、`revisionNo` 与 `paramsOverride`（覆盖参数键列表）。
+
 调度器的 `kind: "cron"` 使用 croner：支持标准 5 段（分 时 日 月 周）与 croner 可选的
 6 段含秒格式，按作业时区计算；7 段或非法表达式以 `invalid_cron` 失败。校验、发布与启用
 都会执行调度校验；启用会重新校验当前草稿的调度，非法时返回 422 `validation_failed`
@@ -238,9 +255,11 @@ failed/disabled；
 
 - jobs：`/jobs`（导航，order 10），以及由 `/jobs/new` 与 `/jobs/:code` 共用的作业编辑器
   （不在导航中）；
-- runs：`/runs`（导航，order 20）与 `/runs/:jobCode/:runSeq`（不在导航中）；列表提供
-  **仅顶层运行**（`rootOnly`）开关；详情页可跳转到子运行的父运行/所在节点，并列出
-  子作业运行；
+- runs：`/runs`（导航，order 20）、`/runs/:jobCode/:runSeq`（不在导航中）、
+  `/backfill`（补数中心，导航 order 22）与 `/alerts`（告警中心，导航 order 24）；列表
+  提供 **仅顶层运行**（`rootOnly`）开关；详情页可跳转到子运行的父运行/所在节点，列出
+  子作业运行，支持按节点/下游重跑并可选覆盖参数，并从节点输出（`output.artifacts`
+  与常见 `*_url` 字段，仅 http/https）提取产物；
 - catalog：`/catalog`（导航，order 30）；
 - assets：`/files`（导航「文件管理」，order 35，所有已登录角色，属于可停用的 `assets` 内置
   插件；内部页面 id `files`，组件 `web:files` requires `api:assets`）；
@@ -248,15 +267,16 @@ failed/disabled；
 - admin：`/settings`（导航「设置」，order 50，所有已登录角色可用，可停用；内部页面 id 仍为
   `system`，组件 `web:system`，SPA 路径 `/settings`；页内系统分区仍仅 admin 可见）。
 
-导航顺序为作业 10、运行历史 20、节点目录 30、文件管理 35、插件 40、设置 50，其后是外部 iframe 页面
-（1000+）。导航可见性与路由守卫依据 `GET /api/plugins` 中内置插件的 `enabled`/`status`
+导航顺序为作业 10、运行历史 20、补数中心 22、告警中心 24、节点目录 30、文件管理 35、
+插件 40、设置 50，其后是外部 iframe 页面（1000+）。导航可见性与路由守卫依据 `GET /api/plugins` 中内置插件的 `enabled`/`status`
 (对所有已登录角色可读）**以及**对应页面组件 `web:<pageId>` 的 `enabled`（缺少该组件时按
 可用兼容），再加上页面角色限制：内置插件或页面组件停用后隐藏其页面，直接访问重定向到
 当前角色第一个可用内置导航页；没有可用内置页时选第一个外部 iframe 页；全部没有时渲染
 内核空态（`builtin-pages-empty`：「当前没有可用的功能页面，请联系管理员启用或安装插件。」）。
 `web:jobs` 与 `web:job-editor` 独立开关，`web:runs`/`web:run-detail`、`web:catalog`、
 `web:files` 与 `web:system` 同理；`web:files` requires `api:assets`（需先停用 `web:files`
-再停用 `api:assets`）；`web:plugins` 只读。旧 `/system` 路径重定向到 `/settings`（保留查询串
+再停用 `api:assets`）；`web:plugins` 只读。`backfill` 与 `alerts` 页面没有独立的后端
+组件条目，随 `runs` 插件启用即可用（缺少 `web:<pageId>` 组件按可用兼容）。旧 `/system` 路径重定向到 `/settings`（保留查询串
 与 hash），因此 `?tab=info|users|audit` 深链继续有效。设置页在 `admin` 插件及其
 `web:system` 组件启用时对所有已登录角色可用；页头说明在 admin 下为「管理用户、查看操作
 记录，并配置插件。」，其他角色为「管理个人设置与插件提供的设置。」。admin 看到固定顺序

@@ -21,8 +21,8 @@ EPScheduler keeps a minimal kernel: SQLite storage, events, audit,
 authentication and sessions, the extension runtime, the plugin manager, and the
 HTTP, Web and CLI shells. Business capabilities ship as nine built-in Cordis
 plugins: general (the `general.*` nodes), nodes (node registry), assets (code
-assets), jobs (jobs, revisions, import/export and webhooks), runs (runs and
-logs), scheduler (scheduling), catalog (node catalog and runtime
+assets), jobs (jobs, revisions, import/export and webhooks), runs (runs, logs, reruns, backfills and
+alerts), scheduler (scheduling), catalog (node catalog and runtime
 environments), plugins (control-plane metadata), and admin (users and audit
 queries). Built-in enable/disable state for disableable plugins is persisted in
 the dedicated `builtin_plugin_state` table (migration v2), and dependencies are
@@ -108,6 +108,39 @@ added. Files are read at run time, so saves immediately affect later runs
 See
 [docs/api-contract.md](docs/api-contract.md#online-code-editing) for the API,
 storage, migration and limits.
+
+The **运行历史** run detail page supports rerunning from a node
+(`POST /api/runs/:jobCode/:runSeq/rerun`): by default the node and all its
+downstream nodes run again, or only the selected node; optional parameter
+overrides merge on top of the previous run's parameters, and unchanged
+terminal nodes are reused when the definition has not changed. It also lists
+artifacts extracted from node outputs (`output.artifacts` and the common
+`report_url`, `portal_report_url` and `url` fields; only `http`/`https` URLs
+are shown) with open-in-new-window and, when a declared artifact names a
+`nodeKey`, a direct rerun action.
+
+The **补数中心** page (`/backfill`, navigation order 22, under the `runs`
+built-in plugin) plans and runs backfills: choose a job, dates (range or list),
+slots (`HH:MM`), custom params and `skipExisting` (default on), preview the
+plan (pending/skipped/invalid with reasons) and start/cancel; records and
+progress are shown newest first. Each item runs as a real run with
+`triggerType: "backfill"`, injecting `date` (`YYYYMMDD`), `run_hhmm` (`HHMM`),
+`run_ts` (`YYYYMMDDHHMM`) and `run_date` (`YYYY-MM-DD`); custom params support
+`{{date}}`, `{{date_compact}}`, `{{slot}}`, `{{slot_compact}}` and
+`{{run_ts}}` placeholders. Backfills are in-memory only (the latest 50 records
+are kept; restart clears them) and run pending items serially; see
+[docs/api-contract.md](docs/api-contract.md#backfills) for the API, limits,
+audits and error codes.
+
+The **告警中心** page (`/alerts`, navigation order 24, under the `runs`
+built-in plugin) reads the external watchdog state file (default
+`<dataDir>/../watchdog/state.json`, override with `EPS_WATCHDOG_STATE_FILE`),
+shows active and historical alerts (or an unavailable state when the file is
+missing/corrupt), links alerts to their runs where available, and lets an
+operator acknowledge an alert; acknowledgements are stored in sibling
+`acks.json` via atomic rename and audited as `alert.ack`. The page/API never
+modify the watchdog state file. See
+[docs/api-contract.md](docs/api-contract.md#alerts).
 
 ## CLI
 
@@ -332,10 +365,13 @@ Built-in plugins can register
 full host routes under their original `/api/*` paths (and public webhook
 paths) through `ctx.extensions.registerHostRoute`; external plugins cannot.
 The Web console keeps compiled-in React pages for the jobs, runs, catalog,
-assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/catalog`,
-`/files`, `/plugins`, `/settings`) next to external plugin iframe pages. The
-Runs list offers a 仅顶层运行 (`rootOnly`) filter, and the run detail page
-links a child run to its parent run/node and lists its child job runs. The Settings
+assets, plugins and admin built-ins (`/jobs`, `/jobs/new`, `/runs`, `/backfill`,
+`/alerts`, `/catalog`, `/files`, `/plugins`, `/settings`) next to external
+plugin iframe pages. The Runs list offers a 仅顶层运行 (`rootOnly`) filter, and
+the run detail page links a child run to its parent run/node, lists its child
+job runs, shows extracted artifacts and supports node/downstream rerun;
+`/backfill` (补数中心, order 22) and `/alerts` (告警中心, order 24) complete the
+runs plugin pages. The Settings
 page (`/settings`, navigation label 设置; legacy `/system` redirects there
 preserving query and hash) is available to every authenticated role while the
 `admin` built-in plugin and its `web:system` component are enabled; internal
@@ -437,6 +473,7 @@ Server environment variables:
 | Variable | Default | Purpose |
 |---|---|---|
 | `EPS_DATA_DIR` | `./data` | SQLite database, logs, artifacts, installed plugins |
+| `EPS_WATCHDOG_STATE_FILE` | unset | Watchdog alert state file for `GET /api/alerts` (default `<dataDir>/../watchdog/state.json`); acknowledgements are written to the sibling `acks.json` |
 | `EPS_ASSETS_DIR` | `<dataDir>/assets` | Asset root: per-user personal files under `users/<userId>/` plus the legacy shared root used by shared asset consumers |
 | `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP bind address and port |
 | `EPS_WEB_DIST` | auto-detect `apps/web/dist` | Built web console directory |
@@ -477,10 +514,10 @@ or a Bearer token for the CLI and agents. Live run/node/log/plugin updates are
 available over `GET /api/events` (SSE). The minimal kernel serves health, auth,
 plugin catalog and management, extension endpoints, system info/stats and
 events; built-in plugins register the remaining host routes (assets code
-assets and personal file management, jobs jobs/revisions/import/webhooks, runs,
-catalog node catalog and runtime environments, admin users/audits; scheduler
-has no routes and plugins is metadata-only), and routes of a disabled built-in
-plugin return 404. `/api/health`, `POST /api/auth/login` and the tokenized
+assets and personal file management, jobs jobs/revisions/import/webhooks, runs
+runs/logs/reruns/backfills/alerts, catalog node catalog and runtime
+environments, admin users/audits; scheduler has no routes and plugins is
+metadata-only), and routes of a disabled built-in plugin return 404. `/api/health`, `POST /api/auth/login` and the tokenized
 webhooks are public; all other API endpoints require an authenticated session.
 
 ## Repository layout

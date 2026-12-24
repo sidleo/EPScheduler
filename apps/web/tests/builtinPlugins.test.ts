@@ -234,7 +234,7 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
     )
     expect(pagesByPlugin).toEqual({
       jobs: ['jobs', 'job-editor'],
-      runs: ['runs', 'run-detail'],
+      runs: ['runs', 'run-detail', 'backfill', 'alerts'],
       catalog: ['catalog'],
       assets: ['files'],
       plugins: ['plugins'],
@@ -273,6 +273,8 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
     expect(navPages).toEqual([
       { pluginId: 'jobs', id: 'jobs', label: '作业', to: '/jobs', testId: 'nav-jobs', order: 10, roles: undefined },
       { pluginId: 'runs', id: 'runs', label: '运行历史', to: '/runs', testId: 'nav-runs', order: 20, roles: undefined },
+      { pluginId: 'runs', id: 'backfill', label: '补数中心', to: '/backfill', testId: 'nav-backfill', order: 22, roles: undefined },
+      { pluginId: 'runs', id: 'alerts', label: '告警中心', to: '/alerts', testId: 'nav-alerts', order: 24, roles: undefined },
       { pluginId: 'catalog', id: 'catalog', label: '节点目录', to: '/catalog', testId: 'nav-catalog', order: 30, roles: undefined },
       { pluginId: 'assets', id: 'files', label: '文件管理', to: '/files', testId: 'nav-files', order: 35, roles: undefined },
       { pluginId: 'plugins', id: 'plugins', label: '插件', to: '/plugins', testId: 'nav-plugins', order: 40, roles: ['admin'] },
@@ -288,6 +290,8 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
       'jobs/job-editor:jobs/:code',
       'runs/runs:runs',
       'runs/run-detail:runs/:jobCode/:runSeq',
+      'runs/backfill:backfill',
+      'runs/alerts:alerts',
       'catalog/catalog:catalog',
       'assets/files:files',
       'plugins/plugins:plugins',
@@ -361,8 +365,8 @@ describe('内置 Web 插件注册表：jobs/runs/catalog/assets/plugins/admin �
     const all = builtinState(ALL_BUILTINS_ON)
     expect(firstAvailableBuiltinPage(pages, all, 'admin')?.page.path).toBe('/jobs')
     expect(firstAvailableBuiltinPage(pages, all, 'viewer')?.page.path).toBe('/jobs')
-    expect(availableBuiltinPages(pages, all, 'admin').map((e) => e.page.id)).toEqual(['jobs', 'runs', 'catalog', 'files', 'plugins', 'system'])
-    expect(availableBuiltinPages(pages, all, 'viewer').map((e) => e.page.id)).toEqual(['jobs', 'runs', 'catalog', 'files', 'system'])
+    expect(availableBuiltinPages(pages, all, 'admin').map((e) => e.page.id)).toEqual(['jobs', 'runs', 'backfill', 'alerts', 'catalog', 'files', 'plugins', 'system'])
+    expect(availableBuiltinPages(pages, all, 'viewer').map((e) => e.page.id)).toEqual(['jobs', 'runs', 'backfill', 'alerts', 'catalog', 'files', 'system'])
     const noJobs = builtinState(ALL_BUILTINS_ON.filter((id) => id !== 'jobs'))
     expect(firstAvailableBuiltinPage(pages, noJobs, 'admin')?.page.path).toBe('/runs')
     expect(firstAvailableBuiltinPage(pages, noJobs, 'viewer')?.page.path).toBe('/runs')
@@ -414,6 +418,8 @@ describe('内置 Web 页组件级门控（web:<pageId>）', () => {
       'web:job-editor',
       'web:runs',
       'web:run-detail',
+      'web:backfill',
+      'web:alerts',
       'web:catalog',
       'web:files',
       'web:plugins',
@@ -463,13 +469,19 @@ describe('内置 Web 页组件级门控（web:<pageId>）', () => {
     const componentOff = (off: string[]) =>
       withComponents(ALL_BUILTINS_ON, {
         jobs: { 'web:jobs': !off.includes('web:jobs') },
-        runs: { 'web:runs': !off.includes('web:runs') },
+        runs: {
+          'web:runs': !off.includes('web:runs'),
+          'web:backfill': !off.includes('web:runs'),
+          'web:alerts': !off.includes('web:runs'),
+        },
         catalog: { 'web:catalog': !off.includes('web:catalog') },
         admin: { 'web:system': !off.includes('web:system') },
       })
     const noJobs = componentOff(['web:jobs'])
     expect(availableBuiltinPages(pages, noJobs, 'admin').map((e) => e.page.id)).toEqual([
       'runs',
+      'backfill',
+      'alerts',
       'catalog',
       'files',
       'plugins',
@@ -489,11 +501,13 @@ describe('内置 Web 页组件级门控（web:<pageId>）', () => {
     expect(availableBuiltinPages(pages, noSystem, 'admin').map((e) => e.page.id)).toEqual([
       'jobs',
       'runs',
+      'backfill',
+      'alerts',
       'catalog',
       'files',
       'plugins',
     ])
     // viewer 不可访问 plugins，但可访问文件管理与设置页：web:jobs 关闭时剩 runs/catalog/files/system
-    expect(availableBuiltinPages(pages, noJobs, 'viewer').map((e) => e.page.id)).toEqual(['runs', 'catalog', 'files', 'system'])
+    expect(availableBuiltinPages(pages, noJobs, 'viewer').map((e) => e.page.id)).toEqual(['runs', 'backfill', 'alerts', 'catalog', 'files', 'system'])
   })
 })

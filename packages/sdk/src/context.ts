@@ -10,6 +10,7 @@ import type {
   PluginsService,
   RunnerService,
   SchedulerService,
+  BackfillService,
 } from './services.js'
 import type { PluginExtensionsService } from './extensions.js'
 import type {
@@ -34,6 +35,7 @@ declare module 'cordis' {
     nodes: NodeRegistryService
     runner: RunnerService
     scheduler: SchedulerService
+    backfill: BackfillService
     events: EventsService
     plugins: PluginsService
     api: ApiService

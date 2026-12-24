@@ -8,6 +8,8 @@ import type {
   PluginHostRouteContext,
   PluginRuntimeInfo,
   RunnerService,
+  BackfillService,
+  BackfillRequest,
 } from '@epscheduler/sdk'
 import { isPluginExtensionResponse } from '@epscheduler/sdk'
 import { assetsPlugin, type CodeAssetListResult, type CodeAssetReadResult, type CodeAssetWriteResult } from './assets.js'
@@ -17,6 +19,8 @@ import { graphPlugin } from './graph.js'
 import { jobsPlugin } from './jobs.js'
 import { processPlugin } from './process.js'
 import { runnerPlugin } from './runner.js'
+import { backfillPlugin } from './backfill.js'
+import { readAlertsView, resolveWatchdogStateFile, writeAlertAck } from './alerts.js'
 import { secretsPlugin } from './secrets.js'
 import { isPlainObject, parsePagination } from './util.js'
 
@@ -26,6 +30,8 @@ export interface BuiltinFeatureConfig {
   dir?: string
   hostVersion?: string
   defaultTimezone?: string
+  /** Resolved data directory (used to locate the default watchdog state file next to it). */
+  dataDir?: string
 }
 
 export interface CodeAssetsService extends AssetsService {
@@ -291,9 +297,13 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     await ctx.plugin(processPlugin)
     await ctx.plugin(secretsPlugin)
     await ctx.plugin(runnerPlugin, { hostVersion })
-    const runtime = hostRuntime(ctx, owner, (url) => (url.startsWith('/api/jobs/') ? 'api:runs' : undefined))
+    await ctx.plugin(backfillPlugin)
+    const runtime = hostRuntime(ctx, owner, (url) =>
+      url.startsWith('/api/jobs/') || url.startsWith('/api/backfills') || url.startsWith('/api/alerts') ? 'api:runs' : undefined,
+    )
     const { register } = runtime
     const runner = runtime.getService<RunnerService>('runner')
+    const backfill = runtime.getService<BackfillService>('backfill')
     // --- runs ---------------------------------------------------------------
     register('POST', '/api/jobs/:code/runs', 'run', 201, async (c) => {
       const body = asObject(c.body)
@@ -355,8 +365,62 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     register('POST', '/api/runs/:jobCode/:runSeq/retry-failed', 'run', 201, async (c) => {
       return runner.retryFailed(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'), c.user!.username)
     })
+    register('POST', '/api/runs/:jobCode/:runSeq/rerun', 'run', 201, async (c) => {
+      const body = asObject(c.body)
+      if (typeof body.nodeKey !== 'string' || body.nodeKey.trim() === '') throw ERR.invalidRequest('nodeKey is required')
+      let scope: 'node' | 'downstream' | undefined
+      if (body.scope !== undefined) {
+        if (body.scope !== 'node' && body.scope !== 'downstream') throw ERR.invalidRequest('scope must be "node" or "downstream"')
+        scope = body.scope
+      }
+      if (body.params !== undefined && body.params !== null && !isPlainObject(body.params)) {
+        throw ERR.invalidRequest('params must be an object')
+      }
+      return runner.rerunFromNode(
+        c.params.jobCode!,
+        parseId(c.params.runSeq, 'runSeq'),
+        body.nodeKey,
+        {
+          ...(scope ? { scope } : {}),
+          ...(isPlainObject(body.params) ? { params: body.params as Record<string, unknown> } : {}),
+        },
+        c.user!.username,
+      )
+    })
     register('GET', '/api/runs/:jobCode/:runSeq/nodes/:nodeKey/log', 'read', 200, (c) => {
       return { text: runner.getNodeLog(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'), c.params.nodeKey!) }
+    })
+
+    // --- backfill -----------------------------------------------------------
+    register('POST', '/api/jobs/:code/backfill/plan', 'run', 200, (c) => {
+      const body = asObject(c.body)
+      return backfill.plan(c.params.code!, body as unknown as BackfillRequest)
+    })
+    register('POST', '/api/jobs/:code/backfill', 'run', 201, async (c) => {
+      const body = asObject(c.body)
+      return backfill.create(c.params.code!, body as unknown as BackfillRequest, c.user!.username)
+    })
+    register('GET', '/api/backfills', 'read', 200, () => ({ items: backfill.list() }))
+    register('GET', '/api/backfills/:id', 'read', 200, (c) => {
+      const record = backfill.get(c.params.id!)
+      if (!record) throw ERR.notFound(`Backfill "${c.params.id}" not found`, 'backfill_not_found')
+      return record
+    })
+    register('POST', '/api/backfills/:id/cancel', 'run', 200, async (c) => {
+      return backfill.cancel(c.params.id!, c.user!.username)
+    })
+
+    // --- watchdog alerts ----------------------------------------------------
+    register('GET', '/api/alerts', 'read', 200, () => readAlertsView(resolveWatchdogStateFile(config.dataDir)))
+    register('POST', '/api/alerts/:key/ack', 'run', 200, (c) => {
+      const key = c.params.key
+      if (typeof key !== 'string' || key.trim() === '' || key.length > 200) {
+        throw ERR.invalidRequest('key must be a non-empty string of at most 200 characters')
+      }
+      const stateFile = resolveWatchdogStateFile(config.dataDir)
+      const ack = writeAlertAck(stateFile, key, c.user!.username)
+      c.audit(c.user!.username, 'alert.ack', key, { key, by: ack.by, at: ack.at }, c.ip)
+      return { key, ack }
     })
 
   },

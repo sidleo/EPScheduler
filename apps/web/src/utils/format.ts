@@ -141,6 +141,7 @@ export const TRIGGER_TYPE_LABEL: Record<TriggerType, string> = {
   cron: '定时',
   webhook: '外部触发',
   retry: '失败后重试',
+  backfill: '补数',
 }
 
 export const MODE_LABEL: Record<RunMode, string> = {

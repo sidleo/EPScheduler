@@ -1,5 +1,10 @@
 import type {
   AuditPage,
+  AlertAck,
+  AlertsResponse,
+  Backfill,
+  BackfillPlanItem,
+  BackfillRequest,
   CodeAsset,
   CodeAssetSaveInput,
   CodeAssetSaveResult,
@@ -20,6 +25,7 @@ import type {
   PluginResolveResponse,
   PluginResolveUploadResponse,
   Role,
+  RerunRequest,
   RunDetail,
   RunSummary,
   SystemInfo,
@@ -187,6 +193,16 @@ export interface RunListQuery {
   size?: number
 }
 
+function normalizeItems<T>(res: T[] | { items?: T[] } | null | undefined): T[] {
+  if (Array.isArray(res)) return res
+  return Array.isArray(res?.items) ? res.items : []
+}
+
+function normalizeBackfill(res: Backfill | { backfill?: Backfill }): Backfill {
+  if (res && typeof res === 'object' && 'backfill' in res && res.backfill) return res.backfill
+  return res as Backfill
+}
+
 export interface AuditListQuery {
   page?: number
   size?: number
@@ -329,6 +345,14 @@ export const api = {
       `/api/runs/${encodeURIComponent(jobCode)}/${encodeURIComponent(String(runSeq))}/retry-failed`,
     )
   },
+  /** 从指定节点继续运行（scope=downstream）或仅重跑该节点（scope=node），返回新建的运行。 */
+  rerunRun(jobCode: string, runSeq: number, body: RerunRequest): Promise<RunDetail> {
+    return request<RunDetail>(
+      'POST',
+      `/api/runs/${encodeURIComponent(jobCode)}/${encodeURIComponent(String(runSeq))}/rerun`,
+      { body },
+    )
+  },
   getNodeLog(
     jobCode: string,
     runSeq: number,
@@ -340,6 +364,56 @@ export const api = {
       `/api/runs/${encodeURIComponent(jobCode)}/${encodeURIComponent(String(runSeq))}/nodes/${encodeURIComponent(nodeKey)}/log`,
       { signal },
     )
+  },
+
+  /* ------------------------------- 补数 ------------------------------- */
+  async planBackfill(jobCode: string, body: BackfillRequest): Promise<BackfillPlanItem[]> {
+    const res = await request<BackfillPlanItem[] | { items?: BackfillPlanItem[] }>(
+      'POST',
+      `/api/jobs/${encodeURIComponent(jobCode)}/backfill/plan`,
+      { body },
+    )
+    return normalizeItems(res)
+  },
+  async startBackfill(jobCode: string, body: BackfillRequest): Promise<Backfill> {
+    const res = await request<Backfill | { backfill?: Backfill }>(
+      'POST',
+      `/api/jobs/${encodeURIComponent(jobCode)}/backfill`,
+      { body },
+    )
+    return normalizeBackfill(res)
+  },
+  async listBackfills(signal?: AbortSignal): Promise<Backfill[]> {
+    const res = await request<Backfill[] | { items?: Backfill[] }>('GET', '/api/backfills', { signal })
+    return normalizeItems(res)
+  },
+  async getBackfill(id: string, signal?: AbortSignal): Promise<Backfill> {
+    const res = await request<Backfill | { backfill?: Backfill }>(
+      'GET',
+      `/api/backfills/${encodeURIComponent(id)}`,
+      { signal },
+    )
+    return normalizeBackfill(res)
+  },
+  async cancelBackfill(id: string): Promise<Backfill> {
+    const res = await request<Backfill | { backfill?: Backfill }>(
+      'POST',
+      `/api/backfills/${encodeURIComponent(id)}/cancel`,
+    )
+    return normalizeBackfill(res)
+  },
+
+  /* ------------------------------- 告警 ------------------------------- */
+  getAlerts(signal?: AbortSignal): Promise<AlertsResponse> {
+    return request<AlertsResponse>('GET', '/api/alerts', { signal })
+  },
+  async ackAlert(key: string): Promise<AlertAck> {
+    const res = await request<AlertAck | { key?: string; ack?: AlertAck }>(
+      'POST',
+      `/api/alerts/${encodeURIComponent(key)}/ack`,
+    )
+    if (res && typeof res === 'object' && 'ack' in res && res.ack) return res.ack
+    return res as AlertAck
   },
 
   /* ------------------------------ 节点目录 ------------------------------ */

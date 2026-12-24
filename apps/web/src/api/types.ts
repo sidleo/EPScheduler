@@ -172,7 +172,7 @@ export interface ExportResponse {
 export type RunStatus = 'pending' | 'running' | 'success' | 'failed' | 'cancelled' | 'interrupted'
 export type NodeStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'cancelled'
 export type RunMode = 'test' | 'real'
-export type TriggerType = 'manual_test' | 'manual_real' | 'cron' | 'webhook' | 'retry'
+export type TriggerType = 'manual_test' | 'manual_real' | 'cron' | 'webhook' | 'retry' | 'backfill'
 
 export interface RunSummary {
   jobCode: string
@@ -209,6 +209,108 @@ export interface NodeRun {
 export interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+}
+
+/* --------------------------- 重跑（单节点/下游） --------------------------- */
+
+export type RerunScope = 'node' | 'downstream'
+
+export interface RerunRequest {
+  nodeKey: string
+  scope: RerunScope
+  /** 可选的参数覆盖（对象），会合并进新运行的运行参数。 */
+  params?: Record<string, unknown>
+}
+
+/* ------------------------------- 补数 ------------------------------- */
+
+export type BackfillPlanItemStatus = 'pending' | 'skipped' | 'invalid'
+export type BackfillItemStatus =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'skipped'
+  | 'invalid'
+  | 'cancelled'
+export type BackfillStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export interface BackfillRequest {
+  dates: string[]
+  slots: string[]
+  params?: Record<string, unknown>
+  skipExisting?: boolean
+}
+
+export interface BackfillPlanItem {
+  date: string
+  slot: string
+  status: BackfillPlanItemStatus
+  existingRunSeq?: number | null
+  reason?: string | null
+}
+
+export interface BackfillPlanResponse {
+  items: BackfillPlanItem[]
+}
+
+export interface BackfillItem {
+  date: string
+  slot: string
+  status: BackfillItemStatus
+  existingRunSeq?: number | null
+  reason?: string | null
+  runSeq?: number | null
+  error?: string | null
+  startedAt?: string | null
+  finishedAt?: string | null
+}
+
+export interface Backfill {
+  id: string
+  jobCode: string
+  status: BackfillStatus
+  actor: string
+  dates?: string[]
+  slots?: string[]
+  params?: Record<string, unknown>
+  skipExisting?: boolean
+  items: BackfillItem[]
+  createdAt: string
+  startedAt?: string | null
+  finishedAt?: string | null
+  error?: string | null
+}
+
+/* ------------------------------- 告警 ------------------------------- */
+
+export interface AlertEntry {
+  key: string
+  kind: string
+  job?: string | null
+  slot?: string | null
+  issue?: string | null
+  firstAt?: string | null
+  lastAt?: string | null
+  runSeq?: number | null
+  resolvedAt?: string | null
+  resolution?: string | null
+}
+
+export interface AlertAck {
+  by: string
+  at: string
+}
+
+export interface AlertsResponse {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
 }
 
 /* ------------------------------ 节点目录 ------------------------------ */

@@ -24,7 +24,7 @@ Test reports are written to `reports/tests/` (the root `.gitignore` already igno
 
 ## Test File Index
 
-Latest verified totals: **26 contract files + 6 plugin files + 3 migration files + 1 tools file = 36 independent test files**; **12 E2E specs = 36 tests** (all public tests pass, no skipped cases). The trailing-slash independent command reports **35 passed / 1 skipped files (36)** and **207 passed / 1 skipped tests (208)**; the only skip is `tests/migration/private-rehearsal.test.ts` without `EPS_MIGRATION_EXPORT_DIR`. Root `vitest run` totals are **104 passed / 2 skipped files (106)** and **813 passed / 2 skipped tests (815)** — the second skipped file is the env-gated `plugins/feishu/tests/live.test.ts` (`EPS_FEISHU_LIVE_TEST=1`).
+Latest verified totals: **26 contract files + 6 plugin files + 3 migration files + 1 tools file = 36 independent test files**; **12 E2E specs = 36 tests** (all public tests pass, no skipped cases). The trailing-slash independent command reports **35 passed / 1 skipped files (36)** and **207 passed / 1 skipped tests (208)**; the only skip is `tests/migration/private-rehearsal.test.ts` without `EPS_MIGRATION_EXPORT_DIR`. Root `vitest run` totals are **108 passed / 2 skipped files (110)** and **847 passed / 2 skipped tests (849)** — the second skipped file is the env-gated `plugins/feishu/tests/live.test.ts` (`EPS_FEISHU_LIVE_TEST=1`). Package suites include `packages/core/tests` (9 files / 80 tests) and Web unit tests in `apps/web/tests` (20 files / 188 tests; `apps/web/DESIGN.md` is the baseline).
 
 **Contract (`tests/contract/`, 26 files)**
 
@@ -88,7 +88,7 @@ pnpm exec vitest run tests/contract/ tests/plugins/ tests/migration/ tests/tools
 
 Notes:
 
-- Latest verified counts: **35 passed / 1 skipped files (36), 207 passed / 1 skipped tests (208)**. Use trailing slashes (`tests/contract/ tests/plugins/ tests/migration/ tests/tools/`) to restrict the run to `tests/` only; without trailing slashes the `tests/plugins` substring also matches `apps/web/tests/plugins.test.ts` (24 web unit tests). The single skip is `tests/migration/private-rehearsal.test.ts` when `EPS_MIGRATION_EXPORT_DIR` is unset. Root `vitest run` also includes package/plugin specs and reports **104 passed / 2 skipped files (106), 813 passed / 2 skipped tests (815)**, with `plugins/feishu/tests/live.test.ts` env-gated (`EPS_FEISHU_LIVE_TEST=1`) and skipped by default.
+- Latest verified counts: **35 passed / 1 skipped files (36), 207 passed / 1 skipped tests (208)**. Use trailing slashes (`tests/contract/ tests/plugins/ tests/migration/ tests/tools/`) to restrict the run to `tests/` only; without trailing slashes the `tests/plugins` substring also matches `apps/web/tests/plugins.test.ts` (24 web unit tests). The single skip is `tests/migration/private-rehearsal.test.ts` when `EPS_MIGRATION_EXPORT_DIR` is unset. Root `vitest run` also includes package/plugin specs and reports **108 passed / 2 skipped files (110), 847 passed / 2 skipped tests (849)**, with `plugins/feishu/tests/live.test.ts` env-gated (`EPS_FEISHU_LIVE_TEST=1`) and skipped by default.
 - Output counts include skipped private migration rehearsal (`skipped` when its environment variables are not set) and the env-gated Feishu live test (skipped unless `EPS_FEISHU_LIVE_TEST=1`).
 - Failure messages include the actual HTTP status/response body or the child process logs; `waitFor` timeouts print the last observed value.
 - Tests use short polling (80–120ms) and short intervals (1s interval); a single test usually takes < 10s, with timeouts capped at 30–90s.

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Button, Dropdown, Tabs, Tooltip, type MenuProps } from 'antd'
+import { Alert, App, Button, Dropdown, Input, Modal, Tabs, Tooltip, type MenuProps } from 'antd'
 import {
   DownOutlined,
   ExclamationCircleOutlined,
@@ -9,7 +9,7 @@ import {
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { api, errorMessage, isAbortError, isApiError } from '../api/client'
-import type { NodeUpdatedPayload, RunMode, RunStatus } from '../api/types'
+import type { NodeUpdatedPayload, RerunScope, RunMode, RunStatus } from '../api/types'
 import { PageHeader } from '../components/PageHeader'
 import { CodeBlock } from '../components/CodeBlock'
 import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
@@ -32,6 +32,8 @@ import {
   isRunActive,
 } from '../utils/format'
 import { runParentOf, runPath } from '../utils/runTree'
+import { extractRunArtifacts } from '../utils/artifacts'
+import { ARTIFACT_RERUN_PARAMS_TEXT, canRerunTerminalRun, parseRerunParamsOverride } from '../utils/rerun'
 import { RunDag } from './runs/RunDag'
 import { LogViewer } from './runs/LogViewer'
 
@@ -88,6 +90,15 @@ export function RunDetailPage() {
   const [refreshError, setRefreshError] = useState<unknown>(null)
   const [runModal, setRunModal] = useState<RunMode | null>(null)
   const [actionPending, setActionPending] = useState<'stop' | 'retry' | null>(null)
+  const [rerunDialog, setRerunDialog] = useState<{
+    nodeKey: string
+    nodeTitle: string
+    scope: RerunScope
+    paramsText: string
+    reason: 'node' | 'artifact'
+  } | null>(null)
+  const [rerunPending, setRerunPending] = useState(false)
+  const [rerunError, setRerunError] = useState<string | null>(null)
   const selectedKeyRef = useRef<string | null>(null)
   selectedKeyRef.current = selectedKey
   const logTextRef = useRef<string | null>(null)
@@ -100,6 +111,9 @@ export function RunDetailPage() {
     setLogText(null)
     setLogError(null)
     setLogLoading(false)
+    setRerunDialog(null)
+    setRerunError(null)
+    setRerunPending(false)
   }, [jobCode, runSeq])
 
   useEffect(() => {
@@ -329,6 +343,49 @@ export function RunDetailPage() {
     })
   }
 
+  const openRerun = (
+    nodeKey: string,
+    scope: RerunScope,
+    paramsText = '',
+    reason: 'node' | 'artifact' = 'node',
+  ): void => {
+    const node = detail?.nodes.find((item) => item.nodeKey === nodeKey)
+    setRerunError(null)
+    setRerunDialog({
+      nodeKey,
+      nodeTitle: node?.title ?? nodeKey,
+      scope,
+      paramsText,
+      reason,
+    })
+  }
+
+  const handleRerunSubmit = async (): Promise<void> => {
+    if (!rerunDialog || rerunPending) return
+    const parsedOverride = parseRerunParamsOverride(rerunDialog.paramsText)
+    if (!parsedOverride.ok) {
+      setRerunError(parsedOverride.error)
+      return
+    }
+    const params = parsedOverride.params
+    setRerunPending(true)
+    setRerunError(null)
+    try {
+      const newRun = await api.rerunRun(jobCode, runSeq, {
+        nodeKey: rerunDialog.nodeKey,
+        scope: rerunDialog.scope,
+        ...(params ? { params } : {}),
+      })
+      setRerunDialog(null)
+      message.success(`已创建新的运行 #${newRun.runSeq}`)
+      navigate(runPath(newRun.jobCode, newRun.runSeq))
+    } catch (err) {
+      setRerunError(errorMessage(err))
+    } finally {
+      setRerunPending(false)
+    }
+  }
+
   const againMenu: MenuProps['items'] = [
     { key: 'test', label: <span data-testid="run-again-test">试运行</span> },
     { key: 'real', label: <span data-testid="run-again-real">正式运行</span> },
@@ -375,6 +432,8 @@ export function RunDetailPage() {
 
   const parentRef = runParentOf(detail)
   const childRuns = childRunsRes.data?.items ?? []
+  const artifacts = extractRunArtifacts(detail.nodes)
+  const canRerunRun = canRerunTerminalRun(detail.status, canRun)
 
   const statusAlert =
     detail.status === 'failed' ? (
@@ -675,6 +734,33 @@ export function RunDetailPage() {
                 </div>
                 <NodeStatusTag status={selectedNode.status} />
               </div>
+              {canRerunRun && (
+                <div className="run-node-actions" data-testid="run-node-actions">
+                  <div className="run-node-actions__buttons">
+                    <Tooltip title="重新执行该节点及其下游节点，其余已完成节点复用原结果">
+                      <Button
+                        size="small"
+                        onClick={() => openRerun(selectedNode.nodeKey, 'downstream')}
+                        data-testid="run-rerun-downstream"
+                      >
+                        从此节点继续运行
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title="只重新执行该节点，其余已完成节点复用原结果">
+                      <Button
+                        size="small"
+                        onClick={() => openRerun(selectedNode.nodeKey, 'node')}
+                        data-testid="run-rerun-node"
+                      >
+                        仅重跑此节点
+                      </Button>
+                    </Tooltip>
+                  </div>
+                  <p className="hint-text">
+                    重跑会新建一次运行并复用其余已完成节点的结果；正式运行可能产生真实副作用。
+                  </p>
+                </div>
+              )}
               {selectedNode.error && (
                 <Alert
                   className="run-side__error"
@@ -798,6 +884,155 @@ export function RunDetailPage() {
           )}
         </section>
       </div>
+
+      {artifacts.length > 0 && (
+        <section className="card run-artifacts" aria-label="运行产物" data-testid="run-artifacts">
+          <div className="card__head">
+            <div>
+              <h2 className="card__title">运行产物</h2>
+              <span className="card__hint">
+                共 {artifacts.length} 项；点击「打开预览/下载」在新窗口打开（仅 http/https 地址）。
+              </span>
+            </div>
+          </div>
+          <ul className="run-artifacts__list">
+            {artifacts.map((artifact, index) => (
+              <li key={artifact.id} className="run-artifact" data-testid={`run-artifact-${index}`}>
+                <div className="run-artifact__main">
+                  <div className="run-artifact__title">
+                    <span className="run-artifact__name">{artifact.name}</span>
+                    {artifact.kind && <span className="small-text muted">{artifact.kind}</span>}
+                  </div>
+                  {artifact.description && <p className="run-artifact__desc">{artifact.description}</p>}
+                  <div className="run-artifact__meta">
+                    <span>
+                      节点：<span className="mono">{artifact.nodeTitle}</span>
+                      {artifact.nodeTitle !== artifact.nodeKey ? (
+                        <span className="muted">（{artifact.nodeKey}）</span>
+                      ) : null}
+                    </span>
+                  </div>
+                </div>
+                <div className="run-artifact__actions">
+                  <a
+                    href={artifact.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="row-link"
+                    data-testid={`run-artifact-open-${index}`}
+                    aria-label={`在新窗口打开 ${artifact.name}`}
+                  >
+                    打开预览/下载
+                  </a>
+                  {canRerunRun && artifact.rerunNodeKey && (
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        openRerun(artifact.rerunNodeKey!, 'node', ARTIFACT_RERUN_PARAMS_TEXT, 'artifact')
+                      }
+                      data-testid={`run-artifact-rerun-${index}`}
+                    >
+                      重新执行该节点
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <Modal
+        open={rerunDialog !== null}
+        title={
+          rerunDialog
+            ? rerunDialog.scope === 'downstream'
+              ? '从此节点继续运行'
+              : '仅重跑此节点'
+            : ''
+        }
+        onCancel={() => {
+          if (!rerunPending) {
+            setRerunDialog(null)
+            setRerunError(null)
+          }
+        }}
+        mask={{ closable: false }}
+        keyboard={!rerunPending}
+        footer={
+          <div className="modal-footer">
+            <Button
+              disabled={rerunPending}
+              onClick={() => setRerunDialog(null)}
+              data-testid="rerun-cancel"
+            >
+              取消
+            </Button>
+            <Button
+              type="primary"
+              loading={rerunPending}
+              onClick={() => void handleRerunSubmit()}
+              data-testid="rerun-submit"
+            >
+              {rerunPending ? '正在创建运行…' : '确认重跑'}
+            </Button>
+          </div>
+        }
+      >
+        {rerunDialog && (
+          <div data-testid="rerun-dialog">
+            <p className="modal-intro">
+              节点：<strong>{rerunDialog.nodeTitle}</strong>{' '}
+              <span className="mono">（{rerunDialog.nodeKey}）</span>
+              {rerunDialog.scope === 'downstream'
+                ? '；将重新执行该节点及其下游节点，其余已完成节点复用原结果。'
+                : '；将只重新执行该节点，其余已完成节点复用原结果。'}
+            </p>
+            {detail.mode === 'real' && (
+              <Alert
+                type="warning"
+                showIcon
+                title="正式运行可能产生副作用"
+                description="重新执行的节点会真实运行，可能写入文件、发送通知或调用外部接口；请确认影响后再继续。"
+              />
+            )}
+            {rerunDialog.reason === 'artifact' && (
+              <p className="hint-text">
+                已为本次重跑预填参数覆盖 <code>force_resend: true</code>；可在下方查看或修改。
+              </p>
+            )}
+            <div className="form-field">
+              <label className="form-field__label" htmlFor="rerun-params">
+                参数覆盖（JSON，可选）
+              </label>
+              <Input.TextArea
+                id="rerun-params"
+                rows={4}
+                spellCheck={false}
+                value={rerunDialog.paramsText}
+                onChange={(event) =>
+                  setRerunDialog({ ...rerunDialog, paramsText: event.target.value })
+                }
+                placeholder='例如 {"force_resend": true}'
+                disabled={rerunPending}
+                data-testid="rerun-params-input"
+              />
+              <span className="form-field__help">
+                留空表示不覆盖参数；仅接受 JSON 对象，将合并进这次新运行的运行参数。
+              </span>
+            </div>
+            {rerunError && (
+              <Alert
+                type="error"
+                showIcon
+                title="重跑失败"
+                description={rerunError}
+                data-testid="rerun-error"
+              />
+            )}
+          </div>
+        )}
+      </Modal>
 
       {runModal && (
         <RunModal

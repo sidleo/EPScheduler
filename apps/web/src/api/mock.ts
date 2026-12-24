@@ -4,7 +4,14 @@
  * 真实构建不包含本模块，真实联调始终直连后端 /api。
  */
 import type {
+  AlertAck,
+  AlertEntry,
+  AlertsResponse,
   AuditItem,
+  Backfill,
+  BackfillItem,
+  BackfillRequest,
+  BackfillStatus,
   EdgeSpec,
   HookSpec,
   Issue,
@@ -48,6 +55,7 @@ import {
   mockDeleteCodeAsset,
 } from './mockCodeAssets'
 import { invalidateUiExtensionPagesCache } from '../utils/extensionPages'
+import { buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, localDateString } from '../utils/backfill'
 
 const API_PREFIX = '/api'
 const MOCK_PASSWORD = 'eps-demo-2026'
@@ -1223,6 +1231,23 @@ interface MockRunRecord {
   def: JobDraft | null
 }
 
+interface MockBackfillRecord {
+  id: string
+  jobCode: string
+  status: BackfillStatus
+  actor: string
+  dates: string[]
+  slots: string[]
+  params: Record<string, unknown>
+  skipExisting: boolean
+  items: BackfillItem[]
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  /** 内部模拟进度：已处理（已启动）的 pending 项数量 */
+  processedCount: number
+}
+
 const MOCK_RUNTIME_ENVIRONMENTS: RuntimeEnvironments = {
   python: [
     { label: '默认 Python', value: '', command: 'python3', isDefault: true },
@@ -1255,6 +1280,12 @@ interface MockState {
   extensionSettings: PluginSettingsInfo[]
   /** 演示用：模拟设置分区列表接口失败（测试错误态/重试） */
   extensionSettingsFail: boolean
+  backfills: MockBackfillRecord[]
+  nextBackfillId: number
+  alertsAvailable: boolean
+  alertsActive: AlertEntry[]
+  alertsHistory: AlertEntry[]
+  alertsAcked: Record<string, AlertAck>
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -2296,6 +2327,59 @@ function seedRuns(state: MockState): void {
   }
 }
 
+function seedAlerts(state: MockState): void {
+  state.alertsAvailable = true
+  state.alertsAcked = {}
+  state.alertsActive = [
+    {
+      key: 'missed-daily-metrics-1016',
+      kind: 'missed_schedule',
+      job: 'daily-metrics',
+      slot: '10:16',
+      issue: '计划时间已过，但没有找到对应的成功运行',
+      firstAt: minutesAgo(35),
+      lastAt: minutesAgo(3),
+      runSeq: null,
+    },
+    {
+      key: 'failed-report-delivery-3',
+      kind: 'run_failed',
+      job: 'report-delivery',
+      slot: '07:30',
+      issue: '运行失败：目标目录不可写（示例错误）',
+      firstAt: hoursAgo(3),
+      lastAt: hoursAgo(3),
+      runSeq: 3,
+    },
+  ]
+  state.alertsHistory = [
+    {
+      key: 'resolved-api-health-check-1400',
+      kind: 'missed_schedule',
+      job: 'api-health-check',
+      slot: '14:00',
+      issue: '已补跑成功',
+      firstAt: daysAgo(1),
+      lastAt: daysAgo(1),
+      runSeq: null,
+      resolvedAt: hoursAgo(20),
+      resolution: 'backfill_completed',
+    },
+    {
+      key: 'resolved-webhook-sync-1',
+      kind: 'run_interrupted',
+      job: 'webhook-sync',
+      slot: '02:00',
+      issue: '系统重启导致运行中断',
+      firstAt: hoursAgo(8),
+      lastAt: hoursAgo(8),
+      runSeq: 1,
+      resolvedAt: hoursAgo(7),
+      resolution: 'manual_rerun',
+    },
+  ]
+}
+
 function createSeedAudits(state: MockState): void {
   const actions: Array<[string, string, string, string]> = [
     ['auth.login.success', '用户 admin', '登录成功', 'admin'],
@@ -2357,10 +2441,17 @@ function buildInitialState(): MockState {
     extensionPages: [],
     extensionSettings: [],
     extensionSettingsFail: false,
+    backfills: [],
+    nextBackfillId: 1,
+    alertsAvailable: true,
+    alertsActive: [],
+    alertsHistory: [],
+    alertsAcked: {},
   }
   seedPluginsAndNodes(state)
   createSeedJobs(state)
   seedRuns(state)
+  seedAlerts(state)
   createSeedAudits(state)
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
@@ -2983,6 +3074,437 @@ function createRunRecord(
   return rec
 }
 
+/* --------------------------- 重跑 / 补数 / 告警模拟 --------------------------- */
+
+function rerunMockRun(
+  state: MockState,
+  jobCode: string,
+  runSeq: number,
+  input: Record<string, unknown>,
+  actor: string,
+): MockRunRecord {
+  const rec = findRun(state, jobCode, runSeq)
+  const rawNodeKey = input.nodeKey
+  if (typeof rawNodeKey !== 'string' || rawNodeKey.trim() === '') {
+    throw new MockHttpError(400, 'invalid_request', 'nodeKey 必须是非空字符串')
+  }
+  const nodeKey = rawNodeKey.trim()
+  const scopeRaw = input.scope
+  const scope = scopeRaw === undefined || scopeRaw === null || scopeRaw === '' ? 'downstream' : scopeRaw
+  if (scope !== 'node' && scope !== 'downstream') {
+    throw new MockHttpError(400, 'invalid_request', "scope 只支持 'node' 或 'downstream'")
+  }
+  const rawParams = input.params
+  if (rawParams !== undefined && rawParams !== null && (typeof rawParams !== 'object' || Array.isArray(rawParams))) {
+    throw new MockHttpError(400, 'invalid_request', 'params 必须是对象')
+  }
+  const paramsOverride = rawParams ? { ...(rawParams as Record<string, unknown>) } : undefined
+  if (rec.status === 'pending' || rec.status === 'running') {
+    throw new MockHttpError(409, 'conflict', '运行尚未结束，暂时不能重跑')
+  }
+  if (!rec.nodes.some((n) => n.nodeKey === nodeKey)) {
+    throw new MockHttpError(404, 'node_not_found', `节点 ${nodeKey} 不存在于本次运行`)
+  }
+  const job = findJob(state, jobCode)
+  let definition: JobDraft
+  let revisionNo: number | null
+  if (rec.mode === 'test') {
+    definition = job.draft
+    revisionNo = null
+  } else {
+    const rev = latestRevision(job)
+    if (!rev) throw new MockHttpError(409, 'revision_missing', '还没有发布过，暂时不能重跑正式运行')
+    if (isDirty(job)) throw new MockHttpError(409, 'revision_dirty', '当前有修改还没发布，重跑正式运行前请先发布。')
+    definition = rev.definition
+    revisionNo = rev.revNo
+  }
+  if (!definition.graph.nodes.some((n) => n.nodeKey === nodeKey)) {
+    throw new MockHttpError(404, 'node_not_found', `节点 ${nodeKey} 不在当前作业定义中`)
+  }
+
+  // 目标节点：scope=node 仅自身；scope=downstream 目标 + 全部后代。
+  const target = new Set<string>([nodeKey])
+  if (scope === 'downstream') {
+    const queue = [nodeKey]
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      for (const edge of definition.graph.edges) {
+        if (edge.fromNodeKey === current && !target.has(edge.toNodeKey)) {
+          target.add(edge.toNodeKey)
+          queue.push(edge.toNodeKey)
+        }
+      }
+    }
+  }
+  // 原 definition 与当前 definition 不一致时不复用（全部节点重新执行）。
+  const canReuse = rec.def !== null && JSON.stringify(rec.def) === JSON.stringify(definition)
+  const params = { ...job.draft.defaultParams, ...rec.params, ...(paramsOverride ?? {}) }
+  const newRec = createRunRecord(state, job, rec.mode, 'retry', params, { definition, revisionNo })
+  if (canReuse) {
+    for (const node of newRec.nodes) {
+      if (target.has(node.nodeKey)) continue
+      const old = rec.nodes.find((item) => item.nodeKey === node.nodeKey)
+      if (!old) continue
+      node.status = old.status
+      node.attempts = old.attempts
+      node.startedAt = old.startedAt
+      node.finishedAt = old.finishedAt
+      node.durationMs = old.durationMs
+      node.output = clone(old.output)
+      node.error = old.error
+      node.logs = [`[系统] 复用运行 #${rec.runSeq} 的节点结果`, ...old.logs]
+    }
+  }
+  advanceRun(newRec, Date.now())
+  emitRunUpdated(newRec)
+  addAudit(state, actor, 'run.rerun', `${jobCode}/${newRec.runSeq}`, {
+    jobCode,
+    fromRunSeq: runSeq,
+    nodeKey,
+    scope,
+    mode: rec.mode,
+    runSeq: newRec.runSeq,
+    paramsOverride: paramsOverride ? Object.keys(paramsOverride) : [],
+  })
+  return newRec
+}
+
+function compactDateValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed.replace(/-/g, '')
+    if (/^\d{8}$/.test(trimmed)) return trimmed
+  }
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 19000101 && value <= 99991231) {
+    return String(value)
+  }
+  return null
+}
+
+function compactSlotValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d{1,2}:\d{2}$/.test(trimmed)) {
+      const [hour, minute] = trimmed.split(':')
+      const parsed = Number(hour)
+      if (parsed >= 0 && parsed <= 23 && Number(minute) >= 0 && Number(minute) <= 59) {
+        return `${String(parsed).padStart(2, '0')}${minute}`
+      }
+    }
+    if (/^\d{3,4}$/.test(trimmed)) {
+      const digits = trimmed.padStart(4, '0')
+      const hour = Number(digits.slice(0, 2))
+      const minute = Number(digits.slice(2))
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) return digits
+    }
+  }
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2359) {
+    const raw = String(value).padStart(4, '0')
+    const hour = Number(raw.slice(0, 2))
+    const minute = Number(raw.slice(2))
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) return raw
+  }
+  return null
+}
+
+function zonedDateSlot(isoString: string, timezone: string | null | undefined): { date: string; time: string } | null {
+  const tz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'Asia/Shanghai'
+  const date = new Date(isoString)
+  if (Number.isNaN(date.valueOf())) return null
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date)
+    const get = (type: string): string => parts.find((part) => part.type === type)?.value ?? ''
+    const y = get('year')
+    const mo = get('month')
+    const d = get('day')
+    const h = get('hour')
+    const mi = get('minute')
+    if (!y || !mo || !d || !h || !mi) return null
+    return { date: `${y}-${mo}-${d}`, time: `${h}:${mi}` }
+  } catch {
+    return null
+  }
+}
+
+function findExistingBackfillRun(
+  state: MockState,
+  job: MockJobRecord,
+  date: string,
+  slot: string,
+): MockRunRecord | null {
+  const targetDate = date.replace(/-/g, '')
+  const targetSlot = slot.replace(':', '')
+  let best: MockRunRecord | null = null
+  for (const run of state.runs) {
+    if (run.jobCode !== job.code) continue
+    if (run.mode !== 'real' || run.status !== 'success' || run.triggerType === 'manual_test') continue
+    const pd = run.params?.date
+    const ph = run.params?.run_hhmm
+    const nd = compactDateValue(pd)
+    const ns = compactSlotValue(ph)
+    if (nd !== null && ns !== null) {
+      if (nd === targetDate && ns === targetSlot && (!best || run.runSeq > best.runSeq)) best = run
+      continue
+    }
+    const zoned = zonedDateSlot(run.createdAt, job.draft.schedule.timezone)
+    if (zoned && zoned.date === date && zoned.time === slot && (!best || run.runSeq > best.runSeq)) best = run
+  }
+  return best
+}
+
+function parseBackfillRequest(input: Record<string, unknown>): {
+  dates: string[]
+  slots: string[]
+  params: Record<string, unknown>
+  skipExisting: boolean
+} {
+  const datesRaw = input.dates
+  if (!Array.isArray(datesRaw) || datesRaw.length < 1 || datesRaw.length > 31) {
+    throw new MockHttpError(400, 'invalid_request', 'dates 必须是 1–31 个日期的数组')
+  }
+  if (datesRaw.some((item) => typeof item !== 'string')) {
+    throw new MockHttpError(400, 'invalid_request', 'dates 的每一项必须是 YYYY-MM-DD 字符串')
+  }
+  const slotsRaw = input.slots
+  if (!Array.isArray(slotsRaw) || slotsRaw.length < 1 || slotsRaw.length > 12) {
+    throw new MockHttpError(400, 'invalid_request', 'slots 必须是 1–12 个档位的数组')
+  }
+  if (slotsRaw.some((item) => typeof item !== 'string')) {
+    throw new MockHttpError(400, 'invalid_request', 'slots 的每一项必须是 HH:MM 字符串')
+  }
+  const paramsRaw = input.params
+  if (paramsRaw !== undefined && paramsRaw !== null && (typeof paramsRaw !== 'object' || Array.isArray(paramsRaw))) {
+    throw new MockHttpError(400, 'invalid_request', 'params 必须是对象')
+  }
+  if (input.skipExisting !== undefined && typeof input.skipExisting !== 'boolean') {
+    throw new MockHttpError(400, 'invalid_request', 'skipExisting 必须是布尔值')
+  }
+  return {
+    dates: [...(datesRaw as string[])],
+    slots: [...(slotsRaw as string[])],
+    params: paramsRaw ? { ...(paramsRaw as Record<string, unknown>) } : {},
+    skipExisting: input.skipExisting !== false,
+  }
+}
+
+function buildBackfillPlanItems(
+  state: MockState,
+  job: MockJobRecord,
+  req: { dates: string[]; slots: string[]; skipExisting: boolean },
+  now: Date = new Date(),
+): BackfillItem[] {
+  const today = todayInMockTimezone(job.draft.schedule.timezone, now)
+  const items: BackfillItem[] = []
+  for (const date of req.dates) {
+    for (const slot of req.slots) {
+      if (!isValidBackfillDate(date)) {
+        items.push({ date, slot, status: 'invalid', reason: 'invalid_date' })
+        continue
+      }
+      if (date > today) {
+        items.push({ date, slot, status: 'invalid', reason: 'future_date' })
+        continue
+      }
+      if (!isValidBackfillSlot(slot)) {
+        items.push({ date, slot, status: 'invalid', reason: 'invalid_slot' })
+        continue
+      }
+      if (req.skipExisting) {
+        const existing = findExistingBackfillRun(state, job, date, slot)
+        if (existing) {
+          items.push({ date, slot, status: 'skipped', existingRunSeq: existing.runSeq })
+          continue
+        }
+      }
+      items.push({ date, slot, status: 'pending' })
+    }
+  }
+  return items
+}
+
+function todayInMockTimezone(timezone: string | null | undefined, now: Date): string {
+  const tz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'Asia/Shanghai'
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now)
+    const get = (type: string): string => parts.find((part) => part.type === type)?.value ?? ''
+    const y = get('year')
+    const m = get('month')
+    const d = get('day')
+    if (y && m && d) return `${y}-${m}-${d}`
+  } catch {
+    /* fall back to local date */
+  }
+  return localDateString(now)
+}
+
+function createMockBackfill(
+  state: MockState,
+  jobCode: string,
+  input: Record<string, unknown>,
+  actor: string,
+): MockBackfillRecord {
+  const job = findJob(state, jobCode)
+  const req = parseBackfillRequest(input)
+  const items = buildBackfillPlanItems(state, job, req)
+  const nowIso = iso(Date.now())
+  const id = `bf-${state.nextBackfillId}`
+  state.nextBackfillId += 1
+  const hasPending = items.some((item) => item.status === 'pending')
+  const rec: MockBackfillRecord = {
+    id,
+    jobCode,
+    status: hasPending ? 'running' : 'completed',
+    actor,
+    dates: req.dates,
+    slots: req.slots,
+    params: req.params,
+    skipExisting: req.skipExisting,
+    items,
+    createdAt: nowIso,
+    startedAt: hasPending ? nowIso : nowIso,
+    finishedAt: hasPending ? null : nowIso,
+    processedCount: 0,
+  }
+  state.backfills.push(rec)
+  if (state.backfills.length > 50) {
+    state.backfills.sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : 0))
+    state.backfills.length = 50
+  }
+  addAudit(state, actor, 'backfill.start', id, {
+    jobCode,
+    backfillId: id,
+    dates: req.dates,
+    slots: req.slots,
+    skipExisting: req.skipExisting,
+    paramsKeys: Object.keys(req.params),
+    total: items.length,
+    pending: items.filter((item) => item.status === 'pending').length,
+  })
+  return rec
+}
+
+function runMockBackfillItem(state: MockState, rec: MockBackfillRecord, item: BackfillItem): void {
+  const job = findJob(state, rec.jobCode)
+  const rev = latestRevision(job)
+  const definition = rev?.definition ?? job.draft
+  const revisionNo = rev?.revNo ?? null
+  const params = { ...clone(job.draft.defaultParams), ...buildBackfillRunParams(rec.params, item.date, item.slot) }
+  const startedAt = iso(Date.now())
+  item.status = 'running'
+  item.startedAt = startedAt
+  const newRec = createRunRecord(state, job, 'real', 'backfill', params, {
+    definition,
+    revisionNo,
+    forceSuccess: true,
+  })
+  for (let i = 0; i < 1000 && (newRec.status === 'pending' || newRec.status === 'running'); i += 1) {
+    advanceRun(newRec, Date.now())
+  }
+  emitRunUpdated(newRec)
+  item.runSeq = newRec.runSeq
+  item.finishedAt = newRec.finishedAt ?? iso(Date.now())
+  if (newRec.status === 'success') {
+    item.status = 'success'
+  } else {
+    item.status = 'failed'
+    item.error = newRec.error ?? '运行失败'
+  }
+}
+
+function advanceMockBackfill(state: MockState, rec: MockBackfillRecord): void {
+  if (rec.status !== 'running') return
+  const startMs = rec.startedAt ? Date.parse(rec.startedAt) : Date.now()
+  const pendingTotal = rec.items.filter((item) => item.status === 'pending' || item.status === 'running').length
+  const elapsed = Math.max(0, Date.now() - startMs)
+  const targetCount = Math.min(pendingTotal, Math.floor(elapsed / 1000))
+  while (rec.processedCount < targetCount) {
+    const next = rec.items.find((item) => item.status === 'pending')
+    if (!next) break
+    rec.processedCount += 1
+    runMockBackfillItem(state, rec, next)
+  }
+  if (rec.status === 'running' && !rec.items.some((item) => item.status === 'pending' || item.status === 'running')) {
+    rec.status = rec.items.some((item) => item.status === 'failed') ? 'failed' : 'completed'
+    rec.finishedAt = iso(Date.now())
+  }
+}
+
+function findMockBackfill(state: MockState, id: string): MockBackfillRecord {
+  const rec = state.backfills.find((item) => item.id === id)
+  if (!rec) throw new MockHttpError(404, 'backfill_not_found', `补数记录 ${id} 不存在`)
+  return rec
+}
+
+function backfillView(rec: MockBackfillRecord): Backfill {
+  return {
+    id: rec.id,
+    jobCode: rec.jobCode,
+    status: rec.status,
+    actor: rec.actor,
+    dates: [...rec.dates],
+    slots: [...rec.slots],
+    params: clone(rec.params),
+    skipExisting: rec.skipExisting,
+    items: rec.items.map((item) => ({ ...item })),
+    createdAt: rec.createdAt,
+    startedAt: rec.startedAt,
+    finishedAt: rec.finishedAt,
+  }
+}
+
+function cancelMockBackfill(state: MockState, id: string, actor: string): MockBackfillRecord {
+  const rec = findMockBackfill(state, id)
+  if (rec.status !== 'running') return rec
+  const now = Date.now()
+  rec.status = 'cancelled'
+  for (const item of rec.items) {
+    if (item.status === 'pending' || item.status === 'running') {
+      item.status = 'cancelled'
+      item.finishedAt = iso(now)
+    }
+  }
+  rec.finishedAt = iso(now)
+  addAudit(state, actor, 'backfill.cancel', id, { jobCode: rec.jobCode, backfillId: id, status: rec.status })
+  return rec
+}
+
+function alertsView(state: MockState): AlertsResponse {
+  return {
+    available: state.alertsAvailable,
+    active: clone(state.alertsActive),
+    history: clone(state.alertsHistory),
+    acked: clone(state.alertsAcked),
+  }
+}
+
+function ackMockAlert(
+  state: MockState,
+  rawKey: string,
+  actor: string,
+): { key: string; ack: AlertAck } {
+  const key = typeof rawKey === 'string' ? rawKey.trim() : ''
+  if (key === '' || key.length > 200) {
+    throw new MockHttpError(400, 'invalid_request', '告警 key 不能为空且长度不能超过 200')
+  }
+  const ack: AlertAck = { by: actor, at: iso(Date.now()) }
+  state.alertsAcked[key] = ack
+  addAudit(state, actor, 'alert.ack', key, { key, by: actor, at: ack.at })
+  return { key, ack: { ...ack } }
+}
+
 /* ------------------------------- 插件模拟 ------------------------------- */
 
 interface ResolvedMock {
@@ -3430,6 +3952,17 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
     const code = segments[2]
     const job = findJob(state, code)
+    if (segments[3] === 'backfill' && segments[4] === 'plan' && segments.length === 5 && method === 'POST') {
+      requireRole(state, 'operator')
+      const req = parseBackfillRequest(body)
+      return jsonResponse(200, { items: buildBackfillPlanItems(state, job, req) })
+    }
+    if (segments[3] === 'backfill' && segments.length === 4 && method === 'POST') {
+      requireRole(state, 'operator')
+      const rec = createMockBackfill(state, code, body, user.username)
+      advanceMockBackfill(state, rec)
+      return jsonResponse(201, backfillView(rec))
+    }
     if (segments.length === 3 && method === 'GET') {
       return jsonResponse(200, jobDetail(state, job))
     }
@@ -3663,11 +4196,51 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
       addAudit(state, user.username, 'run.retry', `运行 ${jobCode} #${runSeq}`, { summary: `重试失败节点，新建运行 #${newRec.runSeq}` })
       return jsonResponse(201, runDetail(newRec))
     }
+    if (segments[4] === 'rerun' && segments.length === 5 && method === 'POST') {
+      requireRole(state, 'operator')
+      const newRec = rerunMockRun(state, jobCode, runSeq, body, user.username)
+      return jsonResponse(201, runDetail(newRec))
+    }
     if (segments[4] === 'nodes' && segments[5] && segments[6] === 'log' && method === 'GET') {
       const nodeKey = segments[5]
       const node = rec.nodes.find((n) => n.nodeKey === nodeKey)
       if (!node) throw new MockHttpError(404, 'not_found', `节点 ${nodeKey} 不存在于本次运行`)
       return jsonResponse(200, { text: node.logs.join('\n') })
+    }
+  }
+
+  // 补数中心
+  if (segments[1] === 'backfills') {
+    if (segments.length === 2 && method === 'GET') {
+      for (const rec of state.backfills) advanceMockBackfill(state, rec)
+      const list = [...state.backfills]
+        .sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : b.id.localeCompare(a.id)))
+        .slice(0, 50)
+        .map(backfillView)
+      return jsonResponse(200, { items: list })
+    }
+    if (segments.length === 3 && method === 'GET') {
+      const rec = findMockBackfill(state, segments[2])
+      advanceMockBackfill(state, rec)
+      return jsonResponse(200, backfillView(rec))
+    }
+    if (segments[3] === 'cancel' && segments.length === 4 && method === 'POST') {
+      const rec = findMockBackfill(state, segments[2])
+      requireRole(state, 'operator')
+      advanceMockBackfill(state, rec)
+      cancelMockBackfill(state, segments[2], user.username)
+      return jsonResponse(200, backfillView(rec))
+    }
+  }
+
+  // 告警中心
+  if (segments[1] === 'alerts') {
+    if (segments.length === 2 && method === 'GET') {
+      return jsonResponse(200, alertsView(state))
+    }
+    if (segments.length === 4 && segments[3] === 'ack' && method === 'POST') {
+      requireRole(state, 'operator')
+      return jsonResponse(200, ackMockAlert(state, segments[2], user.username))
     }
   }
 
@@ -4026,6 +4599,74 @@ export function getMockRunsForTesting(query: MockRunFilter = {}): RunSummary[] {
 export function getMockRunDetailForTesting(jobCode: string, runSeq: number): RunDetail | null {
   const rec = stateRef.runs.find((r) => r.jobCode === jobCode && r.runSeq === runSeq)
   return rec ? runDetail(rec) : null
+}
+
+/** 仅供单元测试：按契约触发 mock 的重跑（等价 POST /api/runs/:jobCode/:runSeq/rerun）。 */
+export function rerunMockRunForTesting(
+  jobCode: string,
+  runSeq: number,
+  body: { nodeKey: string; scope?: 'node' | 'downstream'; params?: Record<string, unknown> },
+  actor = 'admin',
+): RunDetail {
+  return runDetail(rerunMockRun(stateRef, jobCode, runSeq, body as Record<string, unknown>, actor))
+}
+
+/** 仅供单元测试：生成补数计划（等价 POST /api/jobs/:code/backfill/plan）。 */
+export function planMockBackfillForTesting(
+  jobCode: string,
+  body: BackfillRequest,
+): BackfillItem[] {
+  const job = findJob(stateRef, jobCode)
+  const req = parseBackfillRequest(body as unknown as Record<string, unknown>)
+  return buildBackfillPlanItems(stateRef, job, req)
+}
+
+/** 仅供单元测试：启动补数（等价 POST /api/jobs/:code/backfill）。 */
+export function startMockBackfillForTesting(
+  jobCode: string,
+  body: BackfillRequest,
+  actor = 'admin',
+): Backfill {
+  const rec = createMockBackfill(stateRef, jobCode, body as unknown as Record<string, unknown>, actor)
+  advanceMockBackfill(stateRef, rec)
+  return backfillView(rec)
+}
+
+/** 仅供单元测试：读取补数记录（等价 GET /api/backfills/:id，随当前时间推进 mock 进度）。 */
+export function getMockBackfillForTesting(id: string): Backfill {
+  const rec = findMockBackfill(stateRef, id)
+  advanceMockBackfill(stateRef, rec)
+  return backfillView(rec)
+}
+
+/** 仅供单元测试：列出最近补数记录（等价 GET /api/backfills）。 */
+export function listMockBackfillsForTesting(): Backfill[] {
+  for (const rec of stateRef.backfills) advanceMockBackfill(stateRef, rec)
+  return [...stateRef.backfills]
+    .sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : b.id.localeCompare(a.id)))
+    .slice(0, 50)
+    .map(backfillView)
+}
+
+/** 仅供单元测试：取消补数（等价 POST /api/backfills/:id/cancel）。 */
+export function cancelMockBackfillForTesting(id: string, actor = 'admin'): Backfill {
+  const rec = cancelMockBackfill(stateRef, id, actor)
+  return backfillView(rec)
+}
+
+/** 仅供单元测试：读取 mock 告警视图（等价 GET /api/alerts）。 */
+export function getMockAlertsForTesting(): AlertsResponse {
+  return alertsView(stateRef)
+}
+
+/** 仅供单元测试：确认 mock 告警（等价 POST /api/alerts/:key/ack）。 */
+export function ackMockAlertForTesting(key: string, actor = 'admin'): { key: string; ack: AlertAck } {
+  return ackMockAlert(stateRef, key, actor)
+}
+
+/** 仅供单元测试：切换 mock 告警可用状态（用于演示 available=false 空态）。 */
+export function setMockAlertsAvailableForTesting(available: boolean): void {
+  stateRef.alertsAvailable = available
 }
 
 /** 仅供单元测试/审查读取当前演示插件页面列表。 */

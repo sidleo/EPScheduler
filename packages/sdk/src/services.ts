@@ -22,6 +22,8 @@ import type {
   ScheduleSpec,
   User,
   Role,
+  AlertAck,
+  AlertsResponse,
 } from './contract.js'
 import type { PluginExtensionsService } from './extensions.js'
 import type {
@@ -205,6 +207,75 @@ export interface StartRunInput {
   actor?: string | null
 }
 
+export interface RerunFromNodeOptions {
+  /** 'downstream' (default): rerun the node and all its descendants; 'node': rerun only this node. */
+  scope?: 'node' | 'downstream'
+  /** Parameter overrides merged on top of the previous run's params. */
+  params?: Record<string, unknown>
+}
+
+export type BackfillItemStatus = 'pending' | 'skipped' | 'invalid' | 'running' | 'success' | 'failed' | 'cancelled'
+export type BackfillStatus = 'running' | 'completed' | 'failed' | 'cancelled'
+
+/** Plan item statuses returned by `POST /api/jobs/:code/backfill/plan`. */
+export type BackfillPlanItemStatus = 'pending' | 'skipped' | 'invalid'
+
+export interface BackfillRequest {
+  dates: string[]
+  slots: string[]
+  params?: Record<string, unknown>
+  /** Skip items that already have a matching successful real run (default true). */
+  skipExisting?: boolean
+}
+
+export interface BackfillPlanItem {
+  date: string
+  slot: string
+  status: BackfillPlanItemStatus
+  existingRunSeq?: number
+  reason?: string
+}
+
+export interface BackfillPlan {
+  items: BackfillPlanItem[]
+}
+
+export interface BackfillItem {
+  date: string
+  slot: string
+  status: BackfillItemStatus
+  existingRunSeq?: number
+  reason?: string
+  runSeq?: number
+  error?: string | null
+  startedAt?: string | null
+  finishedAt?: string | null
+}
+
+export interface BackfillRecord {
+  id: string
+  jobCode: string
+  status: BackfillStatus
+  actor: string
+  dates: string[]
+  slots: string[]
+  params: Record<string, unknown>
+  skipExisting: boolean
+  items: BackfillItem[]
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+/** In-memory backfill manager served as optional `ctx.backfill` (last 50 records kept). */
+export interface BackfillService {
+  plan(jobCode: string, input: BackfillRequest): BackfillPlan
+  create(jobCode: string, input: BackfillRequest, actor: string): Promise<BackfillRecord>
+  list(): BackfillRecord[]
+  get(id: string): BackfillRecord | undefined
+  cancel(id: string, actor: string): Promise<BackfillRecord>
+}
+
 export interface RunListQuery {
   jobCode?: string
   /** Filter subjob runs by their parent run; must be paired with `parentRunSeq`. */
@@ -223,6 +294,14 @@ export interface RunnerService {
   listRuns(query?: RunListQuery): Paginated<RunSummary>
   stopRun(jobCode: string, runSeq: number): Promise<RunDetail>
   retryFailed(jobCode: string, runSeq: number, actor?: string | null): Promise<RunDetail>
+  /** Rerun a single node or a node plus its descendants, reusing the previous run's other terminal nodes. */
+  rerunFromNode(
+    jobCode: string,
+    runSeq: number,
+    nodeKey: string,
+    opts?: RerunFromNodeOptions,
+    actor?: string | null,
+  ): Promise<RunDetail>
   getNodeLog(jobCode: string, runSeq: number, nodeKey: string): string
   listActiveRuns(): RunSummary[]
   recoverInterrupted(): number
@@ -354,6 +433,8 @@ export interface CoreServices {
   secrets: SecretsService
   assets: AssetsService
   extensions: PluginExtensionsService
+  /** Optional in-memory backfill manager (provided by the built-in runs plugin). */
+  backfill?: BackfillService
 }
 
 export type { AssetsService, NodeDefinition, NodeRegistryService, NodeTypeInfo, ProcessService, SecretsService, PluginPin }

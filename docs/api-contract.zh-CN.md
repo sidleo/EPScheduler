@@ -67,7 +67,7 @@ Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token
 | `/api/system/info`、`/api/system/stats`、`GET /api/events` | 内核（`ctx.api`） | 始终可用 |
 | `/api/assets/code`（`GET`/`PUT`/`DELETE`，`read`）、`/api/assets/code/files`（`GET`，`read`） | 内置 `@epscheduler/plugin-assets`（id `assets`） | 可停用且受 `api:assets` 门控；停用期间对所有调用者 404；每个用户只能访问自己的个人作用域 |
 | `/api/jobs*`、`/api/transfer/import/*`、`/webhook/:token`、`/api/webhooks/:token`、`/api/hooks/:token` | 内置 `@epscheduler/plugin-jobs`（id `jobs`，requires `nodes`、`assets`） | 可停用；停用期间 404；`runs` 停用而 `jobs` 启用时公开 webhook 返回 409 `plugin.dependency_unavailable` |
-| `POST /api/jobs/:code/runs`、`/api/runs*` | 内置 `@epscheduler/plugin-runs`（id `runs`，requires `nodes`、`assets`、`jobs`） | 可停用；停用期间对所有调用者 404 |
+| `POST /api/jobs/:code/runs`、`/api/runs*`、`/api/jobs/:code/backfill*`、`/api/backfills*`、`/api/alerts*` | 内置 `@epscheduler/plugin-runs`（id `runs`，requires `nodes`、`assets`、`jobs`） | 可停用；停用期间对所有调用者 404 |
 | `/api/nodetypes*`、`/api/runtime-environments` | 内置 `@epscheduler/plugin-catalog`（id `catalog`，requires `nodes`） | 可停用；停用期间对所有调用者 404 |
 | 无 HTTP 路由（仅调度） | 内置 `@epscheduler/plugin-scheduler`（id `scheduler`，requires `jobs`、`runs`） | 可停用 |
 | 无 HTTP 路由（控制面元数据） | 内置 `@epscheduler/plugin-plugins`（id `plugins`） | 始终活跃（只读）；插件管理 API 留在内核 |
@@ -256,6 +256,7 @@ type NodeStatus =
 - `GET /api/runs/:jobCode/:runSeq` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/stop` → `RunDetail`。
 - `POST /api/runs/:jobCode/:runSeq/retry-failed` → 201 `RunDetail`（新模式同旧运行；test 使用当前草稿，real 要求最新已发布修订为干净状态）。只有 `failed`、`cancelled` 或 `interrupted` 的运行可以重试；`pending` 与 `running` 的运行返回 409。
+- `POST /api/runs/:jobCode/:runSeq/rerun` 请求体 `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201 `RunDetail`（新建运行，模式同旧运行，`triggerType: "retry"`）。从 `nodeKey` 节点重跑：默认 `scope: "downstream"` 重跑目标及其全部传递下游节点；`scope: "node"` 仅重跑目标节点。有效定义与旧运行定义一致时，其余此前已终态的节点原样复用；定义变化时所有节点重新执行。参数按 `defaultParams ← 旧运行 params ← params 覆盖` 合并。test 重跑校验并执行当前草稿，使用重跑用户的执行身份；real 重跑要求最新已发布修订干净、校验宿主版本与插件钉住，并作为修订发布者身份执行。错误：400 `invalid_request`（`nodeKey` 缺失或为空、`scope` 非法、`params` 非对象）；404 `run_not_found`、`job_not_found`、`node_not_found`（details `{jobCode, nodeKey}`）；旧运行仍为 `pending`/`running` 时 409 `conflict`（details `{reason: "run_not_terminal", status}`）；测试草稿非法返回 422 `validation_failed`；real 重跑同启动运行返回 `revision_missing`/`revision_dirty`/`host_version_mismatch`/`plugin_version_mismatch`/`plugin_unavailable`。审计动作 `run.rerun`，target 为 `<jobCode>/<newRunSeq>`，details 为 `{jobCode, fromRunSeq, runSeq, nodeKey, scope, mode, revisionNo, paramsOverride}`。
 - `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` → `{text: string}`。
 
 运行定义规则：
@@ -273,7 +274,7 @@ interface RunSummary {
   runSeq: number
   revisionNo: number | null
   mode: "test" | "real"
-  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry"
+  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "backfill"
   status: RunStatus
   createdAt: string
   startedAt: string | null
@@ -305,6 +306,97 @@ interface RunDetail extends RunSummary {
   nodes: NodeRun[]
 }
 ```
+
+## 补数
+
+补数由内置 runs 插件在内存中管理（`ctx.backfill`）：计划与记录不写入 SQLite，服务重启后丢失；内存中最多保留最近 50 条记录，按最新在前。全部路由属于 runs 插件，插件停用期间返回 404；`GET` 使用 `read`，`plan`/创建/取消使用 `run`。
+
+```ts
+type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
+type BackfillPlanItemStatus = "pending" | "skipped" | "invalid"
+type BackfillItemStatus =
+  | "pending" | "running" | "success" | "failed"
+  | "skipped" | "invalid" | "cancelled"
+
+interface BackfillRequest {
+  dates: string[]                  // 1..31 个日期字符串（YYYY-MM-DD）
+  slots: string[]                  // 1..12 个档位字符串（HH:MM）
+  params?: Record<string, unknown> // 可 JSON 序列化的自定义参数
+  skipExisting?: boolean           // 默认 true
+}
+interface BackfillPlanItem {
+  date: string
+  slot: string
+  status: BackfillPlanItemStatus
+  existingRunSeq?: number
+  reason?: string
+}
+interface BackfillPlan { items: BackfillPlanItem[] }
+
+interface BackfillItem {
+  date: string
+  slot: string
+  status: BackfillItemStatus
+  existingRunSeq?: number
+  reason?: string
+  runSeq?: number
+  error?: string | null
+  startedAt?: string | null
+  finishedAt?: string | null
+}
+interface BackfillRecord {
+  id: string
+  jobCode: string
+  status: BackfillStatus
+  actor: string
+  dates: string[]
+  slots: string[]
+  params: Record<string, unknown>
+  skipExisting: boolean
+  items: BackfillItem[]
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+}
+```
+
+- 请求校验针对结构：`dates` 必须是 1–31 个字符串的数组，`slots` 为 1–12 个字符串的数组，`params` 为可 JSON 序列化的普通对象，`skipExisting` 为布尔值（默认 `true`）。不合法返回 400 `invalid_request`；作业不存在返回 404 `job_not_found`。
+- 计划按输入顺序展开：`dates` 在外层、`slots` 在内层（日期优先）。非法日历日期、晚于作业时区（草稿 `schedule.timezone`，否则 `UTC`）今天的日期、非法档位会逐项成为 `invalid`，`reason` 分别为 `invalid_date`、`future_date`、`invalid_slot`（日期错误优先）。`skipExisting` 为 true 且该日期/档位已有成功 real 运行时，有效项成为 `skipped` 并带 `existingRunSeq`，否则为 `pending`。已有运行匹配取最新一次成功 real 运行（`runSeq` 最大；忽略 test/manual_test 与失败运行），优先使用 `params.date` + `params.run_hhmm`（支持 `YYYYMMDD`/`YYYY-MM-DD` 与 `HHMM`/`HH:MM`），否则把运行的 `createdAt` 转换到作业时区后匹配。
+- `POST /api/jobs/:code/backfill/plan` 请求体 `BackfillRequest` → 200 `BackfillPlan`（`{items: BackfillPlanItem[]}`），不创建运行。
+- `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数为 `date`（`YYYYMMDD`）、`run_hhmm`（`HHMM`）、`run_ts`（`YYYYMMDDHHMM`）与 `run_date`（`YYYY-MM-DD`）。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义键覆盖注入键。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。
+- 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前（内存上限 50 条）。`GET /api/backfills/:id` → `BackfillRecord`，不存在或已被淘汰返回 404 `backfill_not_found`。
+- `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`。运行中的记录会请求取消、通过 runner 停止当前活动运行、把 `pending` 项标为 `cancelled`并等待执行循环结束，返回最终记录；取消已终态记录原样返回（幂等）。不存在返回 404 `backfill_not_found`。
+- 审计：`backfill.start` target 为补数 id，details `{backfillId, jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount, skippedCount, invalidCount}`；`backfill.cancel` target 为 id，details `{backfillId, jobCode, status}`。
+
+## 告警
+
+告警 API 读取外部 watchdog 状态文件，并且只在同目录维护确认记录；绝不写入或修改状态文件。状态文件解析顺序：非空 `EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`（`dataDir` 为配置的服务数据目录，否则依次回退 `EPS_DATA_DIR` 或 `./data`）。确认记录位于同目录 `acks.json`，首次确认时创建。两个路由属于 runs 插件（停用期间 404）；`GET` 使用 `read`，`POST` 确认使用 `run`。
+
+```ts
+interface AlertEntry {
+  key: string
+  kind: string
+  job: string
+  slot: string
+  issue: string
+  firstAt: string
+  lastAt: string
+  runSeq: number | null
+  resolvedAt?: string
+  resolution?: string
+  [key: string]: unknown
+}
+interface AlertAck { by: string; at: string }
+interface AlertsResponse {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
+}
+```
+
+- `GET /api/alerts` → `AlertsResponse`。状态文件缺失、不可读、损坏或不是对象时返回 `{available: false, active: [], history: [], acked: {}}`，不暴露路径或错误。有效状态返回 `available: true`；`active` 来自 `state.alerts`（数组原样返回，对象取其值，否则为空），`history` 在 `state.history` 为数组时原样返回（否则为空），`acked` 来自 `acks.json`（缺失/损坏/非对象时为 `{}`）。状态文件条目原样返回。
+- `POST /api/alerts/:key/ack` → 200 `{key, ack: {by, at}}`。`key` 必须非空（不能仅空白）且不超过 200 个字符（否则 400 `invalid_request`）；在路径中需 URL 编码。处理器把 `{by: 当前用户名, at: ISO-8601}` 合并写入 `acks.json`，保留其他键，同一 key 覆盖为最新操作者与时间；通过同目录临时文件 + 原子重命名写入（失败不留临时文件）。写入失败返回 500 `alert_ack_failed` 与通用错误信息（不暴露路径）。审计：动作 `alert.ack`，target 为 `key`，details `{key, by, at}`。
 
 ## 节点目录
 

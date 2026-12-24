@@ -23,6 +23,7 @@ import type {
   RunSummary,
   RunTriggerType,
   RunnerService,
+  RerunFromNodeOptions,
   SecretsService,
   SubjobCallInput,
   SubjobCallResult,
@@ -630,6 +631,8 @@ export class Runner implements RunnerService {
       pins: Record<string, PluginPin>
       params: Record<string, unknown>
       reuseFrom?: { jobCode: string; runSeq: number }
+      /** rerunFromNode: only these node keys run fresh; every other prior terminal node row is copied as-is. */
+      rerunPendingKeys?: ReadonlySet<string>
       subjobOrigin?: SubjobOrigin
     },
   ): { runSeq: number; detail: RunDetail } {
@@ -669,7 +672,14 @@ export class Runner implements RunnerService {
         const def = this.deps.nodes.get(spec.typeCode)
         const title = spec.title || def?.displayName || spec.typeCode
         const prior = priorNodes?.get(spec.nodeKey)
-        if (prior && prior.status === 'success') {
+        const priorTerminal =
+          prior !== undefined && ['success', 'failed', 'skipped', 'cancelled'].includes(prior.status)
+        const rerunFresh = input.rerunPendingKeys !== undefined && input.rerunPendingKeys.has(spec.nodeKey)
+        const copyPrior =
+          prior !== undefined &&
+          ((input.rerunPendingKeys !== undefined && !rerunFresh && priorTerminal) ||
+            (input.rerunPendingKeys === undefined && prior.status === 'success'))
+        if (copyPrior && prior) {
           this.db.run(
             'INSERT INTO node_runs (job_code, run_seq, node_key, ordinal, type_code, title, status, attempts, started_at, finished_at, duration_ms, output_json, error, logs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [
@@ -679,13 +689,13 @@ export class Runner implements RunnerService {
               ordinal,
               spec.typeCode,
               title,
-              'success',
+              prior.status,
               Number(prior.attempts),
               prior.started_at,
               prior.finished_at,
               prior.duration_ms,
               prior.output_json,
-              null,
+              prior.error,
               prior.logs_json,
             ],
           )
@@ -1268,7 +1278,8 @@ export class Runner implements RunnerService {
 
     const executeNode = async (spec: NodeSpec, heldResources: Record<string, string>): Promise<void> => {
       const state = states.get(spec.nodeKey)!
-      if (state.status === 'success') return // reused from an earlier run
+      // Reused/preserved from an earlier run (success output, or a terminal failure/skip kept by rerun scope).
+      if (state.status === 'success' || state.status === 'failed' || state.status === 'skipped' || state.status === 'cancelled') return
       const def = this.deps.nodes.get(spec.typeCode)
       if (!def) {
         appendLog(state, `[runner] node type "${spec.typeCode}" is not registered`)
@@ -1425,7 +1436,7 @@ export class Runner implements RunnerService {
 
     const runNode = async (spec: NodeSpec): Promise<void> => {
       const state = states.get(spec.nodeKey)!
-      if (state.status === 'success') return
+      if (state.status === 'success' || state.status === 'failed' || state.status === 'skipped' || state.status === 'cancelled') return
       const edges = incoming.get(spec.nodeKey) ?? []
       await Promise.all(
         edges.map(async (e) => {
@@ -1855,6 +1866,132 @@ export class Runner implements RunnerService {
       action: 'run.retry',
       target: `${jobCode}/${created.runSeq}`,
       details: { jobCode, fromRunSeq: runSeq, runSeq: created.runSeq, mode },
+    })
+    this.publishRunUpdated(jobCode, created.runSeq)
+    if (startNow) this.launch(jobCode, created.runSeq)
+    return this.getRun(jobCode, created.runSeq)!
+  }
+
+  /**
+   * Rerun one node (scope='node') or the node plus all descendants (scope='downstream'). Other
+   * prior terminal nodes are copied into the new run (success outputs reused; failed/skipped/
+   * cancelled outcomes kept) when the prior definition matches the current definition; otherwise
+   * the whole run starts fresh like retryFailed. Params from the prior run are kept and `opts.params`
+   * overrides are merged on top. Real runs use the latest revision/pins/publisher; test runs use
+   * the current draft and initiating actor.
+   */
+  async rerunFromNode(
+    jobCode: string,
+    runSeq: number,
+    nodeKey: string,
+    opts: RerunFromNodeOptions = {},
+    actor?: string | null,
+  ): Promise<RunDetail> {
+    if (typeof nodeKey !== 'string' || nodeKey.trim() === '') throw ERR.invalidRequest('nodeKey is required')
+    const scope = opts.scope ?? 'downstream'
+    if (scope !== 'node' && scope !== 'downstream') throw ERR.invalidRequest('scope must be "node" or "downstream"')
+    if (opts.params !== undefined && !isPlainObject(opts.params)) throw ERR.invalidRequest('params must be an object')
+    const overrideParams = opts.params ?? {}
+    const prior = this.getRunRow(jobCode, runSeq)
+    if (!prior) throw ERR.notFound(`Run ${jobCode}/${runSeq} not found`, 'run_not_found')
+    if (prior.status === 'pending' || prior.status === 'running') {
+      throw new AppError(409, 'conflict', `Run ${jobCode}/${runSeq} is still ${prior.status}; stop or wait for it to finish before rerunning`, {
+        reason: 'run_not_terminal',
+        status: prior.status,
+      })
+    }
+    const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
+    if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+    const mode: RunMode = prior.mode
+    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}), '')
+    let definition = draft
+    let revisionNo: number | null = null
+    let pins: Record<string, PluginPin> = {}
+    let effectiveUserId: number | undefined
+    if (mode === 'test') {
+      // Test reruns use the rerunning user identity.
+      effectiveUserId = this.resolveUserId(actor)
+      const validation = await this.deps.graph.validate(draft, { userId: effectiveUserId })
+      if (!validation.ok) throw new AppError(422, 'validation_failed', 'Job draft failed validation', { issues: validation.issues })
+      definition = draft
+      revisionNo = null
+      pins = {}
+    } else {
+      const latest = this.db.get<RevisionRow>(
+        'SELECT rev_no, definition_json, plugin_pins_json, host_version, created_by FROM job_revisions WHERE job_code = ? ORDER BY rev_no DESC LIMIT 1',
+        [jobCode],
+      )
+      if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
+      this.checkHostVersion(latest.host_version, actor)
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      if (stableStringify(draft) !== stableStringify(revisionDef)) {
+        throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before rerunning real runs')
+      }
+      definition = revisionDef
+      revisionNo = Number(latest.rev_no)
+      pins = safeJsonParse<Record<string, PluginPin>>(latest.plugin_pins_json, {})
+      this.verifyPins(definition, pins)
+      // Real reruns act as the latest revision's publisher.
+      effectiveUserId = this.resolveUserId(latest.created_by)
+    }
+    if (!definition.graph.nodes.some((n) => n.nodeKey === nodeKey)) {
+      throw new AppError(404, 'node_not_found', `Node "${nodeKey}" not found in job "${jobCode}"`, { jobCode, nodeKey })
+    }
+    const pendingKeys = new Set<string>()
+    if (scope === 'node') {
+      pendingKeys.add(nodeKey)
+    } else {
+      const children = new Map<string, string[]>()
+      for (const n of definition.graph.nodes) children.set(n.nodeKey, [])
+      for (const e of definition.graph.edges) {
+        const list = children.get(e.fromNodeKey)
+        if (list && children.has(e.toNodeKey)) list.push(e.toNodeKey)
+      }
+      const stack = [nodeKey]
+      while (stack.length > 0) {
+        const current = stack.pop()!
+        if (pendingKeys.has(current)) continue
+        pendingKeys.add(current)
+        for (const child of children.get(current) ?? []) stack.push(child)
+      }
+    }
+    const reuse = stableStringify(priorDefinition) === stableStringify(definition)
+    const priorParams = safeJsonParse<Record<string, unknown>>(prior.params_json, {})
+    const mergedParams: Record<string, unknown> = { ...definition.defaultParams, ...priorParams, ...overrideParams }
+    const overrideKeys = Object.keys(overrideParams)
+    const startNow = this.checkConcurrency(jobCode, definition)
+    const created = this.insertRun('retry', {
+      jobCode,
+      mode,
+      triggerType: 'retry',
+      revisionNo,
+      definition,
+      pins,
+      params: mergedParams,
+      reuseFrom: reuse ? { jobCode, runSeq } : undefined,
+      rerunPendingKeys: reuse ? pendingKeys : undefined,
+    })
+    const rerunKey = this.key(jobCode, created.runSeq)
+    if (effectiveUserId !== undefined) this.runUserIds.set(rerunKey, effectiveUserId)
+    else this.runUserIds.delete(rerunKey)
+    this.runActors.set(rerunKey, actor ?? null)
+    this.subjobLineage.delete(rerunKey)
+    this.subjobOrigin.delete(rerunKey)
+    this.deps.audit.record({
+      actor: actor ?? null,
+      action: 'run.rerun',
+      target: `${jobCode}/${created.runSeq}`,
+      details: {
+        jobCode,
+        fromRunSeq: runSeq,
+        runSeq: created.runSeq,
+        nodeKey,
+        scope,
+        mode,
+        revisionNo,
+        paramsOverride: overrideKeys,
+      },
     })
     this.publishRunUpdated(jobCode, created.runSeq)
     if (startNow) this.launch(jobCode, created.runSeq)

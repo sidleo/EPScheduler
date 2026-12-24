@@ -2,12 +2,16 @@ import type { ComponentType, ReactNode } from 'react'
 import {
   ApartmentOutlined,
   AppstoreAddOutlined,
+  BellOutlined,
+  CalendarOutlined,
   FolderOutlined,
   HistoryOutlined,
   ProjectOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
 import type { Role } from '../api/types'
+import { AlertsPage } from '../pages/AlertsPage'
+import { BackfillPage } from '../pages/BackfillPage'
 import { CatalogPage } from '../pages/CatalogPage'
 import { FilesPage } from '../pages/FilesPage'
 import { JobEditorPage } from '../pages/JobEditorPage'
@@ -116,6 +120,26 @@ export const BUILTIN_WEB_PLUGINS: readonly BuiltinPluginContribution[] = [
         icon: null,
         order: 20.1,
         nav: false,
+      },
+      {
+        id: 'backfill',
+        label: '补数中心',
+        title: '补数中心',
+        path: '/backfill',
+        component: BackfillPage,
+        icon: <CalendarOutlined aria-hidden />,
+        order: 22,
+        testId: 'nav-backfill',
+      },
+      {
+        id: 'alerts',
+        label: '告警中心',
+        title: '告警中心',
+        path: '/alerts',
+        component: AlertsPage,
+        icon: <BellOutlined aria-hidden />,
+        order: 24,
+        testId: 'nav-alerts',
       },
     ],
   },

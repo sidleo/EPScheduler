@@ -7122,3 +7122,286 @@ textarea.ant-input:focus-visible,
   font-size: 12px;
   line-height: 18px;
 }
+
+/* ------------------------------ 重跑 / 运行产物 ------------------------------ */
+
+.run-node-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+}
+
+.run-node-actions__buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.run-node-actions .hint-text {
+  margin: 0;
+}
+
+.run-artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.run-artifacts__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.run-artifact {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  min-width: 0;
+}
+
+.run-artifact__main {
+  min-width: 0;
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.run-artifact__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.run-artifact__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.run-artifact__desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.run-artifact__meta {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.run-artifact__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+/* ------------------------------ 补数中心 ------------------------------ */
+
+.backfill-field--wide {
+  grid-column: 1 / -1;
+}
+
+.backfill-page .form-field .ant-select,
+.backfill-page .form-field .ant-input,
+.backfill-page .form-field .ant-input-affix-wrapper {
+  width: 100%;
+}
+
+.backfill-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.backfill-actions .hint-text {
+  margin: 0;
+}
+
+.backfill-alert {
+  margin: 10px 0;
+}
+
+.backfill-plan {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.backfill-plan__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.backfill-progress__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backfill-page .card__head .card__title {
+  font-size: var(--text-section);
+}
+
+.backfill-page .form-field .ant-segmented {
+  align-self: flex-start;
+}
+
+.backfill-page .form-field .switch-field {
+  min-height: 32px;
+}
+
+/* ------------------------------ 告警中心 ------------------------------ */
+
+.alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.alert-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+.alert-item--history {
+  background: var(--color-bg-subtle);
+}
+
+.alert-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.alert-item__tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alert-item__acked {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-success);
+}
+
+.alert-item__unacked {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
+.alert-item__key {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.alert-item__issue {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.alert-item__meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.alert-item__meta > div {
+  min-width: 0;
+}
+
+.alert-item__meta dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
+.alert-item__meta dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.alert-item__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alerts-page .ant-alert {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .run-artifact__actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .backfill-plan__head,
+  .backfill-progress__actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .backfill-page .page-header__actions,
+  .alerts-page .page-header__actions {
+    width: 100%;
+  }
+}

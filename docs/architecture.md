@@ -39,7 +39,8 @@ feature plugins.
 | `ctx.jobs` | jobs built-in | Jobs, drafts, immutable revisions, publishing and version pins |
 | `ctx.secrets` | runs built-in | Credential reference resolution; values never enter storage or audit |
 | `ctx.process` | runs built-in | Bounded subprocess execution with process-tree termination |
-| `ctx.runner` | runs built-in | DAG execution, retries, timeouts, cancellation, hooks and resource gates |
+| `ctx.runner` | runs built-in | DAG execution, retries, per-node/downstream reruns with prior-run reuse, timeouts, cancellation, hooks and resource gates |
+| `ctx.backfill` | runs built-in | Optional in-memory backfill manager: plan, serial execution, cancellation and the latest 50 records (not persisted) |
 | `ctx.scheduler` | scheduler built-in | Durable DB-backed cron/interval/date scheduling and webhook dispatch |
 
 The implementation may split these services across files or packages, but the
@@ -150,8 +151,10 @@ Default built-ins:
   registers job, revision, import/export and public webhook host routes.
 - `@epscheduler/plugin-runs` (id `runs`, "运行与历史", order 40,
   `canDisable: true`, `requires: ['nodes', 'assets', 'jobs']`) — the
-  `runsFeaturePlugin` component; provides `ctx.process`, `ctx.secrets` and
-  `ctx.runner` and registers `POST /api/jobs/:code/runs` plus `/api/runs*`.
+  `runsFeaturePlugin` component; provides `ctx.process`, `ctx.secrets`,
+  `ctx.runner` and the optional in-memory `ctx.backfill`, and registers
+  `POST /api/jobs/:code/runs`, `/api/runs*`, `/api/jobs/:code/backfill*`,
+  `/api/backfills*` and `/api/alerts*`.
 - `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
   `canDisable: true`, `requires: ['jobs', 'runs']`) — the `schedulerPlugin`
   component; provides `ctx.scheduler` and has no HTTP routes.
@@ -217,6 +220,15 @@ Run records also store nullable `parent_job_code`, `parent_run_seq` and
 columns to older databases idempotently and creates the parent index; this is
 an in-place schema compatibility step, so `schema_migrations` remains `[1, 2,
 3]` and legacy runs read back with `null` parent fields.
+
+Backfill state is not stored in SQLite: the runs plugin keeps plans and
+records in memory (`ctx.backfill`), newest first up to 50 records, and executes
+pending items serially as real runs with `triggerType: "backfill"`; a restart
+drops backfill records. Alert data is external as well: `GET /api/alerts`
+reads the watchdog state file (`EPS_WATCHDOG_STATE_FILE`, otherwise
+`<dataDir>/../watchdog/state.json`) and its sibling `acks.json`;
+acknowledgements are merged with a same-directory temp file and atomic rename.
+The API never modifies the watchdog state file and adds no schema migration.
 
 Extensions are an in-memory registry served as `ctx.extensions`: active
 plugins register Web pages, extension API routes, CLI commands, settings
@@ -300,6 +312,19 @@ latest published revision and require the draft not to be dirty. Comparing a
 stored revision with the draft uses normalized definitions, so adding an
 optional field with a default must not mark existing revisions dirty.
 
+Node-level rerun (`POST /api/runs/:jobCode/:runSeq/rerun`) creates a new
+`triggerType: "retry"` run in the prior run's mode. It reruns the target node
+and, by default (`scope: "downstream"`), its transitive descendants; with
+`scope: "node"` only the target. When the effective definition equals the prior
+run's definition, other terminal node rows are reused as-is (outputs, status
+and timings) while selected nodes execute fresh; if the definition changed, all
+nodes run fresh. Override params merge on top of the prior run's params and
+revision defaults. Test reruns use the current draft and the rerunning user's
+identity; real reruns require the clean latest revision, verify host version
+and provider pins, and run as the publisher. Reruns record a `run.rerun` audit
+entry with `fromRunSeq`, `nodeKey`, `scope`, `mode`, `revisionNo` and
+`paramsOverride` (override key list).
+
 Scheduling uses croner for `kind: "cron"`: standard 5-field expressions
 (`minute hour day month weekday`) and croner's optional 6-field form with
 seconds are accepted, evaluated in the job timezone; 7-field or invalid
@@ -320,10 +345,13 @@ Business pages are compiled React pages registered in
 
 - jobs: `/jobs` (navigation, order 10) and the job editor shared by `/jobs/new`
   and `/jobs/:code` (not in navigation);
-- runs: `/runs` (navigation, order 20) and `/runs/:jobCode/:runSeq` (not in
-  navigation); the list has a **仅顶层运行** (`rootOnly`) toggle, and the
-  detail page links a child run to its parent run/node and lists its child job
-  runs;
+- runs: `/runs` (navigation, order 20), `/runs/:jobCode/:runSeq` (not in
+  navigation), `/backfill` (补数中心, navigation order 22) and `/alerts`
+  (告警中心, navigation order 24); the list has a **仅顶层运行** (`rootOnly`)
+  toggle, the detail page links a child run to its parent run/node and lists
+  its child job runs, offers node/downstream rerun with optional parameter
+  overrides, and shows artifacts extracted from node outputs (`output.artifacts`
+  plus common `*_url` fields, http/https only);
 - catalog: `/catalog` (navigation, order 30);
 - assets: `/files` (navigation label 文件管理, order 35, all authenticated roles,
   owned by the disableable `assets` plugin; internal page id `files`, component
@@ -333,8 +361,8 @@ Business pages are compiled React pages registered in
   disableable; internal page id `system`, component `web:system`, SPA path
   `/settings`; built-in system sections remain admin-only inside the page).
 
-Navigation order is jobs 10, runs 20, catalog 30, files 35, plugins 40, settings 50,
-followed by external iframe pages (1000+). Navigation visibility and route
+Navigation order is jobs 10, runs 20, backfill 22, alerts 24, catalog 30, files 35,
+plugins 40, settings 50, followed by external iframe pages (1000+). Navigation visibility and route
 guards use the built-in plugin's `enabled`/`status` from `GET /api/plugins`
 (read for every signed-in role) **and** the matching page component
 `web:<pageId>` (`enabled`, treating a missing component as available), plus
@@ -346,7 +374,9 @@ the first external iframe page, and otherwise render the kernel empty state
 `web:jobs` and `web:job-editor` toggle independently, as do `web:runs`,
 `web:run-detail`, `web:catalog`, `web:files` and `web:system`; `web:files`
 requires `api:assets` (disable `web:files` before disabling `api:assets`), and
-`web:plugins` is read-only.
+`web:plugins` is read-only. The `backfill` and `alerts` pages have no dedicated
+backend component entries and are available whenever the `runs` plugin is
+enabled (missing `web:<pageId>` components are treated as enabled).
 The legacy `/system` path redirects to `/settings` (preserving query string and
 hash), so `?tab=info|users|audit` deep links keep working. The Settings page is
 available to every authenticated role while the `admin` plugin and its

@@ -230,7 +230,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     ],
     order: 40,
     component: runsFeaturePlugin,
-    config: { hostVersion: version },
+    config: { hostVersion: version, dataDir },
   })
 
   ctx.plugins.registerBuiltin({

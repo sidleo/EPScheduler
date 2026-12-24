@@ -114,7 +114,7 @@ they are available only while the owning built-in plugin is enabled.
 | `/api/system/info`, `/api/system/stats`, `GET /api/events` | Kernel (`ctx.api`) | Always |
 | `/api/assets/code` (`GET`/`PUT`/`DELETE`, `read`), `/api/assets/code/files` (`GET`, `read`) | Built-in `@epscheduler/plugin-assets` (id `assets`) | Disableable and `api:assets`-gated; 404 for every caller while disabled; each user accesses only their own personal scope |
 | `/api/jobs*`, `/api/transfer/import/*`, `/webhook/:token`, `/api/webhooks/:token`, `/api/hooks/:token` | Built-in `@epscheduler/plugin-jobs` (id `jobs`, requires `nodes`, `assets`) | Disableable; 404 while disabled; public webhooks return 409 `plugin.dependency_unavailable` while `runs` is disabled |
-| `POST /api/jobs/:code/runs`, `/api/runs*` | Built-in `@epscheduler/plugin-runs` (id `runs`, requires `nodes`, `assets`, `jobs`) | Disableable; 404 for every caller while disabled |
+| `POST /api/jobs/:code/runs`, `/api/runs*`, `/api/jobs/:code/backfill*`, `/api/backfills*`, `/api/alerts*` | Built-in `@epscheduler/plugin-runs` (id `runs`, requires `nodes`, `assets`, `jobs`) | Disableable; 404 for every caller while disabled |
 | `/api/nodetypes*`, `/api/runtime-environments` | Built-in `@epscheduler/plugin-catalog` (id `catalog`, requires `nodes`) | Disableable; 404 for every caller while disabled |
 | No HTTP routes (scheduling only) | Built-in `@epscheduler/plugin-scheduler` (id `scheduler`, requires `jobs`, `runs`) | Disableable |
 | No HTTP routes (control-plane metadata) | Built-in `@epscheduler/plugin-plugins` (id `plugins`) | Always active (read-only); plugin management API stays in the kernel |
@@ -347,6 +347,28 @@ type NodeStatus =
   same mode; test uses the current draft, real requires the latest published
   revision to be clean). Only `failed`, `cancelled` or `interrupted` runs can
   be retried; `pending` and `running` runs return 409.
+- `POST /api/runs/:jobCode/:runSeq/rerun` body
+  `{nodeKey, scope?: "node" | "downstream", params?: object}` → 201
+  `RunDetail` (new run, same mode as the prior run, `triggerType: "retry"`).
+  Reruns from `nodeKey`: the default `scope: "downstream"` reruns the target
+  and all its transitive descendants; `scope: "node"` reruns only the target.
+  When the effective definition equals the prior run's definition, other
+  previously terminal nodes are reused as-is; when the definition changed, all
+  nodes run fresh. Params merge as
+  `defaultParams <- previous run params <- params override`. Test reruns
+  validate and execute the current draft using the rerunning user's identity;
+  real reruns require the latest clean published revision, verify the host
+  version and provider pins, and run as the revision publisher.
+  Errors: 400 `invalid_request` (missing/empty `nodeKey`, invalid `scope`,
+  non-object `params`), 404 `run_not_found`, 404 `job_not_found`, 404
+  `node_not_found` (`details {jobCode, nodeKey}`), 409 `conflict` while the
+  prior run is `pending`/`running` (`details {reason:
+  "run_not_terminal", status}`), 422 `validation_failed` for an invalid test
+  draft, and the same real-run errors as starting a run (`revision_missing`,
+  `revision_dirty`, `host_version_mismatch`, `plugin_version_mismatch`,
+  `plugin_unavailable`). Audit: action `run.rerun`, target
+  `<jobCode>/<newRunSeq>`, details `{jobCode, fromRunSeq, runSeq, nodeKey,
+  scope, mode, revisionNo, paramsOverride (override key list)}`.
 - `GET /api/runs/:jobCode/:runSeq/nodes/:nodeKey/log` → `{text: string}`.
 
 Run definition rules:
@@ -376,7 +398,7 @@ interface RunSummary {
   runSeq: number
   revisionNo: number | null
   mode: "test" | "real"
-  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry"
+  triggerType: "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "backfill"
   status: RunStatus
   createdAt: string
   startedAt: string | null
@@ -408,6 +430,156 @@ interface RunDetail extends RunSummary {
   nodes: NodeRun[]
 }
 ```
+
+## Backfills
+
+Backfills are managed in memory by the built-in runs plugin (`ctx.backfill`):
+plans and records are not persisted in SQLite and are lost on restart; only
+the latest 50 records are kept, newest first. All routes belong to the runs
+plugin and return 404 while it is disabled; `GET` routes use `read`, while
+`plan`/create/cancel use `run`.
+
+```ts
+type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
+type BackfillPlanItemStatus = "pending" | "skipped" | "invalid"
+type BackfillItemStatus =
+  | "pending" | "running" | "success" | "failed"
+  | "skipped" | "invalid" | "cancelled"
+
+interface BackfillRequest {
+  dates: string[]                  // 1..31 date strings (YYYY-MM-DD)
+  slots: string[]                  // 1..12 slot strings (HH:MM)
+  params?: Record<string, unknown> // JSON-serializable custom params
+  skipExisting?: boolean           // default true
+}
+interface BackfillPlanItem {
+  date: string
+  slot: string
+  status: BackfillPlanItemStatus
+  existingRunSeq?: number
+  reason?: string
+}
+interface BackfillPlan { items: BackfillPlanItem[] }
+
+interface BackfillItem {
+  date: string
+  slot: string
+  status: BackfillItemStatus
+  existingRunSeq?: number
+  reason?: string
+  runSeq?: number
+  error?: string | null
+  startedAt?: string | null
+  finishedAt?: string | null
+}
+interface BackfillRecord {
+  id: string
+  jobCode: string
+  status: BackfillStatus
+  actor: string
+  dates: string[]
+  slots: string[]
+  params: Record<string, unknown>
+  skipExisting: boolean
+  items: BackfillItem[]
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+}
+```
+
+- Request validation is structural: `dates` must be an array of 1–31 strings,
+  `slots` an array of 1–12 strings, `params` a plain JSON-serializable object,
+  and `skipExisting` a boolean (default `true`). Violations return 400
+  `invalid_request`; an unknown job returns 404 `job_not_found`.
+- Planning expands `dates` outer and `slots` inner in input order (date-major).
+  Invalid calendar dates, dates after today in the job timezone (draft
+  `schedule.timezone`, falling back to `UTC`), and malformed slots become
+  per-item `invalid` with `reason` `invalid_date`, `future_date`, or
+  `invalid_slot` (date errors take precedence). A valid item whose date/slot
+  already has a successful real run becomes `skipped` with `existingRunSeq`
+  when `skipExisting` is true, otherwise `pending`. Existing matches use the
+  latest successful real run (highest `runSeq`; test/manual_test and failed
+  runs are ignored), preferring `params.date` + `params.run_hhmm`
+  (`YYYYMMDD`/`YYYY-MM-DD` and `HHMM`/`HH:MM` forms) and otherwise the run's
+  `createdAt` converted to the job timezone.
+- `POST /api/jobs/:code/backfill/plan` body `BackfillRequest` → 200
+  `BackfillPlan` (`{items: BackfillPlanItem[]}`); creates no runs.
+- `POST /api/jobs/:code/backfill` body `BackfillRequest` → 201
+  `BackfillRecord` with `status: "running"`. Pending items run serially in the
+  background; skipped and invalid items never run. Each started item calls the
+  runner with `mode: "real"`, `triggerType: "backfill"`, and the caller as
+  actor. Injected params are `date` (`YYYYMMDD`), `run_hhmm` (`HHMM`),
+  `run_ts` (`YYYYMMDDHHMM`) and `run_date` (`YYYY-MM-DD`). Custom params
+  support recursive string placeholders `{{date}}`, `{{date_compact}}`,
+  `{{slot}}`, `{{slot_compact}}` and `{{run_ts}}` in strings, arrays and
+  objects (up to 10 passes); custom keys override injected keys. Item failures
+  do not stop later pending items; item `error` records the run/start error and
+  `runSeq` is set once a run is created.
+- Record status becomes `completed` when no item failed, `failed` when any
+  item failed (or the loop failed), or `cancelled` when cancellation was
+  requested. `GET /api/backfills` → `{items: BackfillRecord[]}` newest first
+  (at most 50 in memory). `GET /api/backfills/:id` → `BackfillRecord`, 404
+  `backfill_not_found` when absent or evicted.
+- `POST /api/backfills/:id/cancel` → 200 `BackfillRecord`. For a running
+  record it requests cancellation, stops the active run through the runner,
+  marks pending items `cancelled`, waits for the loop to finish, and returns
+  the final record; cancelling an already terminal record returns it unchanged
+  (idempotent). Missing id returns 404 `backfill_not_found`.
+- Audits: `backfill.start` targets the backfill id with details `{backfillId,
+  jobCode, dates, slots, skipExisting, paramsKeys, itemCount, pendingCount,
+  skippedCount, invalidCount}`; `backfill.cancel` targets the id with details
+  `{backfillId, jobCode, status}`.
+
+## Alerts
+
+The alerts API reads an external watchdog state file and keeps only
+acknowledgements alongside it; it never writes or modifies the state file.
+Resolution order for the state file: non-empty `EPS_WATCHDOG_STATE_FILE`,
+otherwise `<dataDir>/../watchdog/state.json` (`dataDir` is the configured
+server data directory, falling back to `EPS_DATA_DIR` or `./data`).
+Acknowledgements live in sibling `acks.json`, created on first ack. Both
+routes belong to the runs plugin (404 while disabled); `GET` uses `read` and
+`POST` ack uses `run`.
+
+```ts
+interface AlertEntry {
+  key: string
+  kind: string
+  job: string
+  slot: string
+  issue: string
+  firstAt: string
+  lastAt: string
+  runSeq: number | null
+  resolvedAt?: string
+  resolution?: string
+  [key: string]: unknown
+}
+interface AlertAck { by: string; at: string }
+interface AlertsResponse {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
+}
+```
+
+- `GET /api/alerts` → `AlertsResponse`. Missing, unreadable, corrupt or
+  non-object state returns `{available: false, active: [], history: [], acked:
+  {}}` without exposing paths or errors. Valid state returns `available: true`;
+  `active` comes from `state.alerts` (an array as-is, an object's values,
+  otherwise empty), `history` from `state.history` when it is an array
+  (otherwise empty), and `acked` from `acks.json` (missing/corrupt/non-object
+  yields `{}`). State file entries are returned as-is.
+- `POST /api/alerts/:key/ack` → 200 `{key, ack: {by, at}}`. `key` must be
+  non-empty (not whitespace-only) and at most 200 characters (400 `invalid_request` otherwise); URL-
+  encode it in the path. The handler merges `{by: current username, at:
+  ISO-8601}` into `acks.json`, preserving other keys and overwriting the same
+  key with the latest actor/time, using a same-directory temporary file and
+  atomic rename (no temp files remain on failure). A write failure returns 500
+  `alert_ack_failed` with a generic message (no paths). Audit: action
+  `alert.ack`, target `key`, details `{key, by, at}`.
 
 ## Node catalog
 

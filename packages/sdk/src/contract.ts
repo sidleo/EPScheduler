@@ -188,6 +188,7 @@ export type RunTriggerType =
   | 'cron'
   | 'webhook'
   | 'retry'
+  | 'backfill'
 
 export interface RunSummary {
   jobCode: string
@@ -224,6 +225,33 @@ export interface NodeRun {
 export interface RunDetail extends RunSummary {
   params: Record<string, unknown>
   nodes: NodeRun[]
+}
+
+/** Entry shape written by the external watchdog into its state file (returned as-is). */
+export interface AlertEntry {
+  key: string
+  kind: string
+  job: string
+  slot: string
+  issue: string
+  firstAt: string
+  lastAt: string
+  runSeq: number | null
+  resolvedAt?: string
+  resolution?: string
+  [key: string]: unknown
+}
+
+export interface AlertAck {
+  by: string
+  at: string
+}
+
+export interface AlertsResponse {
+  available: boolean
+  active: AlertEntry[]
+  history: AlertEntry[]
+  acked: Record<string, AlertAck>
 }
 
 export interface NodeTypeInfo {
