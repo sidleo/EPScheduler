@@ -276,6 +276,26 @@ describe('feishu.bitable_write node', () => {
     await host.dispose()
   })
 
+  it('stops reading existing records when a search page returns no items', async () => {
+    let searchPages = 0
+    const stub = installFetchStub((call) => {
+      if (call.path === FIELDS_PATH) return ok({ items: [{ field_name: 'name', type: 1 }], has_more: false })
+      if (call.path === SEARCH_PATH) {
+        searchPages += 1
+        if (searchPages === 1) {
+          return ok({ items: [{ record_id: 'r1', fields: { name: 'old' } }], has_more: true, page_token: 'p2' })
+        }
+        return ok({ items: [], has_more: true, page_token: 'p3' })
+      }
+      if (call.path === CREATE_PATH) return createOk(call)
+      if (call.path === DELETE_PATH) return deleteOk(call)
+      throw new Error(`unexpected ${call.path}`)
+    })
+    const out = await runWrite({ rows: [{ name: 'A' }], app_token: 'app_1', table_id: 'tbl_1' })
+    expect(out).toMatchObject({ written_count: 1, deleted_count: 1 })
+    expect(stub.apiCalls().filter((call) => call.path === SEARCH_PATH)).toHaveLength(2)
+  })
+
   it('matches incremental text keys containing commas against rich read-back values', async () => {
     const stub = installFetchStub((call) => {
       if (call.path === FIELDS_PATH) return ok({ items: [{ field_name: 'k', type: 1 }], has_more: false })

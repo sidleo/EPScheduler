@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearTokenCache } from '../src/client.js'
-import { bitableReadNode } from '../src/bitable.js'
+import { bitableReadNode, parseFilterFormula } from '../src/bitable.js'
 import { clearFeishuEnv, installFetchStub, makeHost, setFeishuEnv, type StubCall } from './helpers.js'
 
 const PATH = '/open-apis/bitable/v1/apps/app_1/tables/tbl_1/records/search'
@@ -65,7 +65,7 @@ describe('feishu.bitable_read', () => {
     expect(calls[0]!.searchParams.get('page_token')).toBeNull()
     expect(calls[0]!.body).toEqual({
       field_names: ['名称', '数量'],
-      filter: { conjunction: 'and', conditions: [{ formula: 'CurrentValue.[数量]>1' }] },
+      filter: { conjunction: 'and', conditions: [{ field_name: '数量', operator: 'isGreater', value: ['1'] }] },
     })
     expect(calls[1]!.searchParams.get('page_size')).toBe('1')
     expect(calls[1]!.searchParams.get('page_token')).toBe('p2')
@@ -198,7 +198,7 @@ describe('feishu.bitable_read', () => {
     let mode: 'api' | 'http' = 'api'
     installFetchStub(() => {
       if (mode === 'api') return { status: 200, body: { code: 1254005, msg: 'table not found', log_id: 'log-bit' } }
-      return { status: 502, body: { code: 502, msg: 'bad gateway', log_id: 'log-http' } }
+      return { status: 502, body: { code: 502, msg: 'bad gateway', log_id: 'log-http' }, headers: { 'retry-after': '0' } }
     })
     const config = { app_token: 'app_1', table_id: 'tbl_1' }
     const apiFailure = await host.runNode('feishu.bitable_read', config, { mode: 'real' })
@@ -250,5 +250,153 @@ describe('feishu.bitable_read reserved output_key', () => {
       bitableReadNode.execute({ config: { app_token: 'app_1', table_id: 'tbl_1', output_format: 'table', output_key: 'columns' } } as any, ctx),
     ).rejects.toThrow(/保留键/)
     expect(stub.apiCalls()).toHaveLength(0)
+  })
+})
+
+describe('feishu.bitable_read official filter contract', () => {
+  it('parses legacy filter_formula into official conditions and rejects ambiguous or unsupported formulas', () => {
+    expect(parseFilterFormula('CurrentValue.[状态]="启用"')).toEqual({
+      conjunction: 'and',
+      conditions: [{ field_name: '状态', operator: 'is', value: ['启用'] }],
+    })
+    expect(parseFilterFormula('CurrentValue.[职位]="初级销售员" OR CurrentValue.[职位]="高级销售员"')).toEqual({
+      conjunction: 'or',
+      conditions: [
+        { field_name: '职位', operator: 'is', value: ['初级销售员'] },
+        { field_name: '职位', operator: 'is', value: ['高级销售员'] },
+      ],
+    })
+    expect(parseFilterFormula('CurrentValue.[名称].contains("urgent") AND CurrentValue.[数量]>=10')).toEqual({
+      conjunction: 'and',
+      conditions: [
+        { field_name: '名称', operator: 'contains', value: ['urgent'] },
+        { field_name: '数量', operator: 'isGreaterEqual', value: ['10'] },
+      ],
+    })
+    expect(parseFilterFormula('AND(CurrentValue.[a]=1, CurrentValue.[b]!="x")')).toEqual({
+      conjunction: 'and',
+      conditions: [
+        { field_name: 'a', operator: 'is', value: ['1'] },
+        { field_name: 'b', operator: 'isNot', value: ['x'] },
+      ],
+    })
+    expect(parseFilterFormula('CurrentValue.[日期]=TODAY()')).toEqual({
+      conjunction: 'and',
+      conditions: [{ field_name: '日期', operator: 'is', value: ['Today'] }],
+    })
+    expect(() => parseFilterFormula('CurrentValue.[a]=1 OR CurrentValue.[b]=2 AND CurrentValue.[c]=3')).toThrow(/混用 AND\/OR/)
+    expect(() => parseFilterFormula('CurrentValue.[a]=1 OR (CurrentValue.[b]=2 AND CurrentValue.[c]=3)')).toThrow(/混用 AND\/OR/)
+    expect(() => parseFilterFormula('status = "启用"')).toThrow(/无法解析/)
+    expect(() => parseFilterFormula('CurrentValue.[a]=UNKNOWN()')).toThrow(/无法解析/)
+  })
+
+  it('sends official structured filter_conditions with conjunction and normalized string values', async () => {
+    const stub = installFetchStub(() => ({
+      status: 200,
+      body: { code: 0, msg: 'ok', data: { items: [{ record_id: 'rec1', fields: { 状态: '启用' } }], has_more: false } },
+    }))
+    const host = await makeHost()
+    const result = await host.runNode('feishu.bitable_read', {
+      app_token: 'app_1',
+      table_id: 'tbl_1',
+      filter_conjunction: 'or',
+      filter_conditions: [
+        { field_name: '状态', operator: 'is', value: ['启用'] },
+        { field_name: '数量', operator: 'isGreaterEqual', value: [10] },
+        { field_name: '完成', operator: 'is', value: [true] },
+        { field_name: '备注', operator: 'isNotEmpty' },
+      ],
+    })
+    expect(result.status).toBe('success')
+    expect(stub.apiCalls()[0]!.body).toEqual({
+      filter: {
+        conjunction: 'or',
+        conditions: [
+          { field_name: '状态', operator: 'is', value: ['启用'] },
+          { field_name: '数量', operator: 'isGreaterEqual', value: ['10'] },
+          { field_name: '完成', operator: 'is', value: ['true'] },
+          { field_name: '备注', operator: 'isNotEmpty', value: [] },
+        ],
+      },
+    })
+    await host.dispose()
+  })
+
+  it('sends filter_formula as official conditions in the records/search body', async () => {
+    const stub = installFetchStub(() => ({
+      status: 200,
+      body: { code: 0, msg: 'ok', data: { items: [], has_more: false } },
+    }))
+    const host = await makeHost()
+    const result = await host.runNode('feishu.bitable_read', {
+      app_token: 'app_1',
+      table_id: 'tbl_1',
+      filter_formula: 'CurrentValue.[状态]="启用" OR CurrentValue.[数量]>10',
+    })
+    expect(result.status).toBe('success')
+    expect(stub.apiCalls()[0]!.body).toEqual({
+      filter: {
+        conjunction: 'or',
+        conditions: [
+          { field_name: '状态', operator: 'is', value: ['启用'] },
+          { field_name: '数量', operator: 'isGreater', value: ['10'] },
+        ],
+      },
+    })
+    await host.dispose()
+  })
+
+  it('validates structured filter shape, operators, formulas and mutual exclusion', async () => {
+    const host = await makeHost()
+    const base = { app_token: 'app_1', table_id: 'tbl_1' }
+    const badOperator = await host.validateNode('feishu.bitable_read', {
+      ...base,
+      filter_conditions: [{ field_name: '状态', operator: 'like', value: ['x'] }],
+    })
+    expect(badOperator.some((issue) => issue.field === 'filter_conditions' && issue.message.includes('operator'))).toBe(true)
+    const missingValue = await host.validateNode('feishu.bitable_read', {
+      ...base,
+      filter_conditions: [{ field_name: '状态', operator: 'is' }],
+    })
+    expect(missingValue.some((issue) => issue.field === 'filter_conditions' && issue.message.includes('value'))).toBe(true)
+    const emptyWithValue = await host.validateNode('feishu.bitable_read', {
+      ...base,
+      filter_conditions: [{ field_name: '备注', operator: 'isEmpty', value: ['x'] }],
+    })
+    expect(emptyWithValue.some((issue) => issue.field === 'filter_conditions')).toBe(true)
+    const badFormula = await host.validateNode('feishu.bitable_read', { ...base, filter_formula: 'status = "x"' })
+    expect(badFormula.some((issue) => issue.field === 'filter_formula')).toBe(true)
+    const conflict = await host.validateNode('feishu.bitable_read', {
+      ...base,
+      filter_formula: 'CurrentValue.[状态]="启用"',
+      filter_conditions: [{ field_name: '状态', operator: 'is', value: ['启用'] }],
+    })
+    expect(conflict.some((issue) => issue.message.includes('不能同时使用'))).toBe(true)
+    const badConjunction = await host.validateNode('feishu.bitable_read', { ...base, filter_conjunction: 'xor' as any })
+    expect(badConjunction.some((issue) => issue.field === 'filter_conjunction')).toBe(true)
+    const good = await host.validateNode('feishu.bitable_read', {
+      ...base,
+      filter_conditions: [{ field_name: '状态', operator: 'is', value: ['启用'] }],
+      filter_conjunction: 'and',
+    })
+    expect(good).toEqual([])
+    await host.dispose()
+  })
+
+  it('stops pagination on an empty page even if has_more is true with a new token', async () => {
+    let page = 0
+    const stub = installFetchStub(() => {
+      page += 1
+      if (page === 1) {
+        return { status: 200, body: { code: 0, msg: 'ok', data: { items: [{ record_id: 'rec1', fields: { a: 1 } }], has_more: true, page_token: 'p2' } } }
+      }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { items: [], has_more: true, page_token: 'p3' } } }
+    })
+    const host = await makeHost()
+    const result = await host.runNode('feishu.bitable_read', { app_token: 'app_1', table_id: 'tbl_1', max_records: 100 })
+    expect(result.status).toBe('success')
+    expect((result.output as Record<string, any>).record_count).toBe(1)
+    expect(stub.apiCalls()).toHaveLength(2)
+    await host.dispose()
   })
 })

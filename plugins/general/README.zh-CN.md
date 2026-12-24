@@ -4,7 +4,7 @@
 
 EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `apply(ctx)` 中通过 `ctx.effect(() => ctx.nodes.register(definition))` 注册 13 个节点；卸载插件 fiber 时全部注销。不 import `cordis` 运行时，`@epscheduler/sdk` 仅类型引用。
 
-- 包名：`@epscheduler/plugin-general`，版本 `1.2.1`
+- 包名：`@epscheduler/plugin-general`，版本 `1.2.2`
 - 清单：`engines.epscheduler: ">=1.0.0 <2"`、`epscheduler.apiVersion: 1`、`permissions: ["subprocess","network"]`（仅安装披露标签，不是沙箱）
 - 静态节点目录（与运行时注册完全一致）：
 
@@ -24,7 +24,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 | `general.job_call` | 调用作业 | true | `job_code`, `run_seq`, `status`, `outputs` |
 | `general.foreach` | 遍历调用作业 | true | `job_code`, `count`, `results` |
 
-每个节点定义都带 `plugin: { name: "@epscheduler/plugin-general", version: "1.2.1" }`，供修订的 provider pin 使用；`configSchema` 顶层均为 `type: "object"` 且 `additionalProperties: false`。
+每个节点定义都带 `plugin: { name: "@epscheduler/plugin-general", version: "1.2.2" }`，供修订的 provider pin 使用；`configSchema` 顶层均为 `type: "object"` 且 `additionalProperties: false`。13 个节点 schema 共提供 99 处运行时 `x-help`（97 个定义处，code/script 共享的 language/runtime 提示在每个字段处各计一次）。
 
 ## 语言与运行环境
 
@@ -134,7 +134,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 1. 以原 scope 的浅拷贝作为输出。
 2. `rename: { 新键: 旧键 }`：取当前输出（或 scope）中旧键的值写入新键（旧键仍保留）。
 3. `extract: { 输出键: 点路径 }`：从 scope 按点路径取值（`params.x`、`A._result.rows`、`A.data.items.0.name`）；**原 scope 已存在同名键时保留 scope 的值**；路径不存在时输出 null。
-4. `cast: { 输出键: int|float|str|bool|json }`：`int` 截断取整、`float`、`str`、`bool`（"true/1/yes/y/是/on" 为真，"false/0/no/n/否/off/空串" 为假）、`json`（字符串解析为 JSON）；null/undefined 的 int/float 保持 null，失败抛错。
+4. `cast: { 输出键: int|float|str|bool|json }`：`int` 截断取整、`float`、`str`、`bool`（"true/1/yes/y/是/on" 为真，"false/0/no/n/否/off/空串" 为假，其他字符串直接报错）、`json`（字符串解析为 JSON）；null/undefined 的 int/float 保持 null，失败抛错。
 5. `template: { 输出键: 模板 }`：用 scope 渲染 `${...}` 模板（如 `"${params.env}-${A._result.id}"`），非字符串原样写入。
 6. `keep_only: [键...]`：按白名单过滤输出。
 
@@ -152,7 +152,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 
 ### general.http_request
 
-字段：`method`、`url`（必填）、`headers`、`auth`、`query`、`body`、`raw_body`、`timeout_seconds`（默认 30）、`expect_status`、`parse_json`（默认 true）、`test_method`（默认 `SKIP`）。
+字段：`method`、`url`（必填）、`headers`、`auth`、`query`、`body`、`raw_body`、`timeout_seconds`（默认 30）、`max_response_bytes`（默认 10,000,000，最大 500,000,000）、`expect_status`、`parse_json`（默认 true）、`test_method`（默认 `SKIP`）。
 
 - 输出总是包含：`status`、`body`（响应文本）、`json`（`parse_json` 开启且 JSON.parse 成功时的值，否则 null）、`url`（最终 URL）、`elapsed_ms`、`request_id`、`log_id`（trace id 取不到为空串 `""`；优先取响应头 `x-request-id`/`request-id`、`x-log-id`/`log-id`，其次响应 JSON 的 `request_id`/`requestId`、`log_id`/`logId`）。
 - `auth` 从 `ctx.secrets` 引用凭据，不把 token 明文写进 `headers`：`bearer` 需 `secret`（默认前缀 `Bearer `）；`basic` 需 `username_secret` 与 `password_secret`；`header` 需 `secret`（`header_name` 默认 `X-API-Key`）；`query` 需 `secret`（`query_name` 默认 `api_key`）；`prefix` 可选。日志、预览与 `output.url` 会把 query 认证参数、常见敏感 query 参数脱敏为 `***` 并移除 URL userinfo；密钥缺失会明确失败。
@@ -160,6 +160,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 - `body` 为字符串或 `raw_body: true` 时按原文发送；否则对象按 JSON 序列化并自动补 `content-type: application/json`。`raw_body` 为字符串时直接作为原始请求体（即使同时提供 `body` 也以 `raw_body` 为准）。GET/HEAD 携带 body 报错。
 - `query` 对象追加到 URL；数组展开为重复参数，对象序列化为 JSON 字符串。
 - `timeout_seconds` 默认 30；0 表示不额外计时（只受运行器节点超时/取消信号约束）。超时、取消、网络错误抛错。
+- `max_response_bytes` 默认 10,000,000（10MB），可设 1–500,000,000；`Content-Length` 超限或流式读取累计超限会立即中止响应并抛出清晰错误，错误信息不包含 URL、响应内容或密钥。
 - `expect_status` 支持整数、整数数组，或字符串（`"404"`、`"200-299"`、`"2xx"`、`"200,404"`）。**未配置时不拒绝非 2xx**，照常返回输出；配置后不匹配抛错。
 - 测试通道：`test_method` 默认 `SKIP` 返回预览（不发送请求）；`GET`/`HEAD` 时真实探测（不带 body、不按 `expect_status` 拒绝、返回真实 outputs）；其他值校验报错。预览中的敏感请求头与敏感查询参数显示 `***`，URL userinfo 移除；日志只记录方法/脱敏 URL/状态码/耗时。
 
@@ -185,7 +186,7 @@ EPScheduler 通用节点包（Cordis 插件）。注入 `nodes` 服务，在 `ap
 
 - `path` 必须是执行用户个人资源目录内脚本的逻辑安全相对路径（如 `scripts/job.py`；禁止绝对路径/`..`/反斜杠），运行期经 `(ctx.userAssets ?? ctx.assets).resolve` 解析（测试运行用发起者的个人资源；真实运行用修订发布者的个人资源；提供 `userAssets` 时以个人资源服务为准——个人文件缺失会直接失败，绝不回退旧的全局资产根）。Web 隐藏该路径字段，通过个人文件管理器/上传/选择维护文件；API/CLI 仍使用逻辑相对路径。扩展名必须与 `language` 匹配（见上表）。
 - 实际命令：Python `<python> -u <资产绝对路径> ...args`；JavaScript `<Node.js> <资产绝对路径> ...args`；TypeScript `<Node.js> --experimental-transform-types <资产绝对路径> ...args`（需 Node.js >= 24，支持 enum/namespace 等类型转换；不支持 tsconfig path alias 与 JSX，脚本需为 Node.js 可运行的模块）。通过 `ctx.process.run` 在子进程中运行，不阻塞事件循环；超时/取消终止进程树并抛错。
-- `pass_params_env` 默认 false：不注入业务参数环境变量；仍注入 `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY`、`EPS_CHANNEL`（`test`/`real`）。显式设为 true 时按 `params_env_keys` 白名单注入（留空为兼容旧行为注入全部合法键）：取 `{ ...upstream, ...params }` 中合法键名，写入 `EPS_PARAM_<大写>`（对象 JSON 序列化）；声明的键不存在或大写折叠后重名会明确报错。
+- `pass_params_env` 默认 false：不注入业务参数环境变量；仍注入 `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY`、`EPS_CHANNEL`（`test`/`real`）。显式设为 true 时按 `params_env_keys` 白名单注入（留空为兼容旧行为注入全部合法键，非法标识符与 null/undefined 值静默跳过）：取 `{ ...upstream, ...params }` 中合法键名，写入 `EPS_PARAM_<大写>`（对象 JSON 序列化）；白名单键必须是合法环境变量标识符（字母或下划线开头，仅字母/数字/下划线），声明的键不存在、值为 null/undefined 或大写折叠后重名都会明确报错（非法标识符即使 `pass_params_env=false` 也会在校验与运行时失败）。
 - `parse_stdout_json` 默认 false；开启后取 stdout **最后一个非空行**解析，仅当结果为 JSON 对象（Python dict / JS plain object）时写入 `json`，否则 null。
 - 输出 `{ returncode, stdout, stderr, json }`。真实运行中脚本非零退出码抛错（带语言与 stderr 摘要）；测试 `run` 时非零退出码返回 `ok: false`。
 - 测试通道：`syntax_check` 不执行用户代码——Python 用 `ast.parse`；JavaScript 用 `<runtime> --check <script>`；TypeScript 先用宿主 Node 24 的 `stripTypeScriptTypes(source, { mode: "transform" })` 生成临时 `.mjs`，再 `<runtime> --check <临时文件>`（临时目录用完即清理）。`skip` 只返回预览；`run` 真实运行脚本，`returncode != 0` 时返回 `ok: false`。dryRun 预览包含 `language`、解析后的 `runtime` 命令、`path`、`args`、`test_mode` 等。
@@ -272,7 +273,7 @@ pnpm --filter @epscheduler/plugin-general build
 
 ### general.file_read
 
-用安全相对 `path` 读取个人文件，真实路径越界会拒绝。字段：`path`（必填）、`format`（默认 `text`，可选 `json`、`csv`、`jsonl`）、`csv_delimiter`（单字符且不能是引号/换行/NUL）、`max_bytes`（默认 5,000,000，最大 50,000,000）。输出：text `{ content, size, path }`；json `{ json, size, path }`（忽略 UTF-8 BOM）；csv `{ rows, columns, rowcount, size, path }`（首行非空唯一表头）；jsonl `{ rows, rowcount, size, path }`（每个非空行须为 JSON 对象，错误指出原始物理行号）。
+用安全相对 `path` 读取个人文件，真实路径越界会拒绝。文本按严格 UTF-8 解码：含 NUL 字节的疑似二进制文件或含无效 UTF-8 字节的文件会带路径明确报错，不会静默替换为乱码。字段：`path`（必填）、`format`（默认 `text`，可选 `json`、`csv`、`jsonl`）、`csv_delimiter`（单字符且不能是引号/换行/NUL）、`max_bytes`（默认 5,000,000，最大 50,000,000）。输出：text `{ content, size, path }`；json `{ json, size, path }`（忽略 UTF-8 BOM）；csv `{ rows, columns, rowcount, size, path }`（首行非空唯一表头；拒绝未引号字段中的引号，保留带引号的单列空值并跳过空行）；jsonl `{ rows, rowcount, size, path }`（每个非空行须为 JSON 对象，错误指出原始物理行号）。
 
 ### general.file_write
 
@@ -289,6 +290,6 @@ pnpm --filter @epscheduler/plugin-general build
 ## 安全默认值与凭据
 
 - `general.code` 的测试通道默认 `test_mode=skip`（只预览）；需要执行入口请显式设置 `test_mode=execute`，`check` 仅导入检查入口（模块顶层代码仍会执行）。
-- `general.script` 的 `pass_params_env` 默认 `false`；显式设为 `true` 时可用 `params_env_keys` 白名单注入 `EPS_PARAM_*`，声明的键不存在或大小写折叠重名会报错。
+- `general.script` 的 `pass_params_env` 默认 `false`；显式设为 `true` 时可用 `params_env_keys` 白名单注入 `EPS_PARAM_*`，声明键必须是合法环境变量标识符且值非 null/undefined；声明的键不存在、声明值为 null/undefined 或大小写折叠重名都会报错。
 - `general.http_request` 支持 `auth`（`bearer`/`basic`/`header`/`query`），密钥通过 `ctx.secrets` 引用，不写明文 token；query 认证参数、敏感 query 参数与 URL userinfo 在日志/预览/输出 URL 中脱敏，跨源重定向剥离自定义认证头与 `Authorization`/`Cookie` 头。
 - `general.glue` 的显示名为「字段映射」，不承担多分支 join；表格行变换请用 `general.rows_transform`。

@@ -31,7 +31,7 @@ describe('feishu node pack', () => {
     expect(name).toBe('feishu')
     expect(inject).toEqual(['nodes'])
     expect(PLUGIN_NAME).toBe('@epscheduler/plugin-feishu')
-    expect(PLUGIN_VERSION).toBe('1.2.1')
+    expect(PLUGIN_VERSION).toBe('1.2.2')
     expect(MANIFEST.name).toBe(PLUGIN_NAME)
     expect(MANIFEST.version).toBe(PLUGIN_VERSION)
     expect(MANIFEST.license).toBe('MIT')
@@ -52,7 +52,7 @@ describe('feishu node pack', () => {
   it('uses the feishu category, version, plugin metadata and strict object schemas without lark_app', () => {
     for (const definition of definitions) {
       expect(definition.category, definition.code).toBe('feishu')
-      expect(definition.version, definition.code).toBe('1.2.1')
+      expect(definition.version, definition.code).toBe('1.2.2')
       expect(definition.plugin, definition.code).toEqual({ name: PLUGIN_NAME, version: PLUGIN_VERSION })
       expect(definition.plugin, definition.code).toEqual(PLUGIN_META)
       expect(definition.configSchema.type, definition.code).toBe('object')
@@ -107,7 +107,7 @@ describe('feishu node pack', () => {
         'min_rows',
         'max_rows',
       ],
-      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key', 'output_format'],
+      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'filter_conditions', 'filter_conjunction', 'max_records', 'output_key', 'output_format'],
       'feishu.bitable_write': [
         'rows',
         'app_token',
@@ -144,6 +144,7 @@ describe('feishu node pack', () => {
     // Actionable hints include complete examples and where to find IDs/tokens.
     expect(propsOf('feishu.message').chat_id['x-help']).toContain('oc_')
     expect(propsOf('feishu.bitable_read').filter_formula['x-help']).toContain('CurrentValue.[状态]="进行中"')
+    expect(propsOf('feishu.bitable_read').filter_conditions['x-help']).toContain('field_name')
     expect(propsOf('feishu.bitable_read').app_token['x-help']).toContain('/base/')
     expect(propsOf('feishu.bitable_read').table_id['x-help']).toContain('table=')
     expect(propsOf('feishu.sheets').spreadsheet_token['x-help']).toContain('shtcn')

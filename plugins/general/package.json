@@ -1,6 +1,6 @@
 {
   "name": "@epscheduler/plugin-general",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "EPScheduler general purpose workflow nodes (files, table rows, code/script/command, HTTP, control flow)",
   "license": "MIT",
   "type": "module",

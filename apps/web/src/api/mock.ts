@@ -117,7 +117,7 @@ const EXPORT_PLUGIN = '@acme/eps-plugin-export'
 const WAREHOUSE_PLUGIN = '@acme/eps-plugin-warehouse'
 const QUALITY_PLUGIN = '@acme/eps-plugin-quality'
 const GENERAL_PLUGIN = '@epscheduler/plugin-general'
-const GENERAL_VERSION = '1.2.1'
+const GENERAL_VERSION = '1.2.2'
 
 const SHA_COMMIT_NOTIFY = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 const SHA_COMMIT_METRICS = 'b2c3d4e5f60718293a4b5c6d7e8f9012345678901'
@@ -450,6 +450,15 @@ function buildNodeTypes(): NodeTypeInfo[] {
             'x-help': '超时秒数（默认 30）；0 表示不限时，仅受作业超时约束。',
             default: 30,
           },
+          max_response_bytes: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 500000000,
+            title: '最大响应字节数',
+            description: '响应体读取字节上限（默认 10,000,000，即 10MB，最大 500,000,000）；流式累计超限会中止读取并抛错，错误信息只包含上限与实际字节数，不包含 URL 或密钥',
+            'x-help': '响应体上限，默认 10MB；超限中止并报错。',
+            default: 10000000,
+          },
           expect_status: {
             title: '期望状态码',
             description: '整数、整数数组，或范围字符串（如 "200"、[200,201]、"200-299"、"2xx"）。未配置时不拒绝非 2xx，照常返回由下游判断；配置后不匹配会抛错',
@@ -474,11 +483,11 @@ function buildNodeTypes(): NodeTypeInfo[] {
       outputs: ['status', 'body', 'json', 'url', 'elapsed_ms', 'request_id', 'log_id'],
       docs: `## HTTP 请求（general.http_request）
 
-兼容旧版配置字段：\`method\`、\`url\`（必填）、\`headers\`、\`query\`、\`body\`、\`raw_body\`、\`timeout_seconds\`、\`expect_status\`、\`parse_json\`、\`test_method\`。
+兼容旧版配置字段：\`method\`、\`url\`（必填）、\`headers\`、\`query\`、\`body\`、\`raw_body\`、\`timeout_seconds\`、\`max_response_bytes\`、\`expect_status\`、\`parse_json\`、\`test_method\`。
 
 - \`auth\`：从 \`ctx.secrets\` 引用凭据：\`type=bearer\` 需 \`secret\`；\`basic\` 需 \`username_secret\`/\`password_secret\`；\`header\` 需 \`secret\`（\`header_name\` 默认 \`X-API-Key\`）；\`query\` 需 \`secret\`（\`query_name\` 默认 \`api_key\`）。不要把 token 明文写进 \`headers\`；密钥值不会出现在日志、预览与 \`output.url\`；跨源重定向会剥离认证头与敏感查询参数。
 - 输出总是包含：\`status\`、\`body\`、\`json\`、\`url\`、\`elapsed_ms\`、\`request_id\`、\`log_id\`。
-- \`timeout_seconds\` 默认 30；\`expect_status\` 未配置时不拒绝非 2xx，配置后不匹配抛错。
+- \`timeout_seconds\` 默认 30；\`max_response_bytes\` 默认 10,000,000（10MB），可设 1–500,000,000，超限中止读取并报错；\`expect_status\` 未配置时不拒绝非 2xx，配置后不匹配抛错。
 - 副作用节点（\`sideEffects: true\`）。测试通道：\`test_method\` 默认 \`SKIP\` 只返回预览；\`GET\`/\`HEAD\` 时真实探测。`,
       sideEffects: true,
       available: true,
@@ -628,7 +637,7 @@ function buildNodeTypes(): NodeTypeInfo[] {
             items: { type: 'string' },
             default: [],
             title: '注入的参数键',
-            description: 'pass_params_env=true 时只注入这些参数/上游键（大小写敏感匹配原名）；列表为空时注入全部合法键（兼容旧行为，建议显式列出）',
+            description: 'pass_params_env=true 时只注入这些参数/上游键（大小写敏感匹配原名）；键必须是合法环境变量标识符（字母或下划线开头，仅字母数字下划线）；列表为空时注入全部合法键（兼容旧行为，建议显式列出）',
             'x-help': '只注入这些键到 EPS_PARAM_*；留空则注入全部合法键。',
           },
           timeout_seconds: { type: 'number', minimum: 0, title: '超时秒数', default: 0, description: '大于 0 时作为节点级超时并抛错；0 或不填表示只受运行器节点超时/取消信号约束', 'x-help': '超时秒数；0 表示不限时（沿用作业超时）。' },
@@ -798,7 +807,7 @@ function buildNodeTypes(): NodeTypeInfo[] {
         required: ['path'],
         properties: {
           path: { type: 'string', minLength: 1, title: '文件路径', description: '个人资源目录下的相对文件路径（禁止绝对路径、..、反斜杠）', 'x-help': '个人资源目录下的相对路径，如 reports/data.json。', placeholder: 'reports/data.json' },
-          format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 返回 content；json 返回解析后的 json；csv 返回 rows/columns/rowcount；jsonl 每行一个对象返回 rows/rowcount', 'x-help': 'text / json / csv / jsonl；csv/jsonl 输出标准 rows。' },
+          format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 返回 content（严格 UTF-8，拒绝 NUL 与无效字节）；json 返回解析后的 json；csv 返回 rows/columns/rowcount（拒绝未引号字段引号）；jsonl 每行一个对象返回 rows/rowcount', 'x-help': 'text / json / csv / jsonl；csv/jsonl 输出标准 rows。' },
           csv_delimiter: { type: 'string', default: ',', title: 'CSV 分隔符', description: 'format=csv 时的单字符分隔符，默认逗号', 'x-help': 'CSV 分隔符；默认逗号。' },
           max_bytes: { type: 'integer', minimum: 1, maximum: 50000000, default: 5000000, title: '最大字节数', description: '读取文件大小上限（字节，默认 5,000,000，最大 50,000,000）', 'x-help': '读取大小上限，默认 5MB，最大 50MB。' },
         },

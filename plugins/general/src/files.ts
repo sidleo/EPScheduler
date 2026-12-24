@@ -1,5 +1,6 @@
 import { appendFile, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
+import { TextDecoder } from 'node:util'
 import type { AssetsService, DryRunResult, Issue, NodeDefinition, NodeExecutionContext } from '@epscheduler/sdk'
 import { CATEGORY, NODE_VERSION, PLUGIN_META } from './meta.js'
 import { errorMessage, isPlainObject, isSafeAssetRelativePath } from './util.js'
@@ -36,6 +37,15 @@ async function readFileChecked(assets: AssetsService, relPath: string, maxBytes:
   if (!info.isFile()) throw new Error(`path 不是普通文件: ${relPath}`)
   if (info.size > maxBytes) throw new Error(`文件过大: ${relPath} 大小 ${info.size} 字节，超过 max_bytes ${maxBytes}`)
   return { absolute: real, buffer: await readFile(real) }
+}
+
+function decodeUtf8Strict(buffer: Buffer, relPath: string): string {
+  if (buffer.includes(0)) throw new Error(`文件包含 NUL 字节，疑似二进制文件，无法按 UTF-8 文本读取: ${relPath}`)
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
+  } catch {
+    throw new Error(`文件不是合法的 UTF-8 文本（包含无效字节）: ${relPath}`)
+  }
 }
 
 interface PreparedWrite {
@@ -163,6 +173,7 @@ export function parseCsv(text: string, delimiter = ','): string[][] {
   let field = ''
   let quoted = false
   let rowQuoted = false
+  let fieldStarted = false
   const pushRow = (): void => {
     if (!(row.length === 0 && !rowQuoted && field.trim() === '')) {
       row.push(field)
@@ -171,6 +182,7 @@ export function parseCsv(text: string, delimiter = ','): string[][] {
     row = []
     field = ''
     rowQuoted = false
+    fieldStarted = false
   }
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!
@@ -180,14 +192,21 @@ export function parseCsv(text: string, delimiter = ','): string[][] {
       } else field += ch
       continue
     }
-    if (ch === '"') { quoted = true; rowQuoted = true; continue }
-    if (ch === delimiter) { row.push(field); field = ''; continue }
+    if (ch === '"') {
+      if (fieldStarted) throw new Error('CSV 格式错误：未引号字段中出现引号（引号只能出现在字段开头并成对闭合）')
+      quoted = true
+      rowQuoted = true
+      fieldStarted = true
+      continue
+    }
+    if (ch === delimiter) { row.push(field); field = ''; fieldStarted = false; continue }
     if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i += 1
       pushRow()
       continue
     }
     field += ch
+    fieldStarted = true
   }
   if (quoted) throw new Error('CSV 引号未闭合')
   if (field !== '' || row.length > 0 || rowQuoted) { row.push(field); rows.push(row) }
@@ -241,7 +260,7 @@ const FILE_READ_CONFIG = {
   type: 'object', additionalProperties: false, title: '读取文件配置', required: ['path'],
   properties: {
     path: { type: 'string', minLength: 1, title: '文件路径', description: '个人资源目录下的相对文件路径（禁止绝对路径、..、反斜杠）', 'x-help': '个人资源目录下的相对路径，如 reports/data.json。', placeholder: 'reports/data.json' },
-    format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 返回 content；json 返回解析后的 json；csv 返回 rows/columns/rowcount；jsonl 每行一个对象返回 rows/rowcount', 'x-help': 'text / json / csv / jsonl；csv/jsonl 输出标准 rows。' },
+    format: { type: 'string', enum: ['text', 'json', 'csv', 'jsonl'], default: 'text', title: '格式', description: 'text 返回 content（严格 UTF-8，拒绝 NUL 与无效字节）；json 返回解析后的 json；csv 返回 rows/columns/rowcount（拒绝未引号字段引号）；jsonl 每行一个对象返回 rows/rowcount', 'x-help': 'text / json / csv / jsonl；csv/jsonl 输出标准 rows。' },
     csv_delimiter: { type: 'string', default: ',', title: 'CSV 分隔符', description: 'format=csv 时的单字符分隔符，默认逗号', 'x-help': 'CSV 分隔符；默认逗号。' },
     max_bytes: { type: 'integer', minimum: 1, maximum: 50000000, default: 5000000, title: '最大字节数', description: '读取文件大小上限（字节，默认 5,000,000，最大 50,000,000）', 'x-help': '读取大小上限，默认 5MB，最大 50MB。' },
   },
@@ -341,7 +360,7 @@ export const fileReadNode: NodeDefinition<any, any> = {
     return ['content', 'size', 'path']
   },
   configSchema: FILE_READ_CONFIG,
-  docs: ['## 读取文件（general.file_read）', '', '- 路径限定在当前执行用户的个人资源目录内（`ctx.userAssets` 优先）；读取前校验真实路径仍在根目录内，不跟随指向目录外的符号链接。', '- `format=text`：输出 `{ content, size, path }`；`json`：输出 `{ json, size, path }`（需合法 JSON，UTF-8 BOM 会忽略）；`csv`：首行为表头，输出 `{ rows: 对象数组, columns, rowcount, size, path }`；`jsonl`：每个非空行一个 JSON 对象，输出 `{ rows, rowcount, size, path }`。', '- `format=csv` 的表头不能为空或重复；`jsonl` 每行必须是对象；解析失败的错误信息指出原始物理行号。', '- `max_bytes` 默认 5,000,000，超出前拒绝读取；`csv_delimiter` 必须是单个字符，不能是引号、换行或 NUL。', '- 纯读取节点（`sideEffects: false`）：测试通道同样执行读取。'].join('\n'),
+  docs: ['## 读取文件（general.file_read）', '', '- 路径限定在当前执行用户的个人资源目录内（`ctx.userAssets` 优先）；读取前校验真实路径仍在根目录内，不跟随指向目录外的符号链接。', '- 文本按严格 UTF-8 解码：包含 NUL 字节的疑似二进制文件、或含无效 UTF-8 字节的文件都会直接报错并指出路径，不会静默替换为乱码。', '- `format=text`：输出 `{ content, size, path }`；`json`：输出 `{ json, size, path }`（需合法 JSON，UTF-8 BOM 会忽略）；`csv`：首行为表头，输出 `{ rows: 对象数组, columns, rowcount, size, path }`；`jsonl`：每个非空行一个 JSON 对象，输出 `{ rows, rowcount, size, path }`。', '- `format=csv` 的表头不能为空或重复，未引号字段中出现引号会报错；`jsonl` 每行必须是对象；解析失败的错误信息指出原始物理行号。', '- `max_bytes` 默认 5,000,000，超出前拒绝读取；`csv_delimiter` 必须是单个字符，不能是引号、换行或 NUL。', '- 纯读取节点（`sideEffects: false`）：测试通道同样执行读取。'].join('\n'),
   validate(config: any) {
     const issues: Issue[] = []
     const push = (message: string, field?: string): void => { issues.push({ level: 'error', code: 'invalid-file-read-config', message, nodeKey: 'general.file_read', scope: 'node', ...(field ? { field } : {}) } as Issue) }
@@ -360,8 +379,8 @@ export const fileReadNode: NodeDefinition<any, any> = {
       throw new Error('max_bytes 必须是 1–50000000 的整数')
     }
     const maxBytes = typeof config.max_bytes === 'number' ? config.max_bytes : 5_000_000
-    const { buffer, absolute } = await readFileChecked(assetScope(ctx), config.path, maxBytes)
-    const rawText = buffer.toString('utf8')
+    const { buffer } = await readFileChecked(assetScope(ctx), config.path, maxBytes)
+    const rawText = decodeUtf8Strict(buffer, config.path)
     const text = rawText.replace(/^\uFEFF/, '')
     const size = buffer.length
     const base = { path: config.path, size }

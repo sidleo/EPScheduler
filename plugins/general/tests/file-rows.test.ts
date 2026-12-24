@@ -140,6 +140,27 @@ describe('general file nodes', () => {
     expect((await read.execute({ config: { path: 'one.csv', format: 'csv' }, params: {}, variables: {} }, runCtx)).rows).toEqual([{ name: '' }, { name: 'a' }])
     await expect(read.execute({ config: { path: 'one.csv', format: 'csv', csv_delimiter: '"' }, params: {}, variables: {} }, runCtx)).rejects.toThrow('csv_delimiter')
   })
+
+  it('rejects binary NUL and invalid UTF-8 and enforces strict CSV quote/empty boundaries', async () => {
+    const a = assets()
+    const read = definitionOf('general.file_read') as any
+    const runCtx = ctx(a)
+    writeFileSync(join(a.root, 'nul.bin'), Buffer.from('abc\u0000def'))
+    await expect(read.execute({ config: { path: 'nul.bin', format: 'text' }, params: {}, variables: {} }, runCtx)).rejects.toThrow('NUL')
+    writeFileSync(join(a.root, 'invalid.bin'), Buffer.from([0xff, 0xfe, 0xfd]))
+    await expect(read.execute({ config: { path: 'invalid.bin', format: 'text' }, params: {}, variables: {} }, runCtx)).rejects.toThrow('UTF-8')
+    writeFileSync(join(a.root, 'zh.txt'), '中文内容')
+    expect((await read.execute({ config: { path: 'zh.txt', format: 'text' }, params: {}, variables: {} }, runCtx)).content).toBe('中文内容')
+
+    writeFileSync(join(a.root, 'bad-quote.csv'), 'a,b\n1,2"3\n')
+    await expect(read.execute({ config: { path: 'bad-quote.csv', format: 'csv' }, params: {}, variables: {} }, runCtx)).rejects.toThrow('未引号字段中出现引号')
+    writeFileSync(join(a.root, 'bad-header.csv'), 'a"b,c\n1,2\n')
+    await expect(read.execute({ config: { path: 'bad-header.csv', format: 'csv' }, params: {}, variables: {} }, runCtx)).rejects.toThrow('未引号字段中出现引号')
+    writeFileSync(join(a.root, 'single.csv'), 'name\n\n""\n" "\n"a"')
+    const single = await read.execute({ config: { path: 'single.csv', format: 'csv' }, params: {}, variables: {} }, runCtx)
+    expect(single.rows).toEqual([{ name: '' }, { name: ' ' }, { name: 'a' }])
+    expect(single.rowcount).toBe(3)
+  })
 })
 
 describe('general.rows_transform', () => {

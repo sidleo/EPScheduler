@@ -281,6 +281,8 @@ describe('general.glue', () => {
     expect(castValue('bool', '0')).toBe(false)
     expect(castValue('bool', 'false')).toBe(false)
     expect(castValue('bool', '')).toBe(false)
+    expect(castValue('bool', ' TRUE ')).toBe(true)
+    expect(() => castValue('bool', 'maybe')).toThrow('cast bool')
     expect(castValue('json', '{"a":1}')).toEqual({ a: 1 })
     expect(() => castValue('int', 'abc')).toThrow()
     expect(() => castValue('json', '{bad')).toThrow()

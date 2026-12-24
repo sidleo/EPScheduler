@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Generic Feishu nodes plugin for EPScheduler. It injects the `nodes` service and registers 4 nodes in `apply(ctx)` via `ctx.effect(() => ctx.nodes.register(definition))`; unloading the plugin fiber removes them all. It is written in TypeScript for Node.js 24, uses the built-in `fetch` directly against the Feishu OpenAPI, has zero runtime dependencies, and does not depend on any third-party Feishu SDK, Python runtime or external checkout.
 
-- Package: `@epscheduler/plugin-feishu`, version `1.2.1`, license MIT
+- Package: `@epscheduler/plugin-feishu`, version `1.2.2`, license MIT
 - Manifest: `engines.epscheduler: ">=1.0.0 <2"`, `epscheduler.apiVersion: 1`, `permissions: ["network","host-environment"]` (install disclosure labels only, not a sandbox)
 - Static node catalog (identical to runtime registrations):
 
@@ -15,7 +15,7 @@ Generic Feishu nodes plugin for EPScheduler. It injects the `nodes` service and 
 | `feishu.bitable_read` | 读取飞书多维表格 (Read Feishu Bitable) | false | `[output_key]`, `record_count`, `[output_key]_count`, `rows_affected`; table mode adds `columns`, `rowcount` |
 | `feishu.bitable_write` | 写入飞书多维表格 (Write Feishu Bitable) | true | `written_count`, `deleted_count`, `rows_affected`, `table_id`, `app_token`, `write_mode` |
 
-Every node definition carries `plugin: { name: "@epscheduler/plugin-feishu", version: "1.2.1" }`; every `configSchema` is a top-level `type: "object"` with `additionalProperties: false`. Node configurations contain no `lark_app` or credential fields.
+Every node definition carries `plugin: { name: "@epscheduler/plugin-feishu", version: "1.2.2" }`; every `configSchema` is a top-level `type: "object"` with `additionalProperties: false`. Node configurations contain no `lark_app` or credential fields.
 
 ## Install, build and test
 
@@ -25,11 +25,11 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # Pack an offline bundle (release directory: eps-plugins.json + tarball)
-node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.1 --clean
+node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
 node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 ```
 
-The packing commands require `packages/plugin-kit` to be built first (`pnpm --filter @epscheduler/plugin-kit build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.2.1.tgz`, which can be installed through the offline-bundle flow.
+The packing commands require `packages/plugin-kit` to be built first (`pnpm --filter @epscheduler/plugin-kit build`). The generated `/tmp/eps-feishu-release/` directory contains `eps-plugins.json` and `epscheduler-plugin-feishu-1.2.2.tgz`, which can be installed through the offline-bundle flow.
 
 ## Environment variables
 
@@ -44,6 +44,7 @@ Credentials are read from the server process environment at execution time; they
 - If `EPS_FEISHU_APP_ID` or `EPS_FEISHU_APP_SECRET` is missing, execution fails with a clear "missing Feishu app credentials" error.
 - `tenant_access_token` is fetched from `POST /open-apis/auth/v3/tenant_access_token/internal` and cached in-process per app (`baseUrl` + App ID + secret hash); it refreshes 60 seconds before expiry with a 1-second minimum TTL. `clearTokenCache()` is exported for tests.
 - All HTTP requests use the built-in `fetch` with a 30-second timeout, cancellation via `ctx.signal`, non-2xx rejection and non-zero envelope `code` rejection. Error messages include API name, HTTP status (when applicable), `code`, `msg` and `log_id`, and never include the app secret or access token.
+- Safe retries: HTTP 429 honors `Retry-After` and retries at most twice (also for POST, since rate limiting rejects the request before execution); HTTP 401 or envelope code `99991663` invalidates the cached token, fetches a fresh token and retries once (also for POST); 5xx/408/timeout/network failures are retried at most twice only for idempotent requests — `GET`, the read-only `records/search` POST and sheet AI `invoke_read` — plus token acquisition; non-idempotent POSTs (`batch_create`, `batch_delete`, message send, sheet writes) are never retried on those transient failures. The shared inflight token request has its own timeout and each caller waits with its own signal, so one caller cancelling does not cancel another.
 - `general`/other plugins are not required.
 
 ## Nodes
@@ -113,16 +114,18 @@ Reads records from a Feishu Bitable (multi-dimensional table) with optional filt
 | `app_token` | string (required) | — | Bitable `app_token` (`bascn...`) |
 | `table_id` | string (required) | — | Table `table_id` (`tbl...`) |
 | `field_names` | string[] | `[]` | Only read these fields; empty means all fields |
-| `filter_formula` | string | `""` | Feishu filter formula (e.g. `CurrentValue.[状态]="启用"`); empty means no filter |
+| `filter_conditions` | object[] | `[]` | Official `filter.conditions`: `[{ field_name, operator, value }]`; operators `is`/`isNot`/`contains`/`doesNotContain`/`isEmpty`/`isNotEmpty`/`isGreater`/`isGreaterEqual`/`isLess`/`isLessEqual`; `value` is normalized to `string[]` (numbers/booleans converted to strings; `isEmpty`/`isNotEmpty` become `[]`) |
+| `filter_conjunction` | `and` / `or` | `and` | Official `filter.conjunction` joining `filter_conditions` |
+| `filter_formula` | string | `""` | Legacy `CurrentValue.[状态]="启用"` formula parsed into official `filter.conditions` (`= == != <> > >= < <=`, `.contains("...")`, single `AND`/`OR`, `AND(...)`/`OR(...)`, string/number/boolean/`TODAY()`/`YESTERDAY()`/`TOMORROW()`); cannot be combined with non-empty `filter_conditions`; mixed/nested AND/OR or unsupported syntax fails validation |
 | `max_records` | integer 1–100000 | `5000` | Maximum number of records to read |
 | `output_key` | string | `records` | Output key for the records array (`rows` default in table mode); reserved keys `record_count`, `rows_affected` (and `columns`, `rowcount` in table mode) are rejected |
 | `output_format` | `records` / `table` | `records` | `records`: raw `{ record_id, fields }` array; `table`: flat `fields` objects in `[output_key]` plus `columns` union and `rowcount` |
 
 - Output: `{ [output_key]: records, record_count, [output_key]_count, rows_affected }`; `record_count`, `<output_key>_count` and `rows_affected` all equal the number of records read. Each record is `{ record_id, fields }` with the raw `fields` object; v1 has no `output_ref` and returns at most `max_records` records directly. With `output_format=table`, `[output_key]` is an array of flat `fields` objects, `columns` is the union of field names in first-seen order, and `rowcount` equals the number of rows; these rows can be passed directly to `feishu.bitable_write`.
-- Request: `POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`; query includes `page_size = min(500, max_records - alreadyRead)` and, on later pages, `page_token`; body contains `field_names` (when non-empty) and/or `filter: { conjunction: "and", conditions: [{ formula }] }` (when `filter_formula` is non-empty).
-- Pagination: reads `data.items`, `data.has_more`, `data.page_token` until `max_records` is reached or there is no next page (`has_more=false`, missing token, or a repeated token).
+- Request: `POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`; query includes `page_size = min(500, max_records - alreadyRead)` and, on later pages, `page_token`; body contains `field_names` (when non-empty) and/or `filter: { conjunction: "and"|"or", conditions: [{ field_name, operator, value: string[] }] }` (when conditions are configured). **Official contract basis**: Feishu's [Query Records](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search) request body and [Record Filter Parameter Guide](https://open.feishu.cn/document/docs/bitable-v1/app-table-record/record-filter-guide) define `filter` as `conjunction` plus `conditions[]` of `{field_name, operator, value}`; the legacy formula syntax is not an OpenAPI condition field, so `filter_formula` is parsed into this structure instead of sending `{formula}`.
+- Pagination: reads `data.items`, `data.has_more`, `data.page_token` until `max_records` is reached or there is no next page (`has_more=false`, missing token, a repeated token, or an empty `items` page even when `has_more` is true).
 - Test channel: pure read node (`sideEffects: false`), so both test and real channels perform the real read (credentials and network required) and return the same output.
-- **Limits**: read-only (no writes/updates); a single `filter_formula` only; attachment/formula field values are returned as-is.
+- **Limits**: read-only (no writes/updates); one flat `conjunction + conditions` filter (official one-level `children` nesting is not exposed); whether formula/lookup fields can be filtered follows Feishu API limits; attachment/formula field values are returned as-is.
 
 ### feishu.bitable_write
 

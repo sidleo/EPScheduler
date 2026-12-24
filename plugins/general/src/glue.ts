@@ -50,7 +50,7 @@ export function castValue(type: string, value: unknown): unknown {
         const text = value.trim().toLowerCase()
         if (TRUE_STRINGS.has(text)) return true
         if (FALSE_STRINGS.has(text)) return false
-        return Boolean(value)
+        throw new Error(`cast bool 失败: ${JSON.stringify(value)}（仅支持 true/false/1/0/yes/no/y/n/是/否/on/off/空串）`)
       }
       return Boolean(value)
     }
@@ -119,7 +119,7 @@ export const glueNode: NodeDefinition<GlueConfig, Record<string, unknown>> = {
         type: 'object',
         additionalProperties: { type: 'string' },
         title: '类型转换',
-        description: '{ 输出键: int|float|str|bool|json }：对当前输出（或 scope）中该键的值做转换，转换失败会抛错',
+        description: '{ 输出键: int|float|str|bool|json }：对当前输出（或 scope）中该键的值做转换，转换失败会抛错；bool 字符串仅接受 true/false/1/0/yes/no/y/n/是/否/on/off/空串（忽略大小写与首尾空白），其他字符串报错',
         'x-help': '字段类型转换：可选 int、float、str、bool、json。',
       },
       keep_only: {
@@ -140,7 +140,7 @@ export const glueNode: NodeDefinition<GlueConfig, Record<string, unknown>> = {
     '1. 以原 scope 的浅拷贝作为输出。',
     '2. `rename: { 新键: 旧键 }`：取当前输出（或 scope）中旧键的值写入新键，原键仍保留（可用 `keep_only` 过滤）。',
     '3. `extract: { 输出键: 点路径 }`：从 scope 按点路径取值（`params.x`、`A._result.rows`、`A.data.items.0.name`）；若原 scope 已有同名键则保留 scope 中的值（scope 覆盖 extract 同名键）；路径不存在时输出 null。',
-    '4. `cast: { 输出键: 类型 }`：支持 `int`（截断取整）、`float`、`str`、`bool`（"true/1/yes/y/是/on" 为真，"false/0/no/n/否/off/空串" 为假）、`json`（字符串解析为 JSON）；null/undefined 的 int/float 保持 null，转换失败抛错。',
+    '4. `cast: { 输出键: 类型 }`：支持 `int`（截断取整）、`float`、`str`、`bool`（"true/1/yes/y/是/on" 为真，"false/0/no/n/否/off/空串" 为假，其他字符串直接报错）、`json`（字符串解析为 JSON）；null/undefined 的 int/float 保持 null，转换失败抛错。',
     '5. `template: { 输出键: 模板 }`：用 scope 渲染 `${...}` 模板（如 `"${params.env}-${A._result.id}"`）；非字符串值原样写入。',
     '6. `keep_only: [键...]`：最后按白名单过滤输出。',
     '',

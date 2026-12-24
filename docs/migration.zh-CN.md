@@ -66,9 +66,9 @@ v1 图校验器检查类型、schema、变量来源、
 相应的提供者校验才会运行。迁移过程中请比对校验结果，并把缺失的
 提供者级规则迁入私有插件。
 
-## 1.2.1 行为变化
+## 1.2.2 行为变化
 
-升级到 `@epscheduler/plugin-general` 1.2.1 会改变两项安全默认值。切换前请检查
+升级到 `@epscheduler/plugin-general` 1.2.2 会改变两项安全默认值。切换前请检查
 依赖旧行为的作业：
 
 - `general.code` 的测试通道现在默认 `test_mode=skip`（只预览，不执行入口函数）。
@@ -81,18 +81,23 @@ v1 图校验器检查类型、schema、变量来源、
   的旧行为）；声明的键不存在或大小写折叠后重名会校验失败，不再静默跳过。
   `EPS_JOB_CODE`、`EPS_RUN_SEQ`、`EPS_NODE_KEY` 与 `EPS_CHANNEL` 始终注入。
 
-`@epscheduler/plugin-general` 1.2.1 还新增六个节点（`general.file_list`、
+`@epscheduler/plugin-general` 1.2.2 还新增六个节点（`general.file_list`、
 `general.file_read`、`general.file_write`、`general.rows_transform`、
 `general.job_call`、`general.foreach`），并把 `general.glue` 的展示名改为
 「字段映射」。`general.job_call`/`general.foreach` 需要服务端提供 `subjobs`
 运行时能力；旧服务端会以清晰错误失败。内置 general 插件不能作为外部包安装或替换
 （`plugin.builtin_name_reserved`），因此这些节点需要配套的服务端版本。
 `general.http_request` 支持通过 `ctx.secrets`（`EPS_SECRET_<NAME>`）解析的
-`auth`（`bearer`/`basic`/`header`/`query`），不要把明文令牌写进请求头。
+`auth`（`bearer`/`basic`/`header`/`query`），不要把明文令牌写进请求头；
+`max_response_bytes`（默认 10,000,000，最大 500,000,000）会在 Content-Length
+或流式读取超过上限时中止响应并报错，而不是继续缓冲。
 
-`@epscheduler/plugin-feishu` 1.2.1 新增 `feishu.bitable_write`（支持全量/增量写入、
+`@epscheduler/plugin-feishu` 1.2.2 新增 `feishu.bitable_write`（支持全量/增量写入、
 行数断言、每批 500 条，以及只预览的测试通道），并为 `feishu.sheets` 与
-`feishu.bitable_read` 增加表格对象输出格式。`feishu.bitable_write` 在读取或修改目标表
+`feishu.bitable_read` 增加表格对象输出格式。`feishu.bitable_read` 还支持官方结构化
+`filter_conditions`（`[{field_name, operator, value}]`）配合 `filter_conjunction`
+（`and`/`or`，默认 `and`）；非空 `filter_conditions` 与旧版 `filter_formula` 互斥。
+`feishu.bitable_write` 在读取或修改目标表
 前拒绝非对象行、full 模式空 `rows`（除非显式 `allow_empty=true` 或 `expect_rows=0`）
 以及 incremental 模式更新键缺失/为空的行（校验、测试预览与真实运行一致）。
 

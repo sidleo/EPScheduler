@@ -719,6 +719,7 @@ async function searchRecords(appToken: string, tableId: string, signal: AbortSig
       query,
       body: {},
       signal,
+      idempotent: true,
     })
     const data = isPlainObject(response.data) ? response.data : {}
     const items = Array.isArray(data.items) ? data.items : []
@@ -729,6 +730,7 @@ async function searchRecords(appToken: string, tableId: string, signal: AbortSig
         fields: isPlainObject(item.fields) ? item.fields : {},
       })
     }
+    if (items.length === 0) break
     const nextToken = typeof data.page_token === 'string' ? data.page_token : ''
     if (data.has_more !== true || nextToken === '' || nextToken === pageToken || seenTokens.has(nextToken)) break
     seenTokens.add(nextToken)

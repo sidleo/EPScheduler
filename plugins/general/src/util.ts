@@ -2,6 +2,8 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
 import type { AssetsService, NodeExecutionContext, ProcessService } from '@epscheduler/sdk'
 
+export const ENV_KEY_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
 export function hasOwn(value: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key)
 }
@@ -203,17 +205,23 @@ export function scriptEnv(
     EPS_CHANNEL: ctx.mode,
     ...(extra ?? {}),
   }
+  const allow = Array.isArray(paramsEnvKeys) && paramsEnvKeys.length > 0 ? [...new Set(paramsEnvKeys)] : undefined
+  if (allow) {
+    const invalid = allow.filter((key) => typeof key !== 'string' || !ENV_KEY_IDENTIFIER_RE.test(key))
+    if (invalid.length > 0) throw new Error(`params_env_keys 含非法环境变量标识符: ${invalid.join(', ')}`)
+  }
   if (passParamsEnv) {
     const merged: Record<string, unknown> = { ...(upstream ?? {}), ...(params ?? {}) }
-    const allow = Array.isArray(paramsEnvKeys) && paramsEnvKeys.length > 0 ? [...new Set(paramsEnvKeys)] : undefined
     if (allow) {
       const missing = allow.filter((key) => !Object.prototype.hasOwnProperty.call(merged, key))
       if (missing.length > 0) throw new Error(`params_env_keys 声明了不存在的参数键: ${missing.join(', ')}`)
+      const nullKeys = allow.filter((key) => merged[key] === undefined || merged[key] === null)
+      if (nullKeys.length > 0) throw new Error(`params_env_keys 声明的参数键值为 null/undefined: ${nullKeys.join(', ')}`)
     }
     const emitted = new Map<string, string>()
     for (const [key, value] of Object.entries(merged)) {
       if (allow && !allow.includes(key)) continue
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+      if (!ENV_KEY_IDENTIFIER_RE.test(key)) continue
       if (value === undefined || value === null) continue
       const envName = `EPS_PARAM_${key.toUpperCase()}`
       const previous = emitted.get(envName)

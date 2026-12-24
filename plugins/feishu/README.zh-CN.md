@@ -4,7 +4,7 @@
 
 EPScheduler 的通用飞书节点插件。注入 `nodes` 服务，在 `apply(ctx)` 中通过 `ctx.effect(() => ctx.nodes.register(definition))` 注册 4 个节点；卸载插件 fiber 时全部注销。使用 TypeScript 面向 Node.js 24 编写，直接使用内置 `fetch` 调用飞书开放平台接口，零运行时依赖，不依赖任何第三方飞书 SDK、Python 运行时或外部 checkout。
 
-- 包名：`@epscheduler/plugin-feishu`，版本 `1.2.1`，许可证 MIT
+- 包名：`@epscheduler/plugin-feishu`，版本 `1.2.2`，许可证 MIT
 - 清单：`engines.epscheduler: ">=1.0.0 <2"`、`epscheduler.apiVersion: 1`、`permissions: ["network","host-environment"]`（仅安装披露标签，不是沙箱）
 - 静态节点目录（与运行时注册完全一致）：
 
@@ -15,7 +15,7 @@ EPScheduler 的通用飞书节点插件。注入 `nodes` 服务，在 `apply(ctx
 | `feishu.bitable_read` | 读取飞书多维表格 | false | `[output_key]`, `record_count`, `[output_key]_count`, `rows_affected`；table 模式另含 `columns`, `rowcount` |
 | `feishu.bitable_write` | 写入飞书多维表格 | true | `written_count`, `deleted_count`, `rows_affected`, `table_id`, `app_token`, `write_mode` |
 
-每个节点定义都带 `plugin: { name: "@epscheduler/plugin-feishu", version: "1.2.1" }`；每个 `configSchema` 顶层均为 `type: "object"` 且 `additionalProperties: false`。节点配置中不含 `lark_app` 或任何凭据字段。
+每个节点定义都带 `plugin: { name: "@epscheduler/plugin-feishu", version: "1.2.2" }`；每个 `configSchema` 顶层均为 `type: "object"` 且 `additionalProperties: false`。节点配置中不含 `lark_app` 或任何凭据字段。
 
 ## 安装、构建与测试
 
@@ -25,11 +25,11 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # 打包离线 bundle（发布目录：eps-plugins.json + tarball）
-node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.1 --clean
+node packages/plugin-kit/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
 node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 ```
 
-打包命令需要先构建 `packages/plugin-kit`（`pnpm --filter @epscheduler/plugin-kit build`）。生成的 `/tmp/eps-feishu-release/` 目录包含 `eps-plugins.json` 与 `epscheduler-plugin-feishu-1.2.1.tgz`，可通过离线 bundle 流程安装。
+打包命令需要先构建 `packages/plugin-kit`（`pnpm --filter @epscheduler/plugin-kit build`）。生成的 `/tmp/eps-feishu-release/` 目录包含 `eps-plugins.json` 与 `epscheduler-plugin-feishu-1.2.2.tgz`，可通过离线 bundle 流程安装。
 
 ## 环境变量
 
@@ -44,6 +44,7 @@ node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 - 缺少 `EPS_FEISHU_APP_ID` 或 `EPS_FEISHU_APP_SECRET` 时执行会报清晰的「缺少飞书应用凭据」错误。
 - `tenant_access_token` 通过 `POST /open-apis/auth/v3/tenant_access_token/internal` 获取，进程内按应用缓存（`baseUrl` + App ID + secret 哈希）；有效期提前 60 秒刷新，最小 1 秒。导出 `clearTokenCache()` 供测试使用。
 - 所有 HTTP 请求使用内置 `fetch`，30 秒超时，支持 `ctx.signal` 取消，非 2xx 响应与响应 `code != 0` 都会报错。错误信息包含 API 名、HTTP 状态（如适用）、`code`、`msg` 与 `log_id`，不包含 app secret 或 access token。
+- 安全重试：HTTP 429 遵守 `Retry-After` 且最多重试 2 次（POST 也重试，因为限流在请求执行前拒绝）；HTTP 401 或响应 `code=99991663` 会失效缓存 token、重新获取 token 后重试 1 次（POST 同样适用）；5xx/408/超时/网络失败最多重试 2 次，且只针对幂等请求——`GET`、只读的 `records/search` POST 与表格 AI `invoke_read`——以及 token 获取；非幂等 POST（`batch_create`、`batch_delete`、发消息、表格写入）不会因这些瞬时错误自动重试。共享的 inflight token 请求使用独立超时，各调用方用自己的 signal 等待，一个调用方取消不会取消其他调用方。
 - 不需要 `general` 或其他插件。
 
 ## 节点
@@ -113,16 +114,18 @@ node packages/plugin-kit/dist/cli.js index /tmp/eps-feishu-release
 | `app_token` | string（必填） | — | 多维表格 `app_token`（`bascn...`） |
 | `table_id` | string（必填） | — | 数据表 `table_id`（`tbl...`） |
 | `field_names` | string[] | `[]` | 只读取这些字段；为空表示全部字段 |
-| `filter_formula` | string | `""` | 飞书筛选公式（如 `CurrentValue.[状态]="启用"`）；为空不传筛选 |
+| `filter_conditions` | object[] | `[]` | 官方 `filter.conditions`：`[{ field_name, operator, value }]`；operator 支持 `is`/`isNot`/`contains`/`doesNotContain`/`isEmpty`/`isNotEmpty`/`isGreater`/`isGreaterEqual`/`isLess`/`isLessEqual`；`value` 归一化为 `string[]`（数字/布尔转字符串；`isEmpty`/`isNotEmpty` 归一化为 `[]`） |
+| `filter_conjunction` | `and` / `or` | `and` | 连接 `filter_conditions` 的官方 `filter.conjunction` |
+| `filter_formula` | string | `""` | 兼容旧版 `CurrentValue.[状态]="启用"` 公式，会解析为官方 `filter.conditions`（支持 `= == != <> > >= < <=`、`.contains("...")`、单一 `AND`/`OR`、`AND(...)`/`OR(...)`、字符串/数字/布尔/`TODAY()`/`YESTERDAY()`/`TOMORROW()`）；不能与非空 `filter_conditions` 同时使用；混用/嵌套 AND/OR 或无法解析时校验报错 |
 | `max_records` | 整数 1–100000 | `5000` | 最多读取的记录数 |
 | `output_key` | string | `records` | 记录数组的输出键名（table 模式默认 `rows`）；保留键 `record_count`、`rows_affected`（table 模式另含 `columns`、`rowcount`）会被拒绝 |
 | `output_format` | `records` / `table` | `records` | `records`：原始 `{ record_id, fields }` 数组；`table`：`[output_key]` 为扁平 `fields` 对象数组，并输出列名并集 `columns` 与 `rowcount` |
 
 - 输出：`{ [output_key]: records, record_count, [output_key]_count, rows_affected }`；`record_count`、`<output_key>_count`、`rows_affected` 都等于读取到的记录数。记录元素为 `{ record_id, fields }`，`fields` 为飞书返回的原始字段对象；v1 没有 `output_ref`，直接返回最多 `max_records` 条记录。`output_format=table` 时 `[output_key]` 为扁平 `fields` 对象数组、`columns` 为按首次出现顺序的字段名并集、`rowcount` 等于行数；这些行可直接传给 `feishu.bitable_write`。
-- 请求：`POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`；query 包含 `page_size = min(500, max_records - alreadyRead)`，后续页带 `page_token`；body 在非空时包含 `field_names` 与 `filter: { conjunction: "and", conditions: [{ formula }] }`。
-- 分页：读取 `data.items`、`data.has_more`、`data.page_token`，循环直到达到 `max_records` 或无下一页（`has_more=false`、无 token 或 token 重复）。
+- 请求：`POST /open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search`；query 包含 `page_size = min(500, max_records - alreadyRead)`，后续页带 `page_token`；body 在非空时包含 `field_names` 与 `filter: { conjunction: "and"|"or", conditions: [{ field_name, operator, value: string[] }] }`。**官方契约依据**：飞书[查询记录](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search)请求体与[记录筛选参数填写说明](https://open.feishu.cn/document/docs/bitable-v1/app-table-record/record-filter-guide)定义 `filter` 为 `conjunction` + `conditions[]`（元素为 `{field_name, operator, value}`）；旧公式语法不是 OpenAPI 条件字段，因此 `filter_formula` 会先解析成该结构，不再发送 `{formula}`。
+- 分页：读取 `data.items`、`data.has_more`、`data.page_token`，循环直到达到 `max_records` 或无下一页（`has_more=false`、无 token、token 重复，或 `items` 为空页时即使 `has_more=true` 也停止）。
 - 测试通道：纯读取节点（`sideEffects: false`），测试通道与真实通道都正常执行读取（需要凭据并访问网络），返回相同输出。
-- **限制**：仅支持读取（不支持写入/更新）；筛选只支持单个 `filter_formula`；附件/公式字段值按原样返回。
+- **限制**：仅支持读取（不支持写入/更新）；筛选为单层 `conjunction + conditions`（未暴露官方 filter 的一层 `children` 嵌套）；公式/查找引用字段能否作为筛选条件取决于飞书接口限制；附件/公式字段值按原样返回。
 
 ### feishu.bitable_write（写入飞书多维表格）
 

@@ -185,15 +185,21 @@ A generic Feishu integration plugin lives in `plugins/feishu`
 with `EPS_FEISHU_APP_ID` and `EPS_FEISHU_APP_SECRET`. `feishu.bitable_write` writes an upstream object array; full mode rejects an empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental mode rejects rows with missing/empty update keys, before reading or modifying the target table. Its test channel runs the same local checks and only previews. See
 [plugins/feishu/README.md](plugins/feishu/README.md) for setup and node
 details.
+`feishu.bitable_read` supports the official structured `filter_conditions`
+(`[{field_name, operator, value}]`) joined by `filter_conjunction`
+(`and`/`or`, default `and`), as well as the legacy `filter_formula` (mutually
+exclusive with non-empty structured conditions) and `output_format: records|table`.
 
-The built-in general node pack in `plugins/general` (`@epscheduler/plugin-general` 1.2.1)
+The built-in general node pack in `plugins/general` (`@epscheduler/plugin-general` 1.2.2)
 provides thirteen nodes: no-op, condition, field mapping (`general.glue`), HTTP request,
 code, script, command, personal file list/read/write, table row transforms, and
 synchronous sub-job `job_call`/`foreach` nodes. `general.code` previews by default in
 the test channel (`test_mode=skip`); `general.script` injects `EPS_PARAM_*` variables
 only when `pass_params_env=true`, optionally restricted by `params_env_keys`.
 `general.http_request` supports secret-backed `auth` (`bearer`/`basic`/`header`/`query`)
-resolved through `ctx.secrets`, never plaintext tokens in headers. See
+resolved through `ctx.secrets`, never plaintext tokens in headers, and bounds
+response bodies with `max_response_bytes` (default 10,000,000, max 500,000,000;
+requests whose Content-Length or streamed body exceeds the limit abort with an error). See
 [plugins/general/README.md](plugins/general/README.md) for node details.
 
 The Web **Plugins** page (admin-only; direct access by other roles shows the
@@ -356,9 +362,9 @@ typically at most 60 characters rather than a paragraph, and is shown next to
 the field label as an info icon with a Tooltip on hover/focus; optional short
 `placeholder` text provides inline examples, while required markers,
 validation errors and loading states stay inline. The thirteen general nodes
-provide 98 runtime `x-help` entries (96 definitions; shared language/runtime hints
-counted on both code and script), and `@epscheduler/plugin-feishu` 1.2.1 provides
-39 `x-help` entries across its four nodes, while full
+provide 99 runtime `x-help` entries (97 definitions; shared language/runtime hints
+counted on both code and script), and `@epscheduler/plugin-feishu` 1.2.2 provides
+41 `x-help` entries across its four nodes, while full
 `description` text is preserved for agents. Account-settings plugins point
 their help text and empty-state links to 设置 → 账号设置 via
 `/settings?tab=plugin:<pluginId>:<id>`. External plugins should add

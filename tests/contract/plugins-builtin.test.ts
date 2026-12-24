@@ -1,7 +1,7 @@
 /**
  * 内置插件契约（task-50 / task-60 / task-63 / task-69 细分 9 内置）：
  * - 列表顺序：general → nodes → assets → jobs → runs → scheduler → catalog → plugins → admin → 外部 DB 插件按 name ASC
- * - 全部内置：builtin:true、version/activeVersion 与 installedVersions 对应各自版本（general 1.2.1，其余内核内置 1.0.0）、enabled:true/status active、source/error null、installedAt ISO、
+ * - 全部内置：builtin:true、version/activeVersion 与 installedVersions 对应各自版本（general 1.2.2，其余内核内置 1.0.0）、enabled:true/status active、source/error null、installedAt ISO、
  *   requires 暴露（默认声明数组；nodes/general/plugins 等按目录），permissions/nodes（general 除外为 []）
  * - general/nodes/plugins canDisable:false 只读；assets/jobs/runs/scheduler/catalog/admin canDisable:true
  * - general 只读：enable/disable/rollback/remove 409 plugin.builtin_readonly；同名安装 409 plugin.builtin_name_reserved
@@ -25,7 +25,7 @@ const admin = () => adminOf(ctx)
 const BUILTIN = '@epscheduler/plugin-general'
 const ADMIN = '@epscheduler/plugin-admin'
 const BUILTIN_VERSION = '1.0.0'
-const GENERAL_VERSION = '1.2.1'
+const GENERAL_VERSION = '1.2.2'
 const GENERAL_NODES: [string, string][] = [
   ['general.code', '代码'],
   ['general.command', '命令'],

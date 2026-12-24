@@ -177,7 +177,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     await expect(row).toContainText('通用节点')
     await expect(row).toContainText('@epscheduler/plugin-general')
     await expect(row).toContainText('内置')
-    await expect(row).toContainText('1.2.1')
+    await expect(row).toContainText('1.2.2')
     await expect(row).toContainText(/已启用|active/i)
     await expect(row).toContainText('提供空操作、条件判断、字段映射、HTTP 请求')
     await expect(page.getByTestId(`plugin-detail-${builtinId}`)).toBeVisible()
@@ -192,7 +192,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     await expect(drawer).toContainText('通用节点')
     await expect(drawer).toContainText('@epscheduler/plugin-general')
     await expect(drawer).toContainText('内置')
-    await expect(drawer).toContainText('1.2.1')
+    await expect(drawer).toContainText('1.2.2')
     await expect(drawer).toContainText(
       '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点',
     )
@@ -226,7 +226,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
     for (const [path, body] of [
       ['/api/plugins/disable', { name: '@epscheduler/plugin-general' }],
       ['/api/plugins/enable', { name: '@epscheduler/plugin-general' }],
-      ['/api/plugins/rollback', { name: '@epscheduler/plugin-general', version: '1.2.1' }],
+      ['/api/plugins/rollback', { name: '@epscheduler/plugin-general', version: '1.2.2' }],
       ['/api/plugins/remove', { name: '@epscheduler/plugin-general' }],
     ] as const) {
       const res = await request.post(path, { headers: bearer(token), data: body })
@@ -420,7 +420,7 @@ test.describe('节点目录、插件管理、系统管理', () => {
         await expect(row, `内置行 ${id} 应存在`).toBeVisible({ timeout: 10_000 })
         await expect(row).toContainText(label)
         await expect(row).toContainText('内置')
-        await expect(row).toContainText('1.0.0')
+        await expect(row).toContainText(id === 'epscheduler-plugin-general' ? '1.2.2' : '1.0.0')
       }
       await expect(page.getByTestId('plugin-card-epscheduler-plugin-workspace')).toHaveCount(0)
       // 只读内置（nodes/plugins）行无操作按钮；jobs 行详情显示 requires 依赖（节点注册表/代码资源）且可停用
@@ -791,6 +791,8 @@ test.describe('节点目录、插件管理、系统管理', () => {
     await expect(dialog.getByText('密码长度至少 6 位', { exact: true })).toBeVisible()
     await page.getByTestId('user-password').fill('abc123')
     await page.getByTestId('user-password-confirm').fill('abc123')
+    await expect(page.getByTestId('user-password-confirm')).toHaveValue('abc123')
+    await expect(dialog.getByText('两次输入的密码不一致')).toHaveCount(0)
     const createResp = page.waitForResponse(
       (r) => r.url().endsWith('/api/users') && r.request().method() === 'POST',
     )

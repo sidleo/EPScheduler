@@ -51,7 +51,7 @@ describe('general node pack', () => {
     expect(name).toBe('general')
     expect(inject).toEqual(['nodes'])
     expect(PLUGIN_NAME).toBe('@epscheduler/plugin-general')
-    expect(PLUGIN_VERSION).toBe('1.2.1')
+    expect(PLUGIN_VERSION).toBe('1.2.2')
     expect(MANIFEST.name).toBe(PLUGIN_NAME)
     expect(MANIFEST.version).toBe(PLUGIN_VERSION)
     expect(MANIFEST.engines.epscheduler).toBe('>=1.0.0 <2')
@@ -84,7 +84,7 @@ describe('general node pack', () => {
     expect(codeNode.code).toBe('general.code')
     expect(codeNode.displayName).toBe('代码')
     expect(codeNode.category).toBe('general')
-    expect(codeNode.version).toBe('1.2.1')
+    expect(codeNode.version).toBe('1.2.2')
     expect(codeNode.configSchema.title).toBe('代码节点配置')
     expect(Object.keys(codeNode.configSchema.properties as Record<string, unknown>)).toEqual([
       'language',
@@ -118,7 +118,7 @@ describe('general node pack', () => {
     expect(scriptNode.code).toBe('general.script')
     expect(scriptNode.displayName).toBe('脚本')
     expect(scriptNode.category).toBe('general')
-    expect(scriptNode.version).toBe('1.2.1')
+    expect(scriptNode.version).toBe('1.2.2')
     expect(scriptNode.configSchema.title).toBe('脚本节点配置')
     expect(Object.keys(scriptNode.configSchema.properties as Record<string, unknown>)).toEqual([
       'language',
@@ -164,7 +164,7 @@ describe('general node pack', () => {
     const expectedHelpFields: Record<string, string[]> = {
       'general.code': ['language', 'runtime', 'module_path', 'entry', 'params', 'output_keys', 'pass_context', 'timeout_seconds', 'test_mode'],
       'general.script': ['language', 'runtime', 'path', 'args', 'pass_params_env', 'timeout_seconds', 'parse_stdout_json', 'test_mode'],
-      'general.http_request': ['method', 'url', 'headers', 'query', 'body', 'raw_body', 'timeout_seconds', 'expect_status', 'parse_json', 'test_method'],
+      'general.http_request': ['method', 'url', 'headers', 'query', 'body', 'raw_body', 'timeout_seconds', 'max_response_bytes', 'expect_status', 'parse_json', 'test_method'],
       'general.command': ['command', 'shell', 'allow_shell_injection', 'cwd', 'env', 'timeout_seconds', 'parse_stdout_json', 'test_mode'],
       'general.condition': ['key', 'rules', 'default_branch', 'selector', 'compare', 'branches', 'defaultBranch', 'defaultOutput'],
       'general.glue': ['rename', 'extract', 'template', 'cast', 'keep_only'],

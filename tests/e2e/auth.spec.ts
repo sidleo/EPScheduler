@@ -78,14 +78,15 @@ test.describe('登录与会话', () => {
       await expect(dialog).toBeVisible()
       await expect(dialog.getByText('修改后当前登录保持有效，其他设备上的登录会失效。')).toBeVisible()
       await expect(dialog.getByText('新密码至少 6 位，不限制字符组成。')).toBeVisible()
-      const currentBox = await page.getByTestId('change-password-current').boundingBox()
-      const newBox = await page.getByTestId('change-password-new').boundingBox()
-      const confirmBox = await page.getByTestId('change-password-confirm').boundingBox()
-      expect(currentBox).not.toBeNull()
-      expect(newBox).not.toBeNull()
-      expect(confirmBox).not.toBeNull()
       // 三个密码输入框的垂直间距一致（说明文字放在顶部提示，不撑高单个字段）。
-      expect(Math.abs((newBox!.y - currentBox!.y) - (confirmBox!.y - newBox!.y))).toBeLessThanOrEqual(1)
+      // 等待弹窗入场动画/布局稳定后再测量，避免在动画帧中取到瞬时位置。
+      await expect.poll(async () => {
+        const currentBox = await page.getByTestId('change-password-current').boundingBox()
+        const newBox = await page.getByTestId('change-password-new').boundingBox()
+        const confirmBox = await page.getByTestId('change-password-confirm').boundingBox()
+        if (!currentBox || !newBox || !confirmBox) return Number.POSITIVE_INFINITY
+        return Math.abs((newBox.y - currentBox.y) - (confirmBox.y - newBox.y))
+      }, { timeout: 5_000, message: '三个密码输入框垂直间距应一致' }).toBeLessThanOrEqual(1)
 
       await page.getByTestId('change-password-current').fill(oldPassword)
       await page.getByTestId('change-password-new').fill('12345')

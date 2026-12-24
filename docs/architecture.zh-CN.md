@@ -148,8 +148,8 @@ Schema 的 `description` 是面向智能体、API 与 CLI 的详细技术文档�
 不渲染它。可选字符串扩展 `x-help` 提供可操作的简洁 Tooltip 指引（格式、示例、默认值或
 后果），单行且通常不超过 60 字，而不是一段长说明；在字段 label 旁以信息图标和
 hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填星号、错误与 loading
-状态仍就地展示。general 的 13 个节点共 98 处运行时 `x-help` 字段条目（96 个定义处，code/script 共享的 language/runtime 提示各计一次），`@epscheduler/plugin-feishu`
-1.2.1 的 4 个节点共 39 处。完整 `description` 保留，外部插件若希望显示 Web 提示需自行添加 `x-help`。
+状态仍就地展示。general 的 13 个节点共 99 处运行时 `x-help` 字段条目（97 个定义处，code/script 共享的 language/runtime 提示各计一次），`@epscheduler/plugin-feishu`
+1.2.2 的 4 个节点共 41 处。完整 `description` 保留，外部插件若希望显示 Web 提示需自行添加 `x-help`。
 
 ## 持久化
 

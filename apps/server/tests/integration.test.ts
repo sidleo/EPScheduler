@@ -228,7 +228,7 @@ describe('server composition root & vertical flow', () => {
     const nodes = await client.get('/api/nodetypes')
     const noop = nodes.body.items.find((i: any) => i.code === 'general.noop')
     expect(noop).toMatchObject({ available: true, error: null })
-    expect(noop.plugin).toMatchObject({ name: '@epscheduler/plugin-general', version: '1.2.1' })
+    expect(noop.plugin).toMatchObject({ name: '@epscheduler/plugin-general', version: '1.2.2' })
     const single = await client.get('/api/nodetypes/general.noop')
     expect(single.status).toBe(200)
     expect((await client.get('/api/nodetypes/nope.nope')).status).toBe(404)
@@ -300,7 +300,7 @@ describe('server composition root & vertical flow', () => {
     expect(pub.status).toBe(200)
     expect(pub.body.revNo).toBe(1)
     expect(pub.body.hostVersion).toBe('1.0.0')
-    expect(pub.body.pluginPins['@epscheduler/plugin-general']).toEqual({ version: '1.2.1' })
+    expect(pub.body.pluginPins['@epscheduler/plugin-general']).toEqual({ version: '1.2.2' })
     expect(pub.body.pluginPins['@int/nodes']).toEqual({ version: '1.0.0' })
 
     const real = await client.post(`/api/jobs/${code}/runs`, { mode: 'real' })

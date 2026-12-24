@@ -7,7 +7,7 @@ import { buildBundleTgz, buildRelease, echoNode } from '../../../tests/helpers/p
 
 const ADMIN_PASS = 'Builtin-Plugins-Pass-2026!'
 const BUILTIN = '@epscheduler/plugin-general'
-const BUILTIN_GENERAL_VERSION = '1.2.1'
+const BUILTIN_GENERAL_VERSION = '1.2.2'
 const BUILTIN_DESCRIPTION = '提供空操作、条件判断、字段映射、HTTP 请求、多语言代码与脚本（Python/JavaScript/TypeScript）、命令、文件读写、表格行变换及子作业调用等通用工作流节点'
 const GENERAL_CODES = [
   'general.code',

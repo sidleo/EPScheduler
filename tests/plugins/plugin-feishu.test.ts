@@ -18,7 +18,7 @@ import { REPO_ROOT, startInstance, TEST_ADMIN, waitFor, type ServerInstance } fr
 import { startFakeFeishu, type FakeFeishu } from '../helpers/fake-feishu.ts'
 
 const PKG = '@epscheduler/plugin-feishu'
-const VERSION = '1.2.1'
+const VERSION = '1.2.2'
 const APP_ID = 'cli_fake_test_app'
 const APP_SECRET = 'fake_app_secret_value_9f3a7c'
 const TOKEN_PREFIX = 'fake-tenant-token'
@@ -198,7 +198,7 @@ function expectNoSecretOrToken(errorText: string): void {
 }
 
 describe('插件安装与节点目录（飞书）', () => {
-  it('离线安装 1.2.1：安装信息、4 个 feishu 节点、展示名/sideEffects/plugin meta、严格 schema 且无 lark_app', async () => {
+  it('离线安装 1.2.2：安装信息、4 个 feishu 节点、展示名/sideEffects/plugin meta、严格 schema 且无 lark_app', async () => {
     const plugins = await admin.get('/api/plugins')
     expect(plugins.status, describeResponse(plugins)).toBe(200)
     const info = plugins.body.items.find((p: any) => p.name === PKG)
@@ -238,7 +238,7 @@ describe('插件安装与节点目录（飞书）', () => {
       'feishu.bitable_read': {
         displayName: '读取飞书多维表格',
         sideEffects: false,
-        props: ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key'],
+        props: ['app_token', 'table_id', 'field_names', 'filter_formula', 'filter_conditions', 'filter_conjunction', 'max_records', 'output_key', 'output_format'],
       },
       'feishu.bitable_write': {
         displayName: '写入飞书多维表格',
@@ -271,7 +271,7 @@ describe('插件安装与节点目录（飞书）', () => {
     const helpFields: Record<string, string[]> = {
       'feishu.message': ['chat_id', 'text', 'card', 'test_mode'],
       'feishu.sheets': ['spreadsheet_token', 'sheet_name', 'op', 'range', 'values', 'min_rows', 'max_rows'],
-      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'max_records', 'output_key'],
+      'feishu.bitable_read': ['app_token', 'table_id', 'field_names', 'filter_formula', 'filter_conditions', 'filter_conjunction', 'max_records', 'output_key', 'output_format'],
       'feishu.bitable_write': ['rows', 'app_token', 'table_id', 'write_mode', 'update_keys', 'expect_rows', 'min_rows', 'max_rows', 'allow_empty', 'timezone'],
     }
     for (const item of feishuNodes) {
@@ -301,7 +301,7 @@ describe('插件安装与节点目录（飞书）', () => {
     expect(
       countHelpKeys(feishuNodes.map((item: any) => item.configSchema)),
       'feishu 4 节点运行时下发 x-help 字段总数',
-    ).toBe(39)
+    ).toBe(41)
 
     // 旧含 lark_app 草稿校验应失败（not allowed）
     const jobCode = uniqueCode('feishu-larkapp')
@@ -1077,6 +1077,10 @@ describe('feishu.bitable_read 校验、分页与输出', () => {
       { name: 'output_key 为空', config: { app_token: 'app_x', table_id: 'tbl_x', output_key: '' } },
       { name: 'field_names 含非字符串', config: { app_token: 'app_x', table_id: 'tbl_x', field_names: ['a', 1] } },
       { name: 'filter_formula 非字符串', config: { app_token: 'app_x', table_id: 'tbl_x', filter_formula: 123 } },
+      { name: 'filter_conditions 非数组', config: { app_token: 'app_x', table_id: 'tbl_x', filter_conditions: 'x' } },
+      { name: 'filter_conjunction 非法', config: { app_token: 'app_x', table_id: 'tbl_x', filter_conjunction: 'xor' } },
+      { name: '结构化条件与公式互斥', config: { app_token: 'app_x', table_id: 'tbl_x', filter_formula: 'CurrentValue.[name]="a"', filter_conditions: [{ field_name: 'name', operator: 'is', value: ['a'] }] } },
+      { name: '结构化条件 operator 非法', config: { app_token: 'app_x', table_id: 'tbl_x', filter_conditions: [{ field_name: 'name', operator: 'eq', value: ['a'] }] } },
     ]
     for (const c of invalid) {
       const res = await validateNode(admin, jobCode, { typeCode: 'feishu.bitable_read', config: c.config })
@@ -1086,6 +1090,7 @@ describe('feishu.bitable_read 校验、分页与输出', () => {
     for (const config of [
       { app_token: 'app_x', table_id: 'tbl_x' },
       { app_token: 'app_x', table_id: 'tbl_x', field_names: ['name'], filter_formula: 'CurrentValue.[name]="a"', max_records: 100000, output_key: 'rows' },
+      { app_token: 'app_x', table_id: 'tbl_x', filter_conditions: [{ field_name: 'name', operator: 'is', value: ['a'] }], filter_conjunction: 'or' },
     ]) {
       const res = await validateNode(admin, jobCode, { typeCode: 'feishu.bitable_read', config })
       expect(res.status, describeResponse(res)).toBe(200)
@@ -1124,12 +1129,35 @@ describe('feishu.bitable_read 校验、分页与输出', () => {
     expect(bitableReqs[0]!.query).toEqual({ page_size: '3' })
     expect(bitableReqs[0]!.body).toEqual({
       field_names: ['name', 'status'],
-      filter: { conjunction: 'and', conditions: [{ formula: 'CurrentValue.[status]="on"' }] },
+      filter: { conjunction: 'and', conditions: [{ field_name: 'status', operator: 'is', value: ['on'] }] },
     })
     expect(bitableReqs[1]!.query).toEqual({ page_size: '1', page_token: 'tok_2' })
     for (const q of bitableReqs) {
       expect(q.headers.authorization).toBe(`Bearer ${fake.issuedTokens[0]}`)
     }
+  })
+
+  it('test 通道读取：结构化 filter_conditions + filter_conjunction 发送官方 filter.conditions', async () => {
+    fake.clearRequests()
+    const r = await runNode(
+      admin,
+      {
+        typeCode: 'feishu.bitable_read',
+        config: {
+          app_token: 'app_test', table_id: 'tbl_test', max_records: 2,
+          filter_conditions: [{ field_name: 'status', operator: 'is', value: ['on'] }],
+          filter_conjunction: 'or',
+        },
+      },
+      'test',
+    )
+    expect(r.run.status, `结构化筛选读取应成功：${JSON.stringify(r.run)} ${r.errorText}`).toBe('success')
+    const reqs = fake.requests.filter((q) => q.path === '/open-apis/bitable/v1/apps/app_test/tables/tbl_test/records/search')
+    expect(reqs.length).toBeGreaterThanOrEqual(1)
+    expect(reqs[0]!.body).toEqual({
+      filter: { conjunction: 'or', conditions: [{ field_name: 'status', operator: 'is', value: ['on'] }] },
+    })
+    expect(reqs[0]!.query).toEqual({ page_size: '2' })
   })
 
   it('默认配置：无 field_names/filter 时 body 为空对象、page_size=500 翻页直至 has_more=false，输出默认 records 计数键', async () => {

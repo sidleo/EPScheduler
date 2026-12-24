@@ -424,8 +424,8 @@ inline. `x-help` is actionable, concise tooltip guidance (format, example,
 default or consequence), a single line typically at most 60 characters rather
 than a paragraph. Optional short `placeholder` values give inline examples
 (for example a URL, path or identifier). Built-in schemas use `x-help`
-(general's thirteen nodes: 98 entries [96 definitions; shared language/runtime hints
-counted on both code and script]; `@epscheduler/plugin-feishu` 1.2.1's four nodes: 39 entries), while full `description` text is preserved;
+(general's thirteen nodes: 99 entries [97 definitions; shared language/runtime hints
+counted on both code and script]; `@epscheduler/plugin-feishu` 1.2.2's four nodes: 41 entries), while full `description` text is preserved;
 external plugins add `x-help` when they want Web hints.
 These hints do not change JSON Schema validation. Node validation and
 execution contexts receive `userId` (the acting user for validation and test
@@ -1295,7 +1295,10 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   plugins can reach loopback, private networks and metadata endpoints because
   private integrations require that. Only trusted editors may author such
   nodes; run the service in a network you control. v1 does not provide an
-  SSRF allow/deny list. Plugin installation itself is restricted to canonical
+  SSRF allow/deny list. `general.http_request` supports secret-backed `auth`
+  and caps response bodies with `max_response_bytes` (default 10,000,000
+  bytes, maximum 500,000,000); overly large responses abort instead of being
+  buffered. Plugin installation itself is restricted to canonical
   GitHub HTTPS URLs (or an admin-supplied local bundle).
 - **Secret references.** `secret://name`, `secret:name` and plain `name` all
   resolve the same logical key. Values come from in-memory registration or

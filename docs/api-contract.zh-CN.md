@@ -321,8 +321,8 @@ interface NodeTypeInfo {
 Tooltip 展示；必填星号、校验错误与 loading 状态仍就地展示。`x-help` 是可操作的简洁
 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明。
 可选短 `placeholder` 提供就地示例（例如 URL、路径或标识符）。内置 Schema 已使用
-`x-help`（general 13 个节点共 98 处 [96 个定义处，code/script 共享的 language/runtime 提示各计一次]；`@epscheduler/plugin-feishu` 1.2.1 的 4 个节点共
-39 处）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
+`x-help`（general 13 个节点共 99 处 [97 个定义处，code/script 共享的 language/runtime 提示各计一次]；`@epscheduler/plugin-feishu` 1.2.2 的 4 个节点共
+41 处）；完整 `description` 保留；外部插件若希望显示 Web 提示需自行添加 `x-help`。这些提示不改变
 JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与测试运行使用操作者，真实
 运行使用已发布修订的发布者，非真实用户操作者不存在该值）；执行上下文还接收可选的
 `userAssets`（有效个人资产作用域，见[代码资产](#代码资产)）。完整语义见
@@ -877,7 +877,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 
 ## 安全说明与 v1 明确边界
 
-- **出站 HTTP 按设计不受限。** `general.http_request` 与插件可以访问回环地址、私网与元数据端点，因为私有集成需要如此。只有受信任的 editor 才能编写此类节点；请在受控网络中运行本服务。v1 不提供 SSRF 允许/拒绝列表。插件安装本身仅限于规范的 GitHub HTTPS URL（或 admin 提供的本地 bundle）。
+- **出站 HTTP 按设计不受限。** `general.http_request` 与插件可以访问回环地址、私网与元数据端点，因为私有集成需要如此。只有受信任的 editor 才能编写此类节点；请在受控网络中运行本服务。v1 不提供 SSRF 允许/拒绝列表。`general.http_request` 支持通过 `ctx.secrets` 解析的 `auth`，并用 `max_response_bytes` 限制响应体（默认 10,000,000 字节，最大 500,000,000）；超限响应会中止读取而不是继续缓冲。插件安装本身仅限于规范的 GitHub HTTPS URL（或 admin 提供的本地 bundle）。
 - **秘密引用。** `secret://name`、`secret:name` 与裸 `name` 都解析到同一个逻辑键。值来自内存注册或环境变量 `EPS_SECRET_<NORMALIZED_NAME>`（大写，连续的非字母数字字符转为 `_`）。值绝不会被持久化。节点输出、节点日志、运行参数与错误消息对授权用户可见，不得视作秘密存储。
 - **插件扩展。** 插件可以通过 `web/` 目录提供同源 Web 页面，以当前登录用户的会话加载在 iframe 中，并可注册扩展 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令与设置分区。内置插件还可以通过 `ctx.extensions.registerHostRoute` 注册完整宿主路由（`/api/*` 与公共 `/webhook/*`）；宿主强制认证、声明的 capability 或 `public` 访问，以及 Cookie 认证写请求的 CSRF 校验，并且只对活动插件提供资源、执行严格的路径与符号链接检查。插件 Web 页面与编译进控制台的内置页面都与其服务端代码处于同一信任级别；插件设置分区是嵌入设置页的插件 Web 页面，遵循相同的 iframe 沙箱与信任规则。`GET /api/ext/settings` 向每个已认证角色（匿名 401）暴露活动插件中由启用 Web 页面组件承载的设置分区元数据；只应安装受信任的插件。
 - **插件目录可见性。** `GET /api/plugins` 对每个已认证角色可读，返回内容包含 `source`、`error`、权限、节点元数据以及 `components`（id、label 与状态）。不要把密钥或敏感配置写入插件元数据、组件 label、设置分区 title/description 或错误文本；只在受控部署中安装受信任的插件。

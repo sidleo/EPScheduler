@@ -77,6 +77,17 @@ beforeAll(async () => {
         response.end(JSON.stringify({ url: request.url, headers: request.headers }))
         return
       }
+      if (url.pathname === '/large') {
+        response.writeHead(200, { 'content-type': 'text/plain' })
+        response.end('x'.repeat(4096))
+        return
+      }
+      if (url.pathname === '/large-chunked') {
+        response.writeHead(200, { 'content-type': 'text/plain' })
+        for (let i = 0; i < 4; i += 1) response.write('x'.repeat(1024))
+        response.end()
+        return
+      }
       response.writeHead(500, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ message: 'unexpected' }))
     })()
@@ -413,6 +424,29 @@ describe('general.http_request', () => {
     } finally {
       await new Promise<void>((resolve) => target.close(() => resolve()))
     }
+  })
+
+  it('enforces max_response_bytes for content-length and streamed bodies without leaking query secrets', async () => {
+    const host = await makeHost({ secrets: { query_key: 'qk-size-secret' } })
+    const baseConfig = { method: 'GET', auth: { type: 'query', secret: 'query_key', query_name: 'custom_token' } }
+    const allowed = await host.runNode('general.http_request', { ...baseConfig, url: `${baseUrl}/large`, max_response_bytes: 8192 }, { mode: 'real' })
+    expect(allowed.status).toBe('success')
+    expect(((allowed.output as Record<string, any>).body as string).length).toBe(4096)
+    for (const path of ['/large', '/large-chunked']) {
+      const limited = await host.runNode('general.http_request', { ...baseConfig, url: `${baseUrl}${path}`, max_response_bytes: 1500 }, { mode: 'real' })
+      expect(limited.status).toBe('failed')
+      expect(limited.error).toContain('max_response_bytes')
+      expect(limited.error).not.toContain('qk-size-secret')
+      expect(limited.logs.join('\n')).not.toContain('qk-size-secret')
+    }
+    const preview = await host.runNode('general.http_request', { method: 'GET', url: `${baseUrl}/json` })
+    expect(preview.status).toBe('success')
+    expect((preview.output as Record<string, any>).max_response_bytes).toBe(10_000_000)
+    const invalid = await host.validateNode('general.http_request', { method: 'GET', url: `${baseUrl}/json`, max_response_bytes: 0 })
+    expect(invalid.some((issue) => issue.message.includes('max_response_bytes'))).toBe(true)
+    const invalidFraction = await host.validateNode('general.http_request', { method: 'GET', url: `${baseUrl}/json`, max_response_bytes: 1.5 })
+    expect(invalidFraction.some((issue) => issue.message.includes('max_response_bytes'))).toBe(true)
+    await host.dispose()
   })
 
 })

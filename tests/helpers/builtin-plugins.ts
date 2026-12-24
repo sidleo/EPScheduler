@@ -13,7 +13,7 @@ export interface BuiltinPluginSpec {
 }
 
 export const BUILTIN_SPECS: BuiltinPluginSpec[] = [
-  { name: '@epscheduler/plugin-general', id: 'general', displayName: '通用节点', canDisable: false, requires: [], version: '1.2.1' },
+  { name: '@epscheduler/plugin-general', id: 'general', displayName: '通用节点', canDisable: false, requires: [], version: '1.2.2' },
   { name: '@epscheduler/plugin-nodes', id: 'nodes', displayName: '节点注册表', canDisable: false, requires: [] },
   { name: '@epscheduler/plugin-assets', id: 'assets', displayName: '代码资源', canDisable: true, requires: [] },
   { name: '@epscheduler/plugin-jobs', id: 'jobs', displayName: '作业管理', canDisable: true, requires: ['nodes', 'assets'] },

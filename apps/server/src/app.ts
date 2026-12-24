@@ -304,7 +304,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         .map((d) => d.code)
         .filter((c) => !before.has(c))
       const providerName = typeof mod.PLUGIN_NAME === 'string' ? mod.PLUGIN_NAME : '@epscheduler/plugin-general'
-      const providerVersion = typeof mod.PLUGIN_VERSION === 'string' ? mod.PLUGIN_VERSION : '1.2.1'
+      const providerVersion = typeof mod.PLUGIN_VERSION === 'string' ? mod.PLUGIN_VERSION : '1.2.2'
       ;(ctx.nodes as unknown as { stampProvider: (codes: string[], p: { name: string; version: string }) => boolean }).stampProvider(newCodes, {
         name: providerName,
         version: providerVersion,

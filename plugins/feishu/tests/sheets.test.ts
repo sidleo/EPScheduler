@@ -669,7 +669,7 @@ describe('feishu.sheets error mapping', () => {
       sheetRouter({
         read: () => {
           if (mode === 'api') return { status: 200, body: { code: 90202, msg: 'range bad', log_id: 'log-sheet' } }
-          if (mode === 'http') return { status: 500, body: { code: 500, msg: 'engine down', log_id: 'log-500' } }
+          if (mode === 'http') return { status: 500, body: { code: 500, msg: 'engine down', log_id: 'log-500' }, headers: { 'retry-after': '0' } }
           return toolOutput({ ranges: [] })
         },
       }),

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 General-purpose node pack for EPScheduler (a Cordis plugin). It injects the `nodes` service and registers 13 nodes in `apply(ctx)` via `ctx.effect(() => ctx.nodes.register(definition))`; unloading the plugin fiber removes them all. It does not import the `cordis` runtime, and `@epscheduler/sdk` is referenced for types only.
 
-- Package: `@epscheduler/plugin-general`, version `1.2.1`
+- Package: `@epscheduler/plugin-general`, version `1.2.2`
 - Manifest: `engines.epscheduler: ">=1.0.0 <2"`, `epscheduler.apiVersion: 1`, `permissions: ["subprocess","network"]` (install disclosure labels only, not a sandbox)
 - Static node catalog (identical to the runtime registrations):
 
@@ -24,7 +24,7 @@ General-purpose node pack for EPScheduler (a Cordis plugin). It injects the `nod
 | `general.job_call` | 调用作业 (Call job) | true | `job_code`, `run_seq`, `status`, `outputs` |
 | `general.foreach` | 遍历调用作业 (For each job) | true | `job_code`, `count`, `results` |
 
-Every node definition carries `plugin: { name: "@epscheduler/plugin-general", version: "1.2.1" }` for revision provider pins; every `configSchema` is a top-level `type: "object"` with `additionalProperties: false`.
+Every node definition carries `plugin: { name: "@epscheduler/plugin-general", version: "1.2.2" }` for revision provider pins; every `configSchema` is a top-level `type: "object"` with `additionalProperties: false`. The 13 node schemas expose 99 runtime `x-help` entries (97 definition sites; the shared language/runtime hints are counted once per field).
 
 ## Languages and runtime environments
 
@@ -134,7 +134,7 @@ The input is the runtime flat scope (`input.variables`: containing `params`, anc
 1. Start from a shallow copy of the original scope as the output.
 2. `rename: { newKey: oldKey }`: copies the value of `oldKey` from the current output (or scope) into `newKey` (the old key remains).
 3. `extract: { outputKey: dotPath }`: reads from the scope by dot path (`params.x`, `A._result.rows`, `A.data.items.0.name`); **if the original scope already has a key with the same name, the scope value wins**; a missing path produces null.
-4. `cast: { outputKey: int|float|str|bool|json }`: `int` truncates toward zero; `float`; `str`; `bool` ("true/1/yes/y/是/on" are true, "false/0/no/n/否/off/empty string" are false); `json` (parses a string as JSON); int/float keep null for null/undefined; failures throw.
+4. `cast: { outputKey: int|float|str|bool|json }`: `int` truncates toward zero; `float`; `str`; `bool` ("true/1/yes/y/是/on" are true, "false/0/no/n/否/off/empty string" are false, any other string throws); `json` (parses a string as JSON); int/float keep null for null/undefined; failures throw.
 5. `template: { outputKey: template }`: renders a `${...}` template with the scope (e.g. `"${params.env}-${A._result.id}"`); non-strings are written as-is.
 6. `keep_only: [key...]`: filters the output by the allowlist.
 
@@ -152,7 +152,7 @@ The node output is the organized object itself (not wrapped in `data/value`); wi
 
 ### general.http_request
 
-Fields: `method`, `url` (required), `headers`, `auth`, `query`, `body`, `raw_body`, `timeout_seconds` (default 30), `expect_status`, `parse_json` (default true), `test_method` (default `SKIP`).
+Fields: `method`, `url` (required), `headers`, `auth`, `query`, `body`, `raw_body`, `timeout_seconds` (default 30), `max_response_bytes` (default 10,000,000, max 500,000,000), `expect_status`, `parse_json` (default true), `test_method` (default `SKIP`).
 
 - Outputs always include: `status`, `body` (response text), `json` (the JSON.parse result when `parse_json` is enabled and parsing succeeds, otherwise null), `url` (final URL), `elapsed_ms`, `request_id`, `log_id` (trace ids are `""` when unavailable; headers `x-request-id`/`request-id`, `x-log-id`/`log-id` take precedence, then response JSON `request_id`/`requestId`, `log_id`/`logId`).
 - `auth` references credentials from `ctx.secrets` instead of putting tokens in `headers`: `bearer` requires `secret` (default prefix `Bearer `); `basic` requires `username_secret` and `password_secret`; `header` requires `secret` (`header_name` defaults to `X-API-Key`); `query` requires `secret` (`query_name` defaults to `api_key`); `prefix` is optional. Logs, previews and `output.url` redact query auth parameters and common sensitive query names as `***` and remove URL userinfo; missing secrets fail clearly.
@@ -160,6 +160,7 @@ Fields: `method`, `url` (required), `headers`, `auth`, `query`, `body`, `raw_bod
 - When `body` is a string or `raw_body: true`, it is sent verbatim; otherwise objects are JSON-serialized with `content-type: application/json` added automatically. When `raw_body` is a string, it is used directly as the raw request body (taking precedence over `body` if both are present). Sending a body with GET/HEAD is an error.
 - `query` entries are appended to the URL; arrays expand to repeated parameters, objects serialize as JSON strings.
 - `timeout_seconds` defaults to 30; 0 disables the extra timer (only the runner node timeout/cancellation signal applies). Timeouts, cancellation, and network errors throw.
+- `max_response_bytes` defaults to 10,000,000 (10MB) and accepts 1–500,000,000. `Content-Length` over the limit or streamed reading exceeding the limit aborts the response and throws a clear error without URL, response content or secrets.
 - `expect_status` accepts an integer, an integer array, or a string (`"404"`, `"200-299"`, `"2xx"`, `"200,404"`). **When not configured, non-2xx responses are not rejected** and are returned normally; when configured, a mismatch throws.
 - Test channel: `test_method` defaults to `SKIP`, returning a preview (no request); `GET`/`HEAD` makes a real probe (no body, no `expect_status` rejection, returns real outputs); other values fail validation. In previews, sensitive headers and sensitive query parameters are shown as `***` and URL userinfo is removed; logs only record method/redacted URL/status code/elapsed time.
 
@@ -185,7 +186,7 @@ Runs a script in the executing user's personal resource directory according to `
 
 - `path` must be a logical safe relative path to a script in the executing user's personal resource directory (e.g. `scripts/job.py`; no absolute paths/`..`/backslashes), resolved at run time via `(ctx.userAssets ?? ctx.assets).resolve` (test runs use the initiator's personal assets; real runs use the revision publisher's; a provided `userAssets` service is authoritative — missing personal files fail and never fall back to the legacy global assets root). Web hides this path field and uses the personal file manager/upload/picker; API/CLI still use logical relative paths. Its extension must match `language` (see the table above).
 - Actual commands: Python `<python> -u <absolute-script-path> ...args`; JavaScript `<Node.js> <absolute-script-path> ...args`; TypeScript `<Node.js> --experimental-transform-types <absolute-script-path> ...args` (requires Node.js >= 24; supports type transforms such as enum/namespace; no tsconfig path alias or JSX; the script must be a module runnable by Node.js). Runs in a subprocess via `ctx.process.run` without blocking the event loop; timeout/cancellation terminates the process tree and throws.
-- `pass_params_env` defaults to false: business parameters are not injected as environment variables; `EPS_JOB_CODE`, `EPS_RUN_SEQ`, `EPS_NODE_KEY`, `EPS_CHANNEL` (`test`/`real`) are still injected. When set to true, `params_env_keys` is an allowlist (empty means all valid keys for legacy compatibility); values from `{ ...upstream, ...params }` are injected as `EPS_PARAM_<UPPERCASE>` (objects are JSON-serialized). Declared missing keys and keys whose upper-case names collide fail clearly.
+- `pass_params_env` defaults to false: business parameters are not injected as environment variables; `EPS_JOB_CODE`, `EPS_RUN_SEQ`, `EPS_NODE_KEY`, `EPS_CHANNEL` (`test`/`real`) are still injected. When set to true, `params_env_keys` is an allowlist (empty means all valid keys for legacy compatibility, where invalid identifiers and null/undefined values are skipped); values from `{ ...upstream, ...params }` are injected as `EPS_PARAM_<UPPERCASE>` (objects are JSON-serialized). Allowlist keys must be valid environment variable identifiers (letter/underscore first, then letters/digits/underscore); declared keys that are missing, whose value is null/undefined, or whose upper-case names collide fail clearly (invalid identifiers fail validation and runtime even when `pass_params_env=false`).
 - `parse_stdout_json` defaults to false; when enabled, parses the **last non-empty line** of stdout and writes it to `json` only if the result is a JSON object (Python dict / JS plain object), otherwise `json` is null.
 - Outputs `{ returncode, stdout, stderr, json }`. In real runs a non-zero script exit code throws (with language and stderr summary); in test `run` mode a non-zero exit code returns `ok: false`.
 - Test channel: `syntax_check` does not execute user code — Python uses `ast.parse`; JavaScript uses `<runtime> --check <script>`; TypeScript uses host Node 24 `stripTypeScriptTypes(source, { mode: "transform" })` to generate a temporary `.mjs`, then `<runtime> --check <temp-file>` (the temporary directory is removed afterwards). `skip` returns a preview only; `run` really runs the script and returns `ok: false` when `returncode != 0`. The dryRun preview includes `language`, the resolved `runtime` command, `path`, `args`, `test_mode`, and more.
@@ -272,7 +273,7 @@ Lists files and directories under personal assets. The schema is top-level `type
 
 ### general.file_read
 
-Reads a personal file with a safe relative `path`; real paths outside the personal root are rejected. Fields: `path` (required), `format` (`text` default, `json`, `csv`, `jsonl`), `csv_delimiter` (single non-quote/non-newline character), `max_bytes` (default 5,000,000, max 50,000,000). Outputs: text `{ content, size, path }`; json `{ json, size, path }`; csv `{ rows, columns, rowcount, size, path }` (first row header, non-empty unique columns); jsonl `{ rows, rowcount, size, path }` (each non-empty line a JSON object). UTF-8 BOM is ignored for parsed formats and JSONL errors report physical line numbers.
+Reads a personal file with a safe relative `path`; real paths outside the personal root are rejected. Text is decoded as strict UTF-8: files containing NUL bytes (likely binary) or invalid UTF-8 byte sequences fail with a clear path-bearing error instead of replacement characters. Fields: `path` (required), `format` (`text` default, `json`, `csv`, `jsonl`), `csv_delimiter` (single non-quote/non-newline character), `max_bytes` (default 5,000,000, max 50,000,000). Outputs: text `{ content, size, path }`; json `{ json, size, path }`; csv `{ rows, columns, rowcount, size, path }` (first row header, non-empty unique columns; quotes inside unquoted fields are rejected, empty quoted single-column values are preserved while blank lines are skipped); jsonl `{ rows, rowcount, size, path }` (each non-empty line a JSON object). UTF-8 BOM is ignored for parsed formats and JSONL errors report physical line numbers.
 
 ### general.file_write
 
@@ -289,6 +290,6 @@ Shapes a `rows: list[dict]` input (array or JSON string) and outputs `{ rows, co
 ## Safe defaults and credentials
 
 - `general.code` defaults to `test_mode=skip` in the test channel (preview only); set `test_mode=execute` explicitly to run the entry. `check` only imports/verifies the entry (module top-level still runs).
-- `general.script` defaults `pass_params_env=false`; when set to `true`, use `params_env_keys` as an allowlist for `EPS_PARAM_*`; missing declared keys and case-folding collisions fail clearly.
+- `general.script` defaults `pass_params_env=false`; when set to `true`, use `params_env_keys` as an allowlist for `EPS_PARAM_*`; declared keys must be valid environment variable identifiers with non-null values; missing declared keys, null/undefined declared values and case-folding collisions fail clearly.
 - `general.http_request` supports `auth` (`bearer`/`basic`/`header`/`query`) resolved from `ctx.secrets`; never put tokens in plain headers. Query auth parameters, sensitive query parameters and URL userinfo are redacted from logs/previews/output URLs, and custom auth/Authorization/Cookie headers are stripped on cross-origin redirects.
 - `general.glue` is displayed as Field mapping and does not perform multi-branch joins; use `general.rows_transform` for row-level table shaping.

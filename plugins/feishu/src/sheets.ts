@@ -325,6 +325,7 @@ async function invokeSheetTool(
     path: `/open-apis/sheet_ai/v2/spreadsheets/${encodeURIComponent(options.token)}/tools/invoke_${kind}`,
     body: { tool_name: toolName, input: JSON.stringify(input) },
     signal: options.signal,
+    idempotent: kind === 'read',
   })
   const raw = response?.data?.output
   if (typeof raw !== 'string' || raw.trim() === '') throw new Error(`飞书 API ${options.apiName} 响应缺少 output`)

@@ -68,9 +68,9 @@ conditions, hooks and schedule; additional provider validations run where a
 plugin implements them. Compare validation results during migration and
 migrate any missing provider-level rule into the private plugin.
 
-## Behavior changes in 1.2.1
+## Behavior changes in 1.2.2
 
-Upgrading to `@epscheduler/plugin-general` 1.2.1 changes two safe defaults.
+Upgrading to `@epscheduler/plugin-general` 1.2.2 changes two safe defaults.
 Review jobs that rely on the previous behavior before cutover:
 
 - `general.code` now defaults to `test_mode=skip` in the test channel (preview
@@ -86,7 +86,7 @@ Review jobs that rely on the previous behavior before cutover:
   validation rather than being silently dropped. `EPS_JOB_CODE`,
   `EPS_RUN_SEQ`, `EPS_NODE_KEY` and `EPS_CHANNEL` are always injected.
 
-`@epscheduler/plugin-general` 1.2.1 also adds six nodes (`general.file_list`,
+`@epscheduler/plugin-general` 1.2.2 also adds six nodes (`general.file_list`,
 `general.file_read`, `general.file_write`, `general.rows_transform`,
 `general.job_call`, `general.foreach`) and renames the display name of
 `general.glue` to 字段映射. `general.job_call`/`general.foreach` require the
@@ -95,12 +95,18 @@ The built-in general plugin cannot be installed or replaced as an external
 package (`plugin.builtin_name_reserved`), so these nodes require the matching
 server release. `general.http_request` supports `auth` (`bearer`/`basic`/
 `header`/`query`) resolved from `ctx.secrets` (`EPS_SECRET_<NAME>`), never
-plaintext tokens in headers.
+plaintext tokens in headers; `max_response_bytes` (default 10,000,000, max
+500,000,000) aborts responses whose Content-Length or streamed body exceeds
+the limit instead of buffering them.
 
-`@epscheduler/plugin-feishu` 1.2.1 adds `feishu.bitable_write` (full or
+`@epscheduler/plugin-feishu` 1.2.2 adds `feishu.bitable_write` (full or
 incremental table writes with row-count assertions, 500-record batches, and a
 preview-only test channel) and table output formats for `feishu.sheets` and
-`feishu.bitable_read`. `feishu.bitable_write` rejects non-object rows, full-mode
+`feishu.bitable_read`. `feishu.bitable_read` also supports official structured
+`filter_conditions` (`[{field_name, operator, value}]`) with
+`filter_conjunction` (`and`/`or`, default `and`); non-empty
+`filter_conditions` and legacy `filter_formula` are mutually exclusive.
+`feishu.bitable_write` rejects non-object rows, full-mode
 empty `rows` unless `allow_empty=true` or `expect_rows=0`, and incremental rows
 with missing/empty update keys in validation, test previews and real runs
 before reading or modifying the target table.

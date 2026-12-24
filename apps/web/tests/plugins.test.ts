@@ -198,9 +198,9 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       builtin: true,
       enabled: true,
       status: 'active',
-      version: '1.2.1',
-      activeVersion: '1.2.1',
-      installedVersions: ['1.2.1'],
+      version: '1.2.2',
+      activeVersion: '1.2.2',
+      installedVersions: ['1.2.2'],
       source: null,
       error: null,
     })
@@ -285,7 +285,8 @@ describe('mock 插件数据：9 个细分内置插件 + 4 个外部插件（13 �
       )
     }
     expect(Object.keys(props('general.glue'))).toEqual(['rename', 'extract', 'template', 'cast', 'keep_only'])
-    expect(Object.keys(props('general.http_request'))).toEqual(expect.arrayContaining(['auth', 'query', 'raw_body', 'timeout_seconds', 'expect_status', 'parse_json', 'test_method']))
+    expect(Object.keys(props('general.http_request'))).toEqual(expect.arrayContaining(['auth', 'query', 'raw_body', 'timeout_seconds', 'max_response_bytes', 'expect_status', 'parse_json', 'test_method']))
+    expect(props('general.http_request').max_response_bytes).toMatchObject({ type: 'integer', minimum: 1, maximum: 500000000, default: 10000000 })
     expect(Object.keys(props('general.code'))).toEqual(expect.arrayContaining(['language', 'runtime', 'module_path', 'entry', 'params', 'output_keys', 'pass_context', 'timeout_seconds', 'test_mode']))
     expect(props('general.code').test_mode).toMatchObject({ enum: ['execute', 'check', 'skip'], default: 'skip' })
     expect(Object.keys(props('general.script'))).toEqual(expect.arrayContaining(['language', 'runtime', 'path', 'args', 'pass_params_env', 'params_env_keys', 'timeout_seconds', 'parse_stdout_json', 'test_mode']))

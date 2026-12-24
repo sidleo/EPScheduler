@@ -7,6 +7,10 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 
 const SENSITIVE_HEADER_NAMES = /authorization|cookie|token|secret|api[-_]?key|password/i
 const SENSITIVE_QUERY_NAMES = /authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|signature|^key$|^auth$/i
 const MAX_REDIRECTS = 10
+const DEFAULT_MAX_RESPONSE_BYTES = 10_000_000
+const MAX_RESPONSE_BYTES_LIMIT = 500_000_000
+
+class ResponseTooLargeError extends Error {}
 
 export interface HttpRequestConfig {
   method: string
@@ -16,6 +20,7 @@ export interface HttpRequestConfig {
   body?: unknown
   raw_body?: boolean | string | unknown
   timeout_seconds?: number
+  max_response_bytes?: number
   expect_status?: number | number[] | string
   parse_json?: boolean
   test_method?: string
@@ -166,6 +171,7 @@ interface PreparedRequest {
   headers: Record<string, string>
   bodyText: string | undefined
   timeoutSeconds: number
+  maxResponseBytes: number
   expectStatus: Array<(status: number) => boolean> | null
   parseJson: boolean
   /** Query parameter names supplied by auth=query (redacted in logs/previews/outputs). */
@@ -236,12 +242,19 @@ function prepareRequest(config: HttpRequestConfig, methodOverride?: string, secr
     throw new Error('timeout_seconds 必须是非负数字')
   }
   const timeoutSeconds = timeoutRaw === undefined || timeoutRaw === null ? 30 : timeoutRaw
+  const maxResponseRaw = config.max_response_bytes
+  if (maxResponseRaw !== undefined && maxResponseRaw !== null &&
+    (typeof maxResponseRaw !== 'number' || !Number.isInteger(maxResponseRaw) || maxResponseRaw < 1 || maxResponseRaw > MAX_RESPONSE_BYTES_LIMIT)) {
+    throw new Error(`max_response_bytes 必须是 1–${MAX_RESPONSE_BYTES_LIMIT} 的整数`)
+  }
+  const maxResponseBytes = maxResponseRaw === undefined || maxResponseRaw === null ? DEFAULT_MAX_RESPONSE_BYTES : maxResponseRaw
   return {
     method,
     url,
     headers,
     bodyText,
     timeoutSeconds,
+    maxResponseBytes,
     expectStatus: parseExpectStatus(config.expect_status),
     parseJson: config.parse_json !== false,
     sensitiveQueryNames,
@@ -259,6 +272,35 @@ function headerValue(headers: Headers, ...names: string[]): string {
 
 function fieldsFromJson(json: unknown): Record<string, unknown> {
   return isPlainObject(json) ? json : {}
+}
+
+async function readResponseText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return ''
+  const contentLength = response.headers.get('content-length')
+  if (contentLength !== null && /^\d+$/.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
+    await response.body.cancel().catch(() => undefined)
+    throw new ResponseTooLargeError(`HTTP 响应体大小超过上限: ${contentLength.trim()} 字节 > max_response_bytes=${maxBytes}`)
+  }
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined)
+          throw new ResponseTooLargeError(`HTTP 响应体大小超过上限 ${maxBytes} 字节（max_response_bytes），已中止读取`)
+        }
+        chunks.push(Buffer.from(value))
+      }
+    }
+  } finally {
+    try { reader.releaseLock() } catch { /* already released */ }
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 function traceField(json: unknown, keys: string[], headers: Headers, headerNames: string[]): string {
@@ -358,10 +400,11 @@ async function performRequest(
     }
     let text: string
     try {
-      text = await response.text()
+      text = await readResponseText(response, prepared.maxResponseBytes)
     } catch (error) {
       if (timedOut) throw new Error(`HTTP 请求超时（${prepared.timeoutSeconds}s）`)
       if (ctx.signal.aborted) throw new Error('HTTP 请求已取消')
+      if (error instanceof ResponseTooLargeError) throw new Error(error.message)
       throw new Error(`读取 HTTP 响应失败: ${errorMessage(error)}`)
     }
     const elapsed = Date.now() - startedAt
@@ -416,6 +459,7 @@ function previewOf(config: HttpRequestConfig, prepared?: PreparedRequest): Recor
     bodyType: config.raw_body === true || typeof config.body === 'string' ? 'raw' : 'json',
     hasBody: typeof config.raw_body === 'string' || (config.body !== undefined && config.body !== null),
     timeout_seconds: config.timeout_seconds ?? 30,
+    max_response_bytes: config.max_response_bytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     expect_status: config.expect_status ?? null,
     parse_json: config.parse_json !== false,
     test_method: testMethod,
@@ -508,6 +552,15 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
         'x-help': '超时秒数（默认 30）；0 表示不限时，仅受作业超时约束。',
         default: 30,
       },
+      max_response_bytes: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 500000000,
+        title: '最大响应字节数',
+        description: '响应体读取字节上限（默认 10,000,000，即 10MB，最大 500,000,000）；流式累计超限会中止读取并抛错，错误信息只包含上限与实际字节数，不包含 URL 或密钥',
+        'x-help': '响应体上限，默认 10MB；超限中止并报错。',
+        default: 10000000,
+      },
       expect_status: {
         title: '期望状态码',
         description: '整数、整数数组，或范围字符串（如 "200"、[200,201]、"200-299"、"2xx"）。未配置时不拒绝非 2xx，照常返回由下游判断；配置后不匹配会抛错',
@@ -532,13 +585,14 @@ export const httpRequestNode: NodeDefinition<HttpRequestConfig, HttpRequestOutpu
   docs: [
     '## HTTP 请求（general.http_request）',
     '',
-    '兼容旧版配置字段：`method`、`url`（必填）、`headers`、`query`、`body`、`raw_body`、`timeout_seconds`、`expect_status`、`parse_json`、`test_method`。',
+    '兼容旧版配置字段：`method`、`url`（必填）、`headers`、`query`、`body`、`raw_body`、`timeout_seconds`、`max_response_bytes`、`expect_status`、`parse_json`、`test_method`。',
     '',
     '- `auth`：从 `ctx.secrets`（核心实现读取 `EPS_SECRET_<NAME>` 环境变量或内存注册）引用凭据：`type=bearer` 需 `secret`（写入 `Authorization: Bearer <token>`，可用 `prefix` 改前缀）；`basic` 需 `username_secret`/`password_secret`；`header` 需 `secret`（`header_name` 默认 `X-API-Key`）；`query` 需 `secret`（`query_name` 默认 `api_key`）。不要把 token 明文写进 `headers`；密钥缺失会失败，日志、预览与 `output.url` 不显示密钥值（query 认证参数与敏感 query 参数脱敏为 `***`，URL userinfo 移除）。',
     '- 重定向默认最多跟随 10 跳；跨源重定向会剥离 `Authorization`/`Cookie`/自定义认证头及 token/secret/api_key/password 等敏感请求头与敏感查询参数；只允许重定向到 http/https，301/302/303 按标准把 POST/非 HEAD 改为 GET，307/308 保留方法与请求体。',
     '- 输出总是包含：`status`、`body`（响应文本）、`json`（`parse_json` 开启且能解析时的值，否则 `null`）、`url`（最终 URL）、`elapsed_ms`、`request_id`、`log_id`（trace id 取不到时为空串 `""`）。',
     '- `body` 为字符串或 `raw_body: true` 时按原文发送；否则对象按 JSON 序列化并自动补 `content-type: application/json`。`raw_body` 为字符串时也可直接作为原始请求体。',
     '- `timeout_seconds` 默认 30（0 表示不额外计时，仅受运行器节点超时/取消信号约束）；超时、取消、网络错误都会抛错。',
+    '- `max_response_bytes` 默认 10,000,000（10MB），可设 1–500,000,000；服务端 Content-Length 超限或流式读取累计超过上限都会立即中止读取并报错，错误信息不包含 URL、响应内容或密钥。',
     '- `expect_status` 未配置时**不拒绝非 2xx**，照常返回输出；配置后（整数、整数数组或 "200-299"/"2xx"/"200,201" 字符串）不匹配会抛错。',
     '- 副作用节点（`sideEffects: true`）。测试通道：`test_method` 默认 `SKIP` 只返回预览（不发送请求）；`test_method` 为 `GET`/`HEAD` 时用该方法真实探测 `url`（不带请求体，不做 `expect_status` 拒绝，返回真实 outputs）；其它值校验报错。',
     '- 日志只记录方法/脱敏 URL/状态码/耗时；预览中的敏感请求头与敏感查询参数显示为 `***`，URL userinfo 移除。',

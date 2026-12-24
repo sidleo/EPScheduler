@@ -194,9 +194,9 @@ string extension `x-help` provides actionable, concise tooltip guidance
 characters rather than a paragraph, displayed next to the field label as an
 info icon with a Tooltip on hover/focus; optional short `placeholder` values
 give inline examples, while required markers, errors and loading remain
-inline. The thirteen general nodes carry 98 runtime `x-help` field entries (96 definitions;
+inline. The thirteen general nodes carry 99 runtime `x-help` field entries (97 definitions;
 shared language/runtime hints counted on both code and script) and
-`@epscheduler/plugin-feishu` 1.2.1 carries 39 across four nodes. Full
+`@epscheduler/plugin-feishu` 1.2.2 carries 41 across four nodes. Full
 `description` text is preserved, and external plugins add `x-help` when they
 want Web hints.
 

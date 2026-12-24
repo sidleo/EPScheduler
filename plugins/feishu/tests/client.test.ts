@@ -9,6 +9,7 @@ beforeEach(() => {
 afterEach(() => {
   clearFeishuEnv()
   clearTokenCache()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -38,7 +39,7 @@ describe('feishu client', () => {
       }),
     )
     await expect(
-      feishuRequest({ apiName: '慢接口', path: '/open-apis/slow', timeoutMs: 25, auth: false }),
+      feishuRequest({ apiName: '慢接口', path: '/open-apis/slow', timeoutMs: 25, auth: false, idempotent: false }),
     ).rejects.toThrow(/飞书 API 慢接口 请求超时/)
   })
 
@@ -72,7 +73,7 @@ describe('feishu client', () => {
   it('treats non-2xx responses and non-JSON bodies as API errors without leaking headers', async () => {
     const stub = installFetchStub((call) => {
       if (call.path === '/open-apis/non-json') return { status: 200, body: '<html>oops</html>' }
-      return { status: 429, body: { code: 99991400, msg: 'rate limited', log_id: 'log-rate' }, headers: { 'x-tt-logid': 'header-log' } }
+      return { status: 429, body: { code: 99991400, msg: 'rate limited', log_id: 'log-rate' }, headers: { 'x-tt-logid': 'header-log', 'retry-after': '0' } }
     })
     await expect(feishuRequest({ apiName: '非 JSON', path: '/open-apis/non-json' })).rejects.toThrow(/响应不是合法 JSON/)
     const error = await feishuRequest({ apiName: '限流接口', path: '/open-apis/rate' }).catch((reason: Error) => reason)
@@ -90,7 +91,7 @@ describe('feishu client', () => {
     installFetchStub(() => ({
       status: 503,
       body: { code: 503, msg: 'unavailable' },
-      headers: { 'x-tt-logid': 'log-header-only' },
+      headers: { 'x-tt-logid': 'log-header-only', 'retry-after': '0' },
     }))
     const error = await feishuRequest({ apiName: '不可用', path: '/open-apis/down' }).catch((reason: Error) => reason)
     expect((error as Error).message).toContain('log-header-only')
@@ -114,5 +115,191 @@ describe('feishu client', () => {
     expect(calls[0]!.searchParams.get('a')).toBe('1')
     expect(calls[0]!.searchParams.get('b')).toBe('x')
     expect(calls[0]!.searchParams.has('skip')).toBe(false)
+  })
+})
+
+describe('feishu client safe retries and token inflight', () => {
+  it('honors Retry-After on 429 and retries at most twice (including POST)', async () => {
+    vi.useFakeTimers()
+    let attempts = 0
+    const stub = installFetchStub(() => {
+      attempts += 1
+      if (attempts === 1) return { status: 429, body: { code: 99991400, msg: 'rate limited' }, headers: { 'retry-after': '2' } }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { ok: true } } }
+    })
+    const pending = feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '限流写', path: '/open-apis/write', method: 'POST', body: { a: 1 }, auth: false })
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(stub.apiCalls()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    const response = await pending
+    expect(response.data).toEqual({ ok: true })
+    expect(stub.apiCalls()).toHaveLength(2)
+
+    const always = installFetchStub(() => ({ status: 429, body: { code: 99991400, msg: 'rate limited' }, headers: { 'retry-after': '0' } }))
+    const error = await feishuRequest({ apiName: '限流写', path: '/open-apis/write', method: 'POST', body: { a: 1 }, auth: false }).catch((reason: Error) => reason)
+    expect(error.message).toContain('HTTP 429')
+    expect(always.apiCalls()).toHaveLength(3)
+  })
+
+  it('refreshes the token once on 401 or envelope code 99991663 and retries the request', async () => {
+    let apiAttempts = 0
+    const httpStub = installFetchStub(() => {
+      apiAttempts += 1
+      if (apiAttempts === 1) return { status: 401, body: { code: 99991663, msg: 'token invalid' } }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { ok: true } } }
+    })
+    const response = await feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '读接口', path: '/open-apis/read' })
+    expect(response.data).toEqual({ ok: true })
+    expect(httpStub.tokenCalls()).toHaveLength(2)
+    expect(httpStub.apiCalls()).toHaveLength(2)
+
+    clearTokenCache()
+    apiAttempts = 0
+    const codeStub = installFetchStub(() => {
+      apiAttempts += 1
+      if (apiAttempts === 1) return { status: 200, body: { code: 99991663, msg: 'token expired' } }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { ok: true } } }
+    })
+    const envelopeResponse = await feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '读接口', path: '/open-apis/read' })
+    expect(envelopeResponse.data).toEqual({ ok: true })
+    expect(codeStub.tokenCalls()).toHaveLength(2)
+    expect(codeStub.apiCalls()).toHaveLength(2)
+
+    clearTokenCache()
+    const always401 = installFetchStub(() => ({ status: 401, body: { code: 99991663, msg: 'still invalid' } }))
+    const error = await feishuRequest({ apiName: '读接口', path: '/open-apis/read' }).catch((reason: Error) => reason)
+    expect(error.message).toContain('HTTP 401')
+    expect(always401.tokenCalls()).toHaveLength(2)
+    expect(always401.apiCalls()).toHaveLength(2)
+  })
+
+  it('retries 5xx/network failures only for idempotent requests and never for plain POST', async () => {
+    const postStub = installFetchStub(() => ({ status: 503, body: { code: 503, msg: 'down' } }))
+    const postError = await feishuRequest({ apiName: '写', path: '/open-apis/write', method: 'POST', body: { x: 1 }, auth: false }).catch((reason: Error) => reason)
+    expect(postError.message).toContain('HTTP 503')
+    expect(postStub.apiCalls()).toHaveLength(1)
+
+    let getAttempts = 0
+    const getStub = installFetchStub(() => {
+      getAttempts += 1
+      if (getAttempts === 1) return { status: 503, body: { code: 503, msg: 'down' }, headers: { 'retry-after': '0' } }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { ok: true } } }
+    })
+    const getResponse = await feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '读', path: '/open-apis/read', auth: false })
+    expect(getResponse.data).toEqual({ ok: true })
+    expect(getStub.apiCalls()).toHaveLength(2)
+
+    let searchAttempts = 0
+    const searchStub = installFetchStub(() => {
+      searchAttempts += 1
+      if (searchAttempts === 1) return { status: 503, body: { code: 503, msg: 'down' }, headers: { 'retry-after': '0' } }
+      return { status: 200, body: { code: 0, msg: 'ok', data: { items: [] } } }
+    })
+    const searchResponse = await feishuRequest<{ data?: { items?: unknown[] } }>({
+      apiName: '搜索',
+      path: '/open-apis/bitable/v1/apps/a/tables/t/records/search',
+      method: 'POST',
+      body: {},
+      auth: false,
+      idempotent: true,
+    })
+    expect(searchResponse.data).toEqual({ items: [] })
+    expect(searchStub.apiCalls()).toHaveLength(2)
+
+    const networkStub = installFetchStub(() => {
+      throw new Error('socket hang up')
+    })
+    const networkError = await feishuRequest({ apiName: '写', path: '/open-apis/write', method: 'POST', body: {}, auth: false }).catch((reason: Error) => reason)
+    expect(networkError.message).toContain('请求失败')
+    expect(networkStub.apiCalls()).toHaveLength(1)
+  })
+
+  it('retries timeouts/network errors for GET with backoff but never for POST', async () => {
+    vi.useFakeTimers()
+    const getStub = installFetchStub(() => {
+      if (getStub.apiCalls().length === 1) throw new Error('socket hang up')
+      return { status: 200, body: { code: 0, msg: 'ok', data: { ok: true } } }
+    })
+    const pendingGet = feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '读', path: '/open-apis/read', auth: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getStub.apiCalls()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(500)
+    const getResponse = await pendingGet
+    expect(getResponse.data).toEqual({ ok: true })
+    expect(getStub.apiCalls()).toHaveLength(2)
+
+    vi.useRealTimers()
+    let postCalls = 0
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      postCalls += 1
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const postError = await feishuRequest({ apiName: '写超时', path: '/open-apis/write', method: 'POST', body: {}, auth: false, timeoutMs: 10 }).catch((reason: Error) => reason)
+    expect(postError.message).toContain('请求超时')
+    expect(postCalls).toBe(1)
+  })
+
+  it('stops retrying when the caller aborts during a Retry-After wait', async () => {
+    const stub = installFetchStub(() => ({ status: 429, body: { code: 99991400, msg: 'rate limited' }, headers: { 'retry-after': '10' } }))
+    const controller = new AbortController()
+    const pending = feishuRequest({ apiName: '限流写', path: '/open-apis/write', method: 'POST', body: {}, auth: false, signal: controller.signal })
+    await vi.waitFor(() => expect(stub.apiCalls()).toHaveLength(1))
+    controller.abort()
+    await expect(pending).rejects.toThrow(/请求已取消/)
+    expect(stub.apiCalls()).toHaveLength(1)
+  })
+
+  it('retries token acquisition on 429/5xx with Retry-After', async () => {
+    let tokenCalls = 0
+    const mock = vi.fn(async (input: any) => {
+      const url = new URL(typeof input === 'string' ? input : input.url)
+      if (url.pathname === '/open-apis/auth/v3/tenant_access_token/internal') {
+        tokenCalls += 1
+        if (tokenCalls === 1) {
+          return new Response(JSON.stringify({ code: 503, msg: 'down' }), { status: 503, headers: { 'retry-after': '0' } })
+        }
+        return new Response(JSON.stringify({ code: 0, msg: 'ok', tenant_access_token: 't-retried', expire: 7200 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ code: 0, msg: 'ok', data: { ok: true } }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', mock)
+    const response = await feishuRequest<{ data?: { ok?: boolean } }>({ apiName: '读', path: '/open-apis/read' })
+    expect(response.data).toEqual({ ok: true })
+    expect(tokenCalls).toBe(2)
+  })
+
+  it('shares an inflight token request without letting one caller abort cancel another', async () => {
+    let resolveToken: (response: Response) => void = () => {}
+    const pendingToken = new Promise<Response>((resolve) => {
+      resolveToken = resolve
+    })
+    let tokenCalls = 0
+    const mock = vi.fn((input: any) => {
+      const url = new URL(typeof input === 'string' ? input : input.url)
+      if (url.pathname === '/open-apis/auth/v3/tenant_access_token/internal') {
+        tokenCalls += 1
+        return pendingToken
+      }
+      throw new Error(`unexpected ${url.pathname}`)
+    })
+    vi.stubGlobal('fetch', mock)
+    const first = new AbortController()
+    const second = new AbortController()
+    const signalA = first.signal
+    const signalB = second.signal
+    const tokenA = getTenantToken(signalA)
+    const tokenB = getTenantToken(signalB)
+    await Promise.resolve()
+    expect(tokenCalls).toBe(1)
+    first.abort()
+    await expect(tokenA).rejects.toThrow(/请求已取消/)
+    resolveToken(new Response(JSON.stringify({ code: 0, msg: 'ok', tenant_access_token: 't-shared', expire: 7200 }), { status: 200 }))
+    await expect(tokenB).resolves.toBe('t-shared')
+    await expect(getTenantToken()).resolves.toBe('t-shared')
+    expect(tokenCalls).toBe(1)
+    second.abort()
   })
 })

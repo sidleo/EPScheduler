@@ -55,8 +55,8 @@ describe('节点 Schema x-help（general 13 节点）', () => {
     expect(helpCount, 'general 13 节点顶层 x-help 总数').toBeGreaterThanOrEqual(80)
     expect(
       countHelpKeys(general.map((item: any) => item.configSchema)),
-      'general 13 节点运行时下发 x-help 字段总数（98 = 96 个定义处 + code/script 共享的 language/runtime 各计一次）',
-    ).toBe(98)
+      'general 13 节点运行时下发 x-help 字段总数（99 = 97 个定义处 + code/script 共享的 language/runtime 各计一次）',
+    ).toBe(99)
 
     const expectHelp = (code: string, fields: string[]) => {
       const props = byCode[code]?.configSchema?.properties ?? {}
@@ -71,7 +71,7 @@ describe('节点 Schema x-help（general 13 节点）', () => {
     expectHelp('general.script', ['path', 'args', 'pass_params_env', 'params_env_keys', 'timeout_seconds', 'test_mode'])
     expectHelp('general.noop', ['sleep_seconds', 'output'])
     expectHelp('general.command', ['command', 'shell', 'cwd', 'env', 'timeout_seconds', 'test_mode'])
-    expectHelp('general.http_request', ['url', 'method', 'headers', 'auth', 'query', 'body', 'timeout_seconds', 'test_method'])
+    expectHelp('general.http_request', ['url', 'method', 'headers', 'auth', 'query', 'body', 'raw_body', 'timeout_seconds', 'max_response_bytes', 'expect_status', 'parse_json', 'test_method'])
     expectHelp('general.file_list', ['dir', 'recursive', 'max_entries'])
     expectHelp('general.file_read', ['path', 'format', 'max_bytes'])
     expectHelp('general.file_write', ['path', 'format', 'content', 'append', 'overwrite'])

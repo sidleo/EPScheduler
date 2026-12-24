@@ -433,7 +433,7 @@ also returns 409 `plugin.extension_id_conflict` with details
 
 The default built-ins are:
 
-- `@epscheduler/plugin-general` (id `general`, "通用节点", version `1.2.1`,
+- `@epscheduler/plugin-general` (id `general`, "通用节点", version `1.2.2`,
   order 0, `canDisable: false`): metadata for the thirteen `general.*` nodes and
   permissions `subprocess` and `network`. The server composition root loads
   its component itself and registers the built-in metadata.
@@ -526,8 +526,8 @@ guidance (format, example, default or consequence), a single line typically
 at most 60 characters rather than a paragraph, shown next to the field label
 as an info icon with a Tooltip on hover and keyboard focus; optional short
 `placeholder` values give inline examples, while required markers, validation
-errors and loading states stay inline. The thirteen general nodes provide 98
-`x-help` entries (96 definitions; shared language/runtime hints counted on both code and script) and `@epscheduler/plugin-feishu` 1.2.1 provides 39 entries
+errors and loading states stay inline. The thirteen general nodes provide 99
+`x-help` entries (97 definitions; shared language/runtime hints counted on both code and script) and `@epscheduler/plugin-feishu` 1.2.2 provides 41 entries
 across its four nodes while full `description` text is preserved. External
 plugins add `x-help` when they want Web hints. These hints
 do not change JSON Schema validation.
