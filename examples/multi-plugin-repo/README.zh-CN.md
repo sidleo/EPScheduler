@@ -7,7 +7,7 @@
 - `packages/alpha` → `@example/eps-plugin-alpha@0.1.0`，注册 `alpha.hello`（纯节点，返回问候文本）
 - `packages/beta` → `@example/eps-plugin-beta@0.2.0`，注册 `beta.bye`（纯节点，返回告别文本）
 
-仓库根 `package.json` 不带 `epscheduler` 字段；`eps-plugin-pack` 会自动发现 `packages/*` 与 `plugins/*` 下声明了 `epscheduler` 的包（按目录名排序）。也可以用重复的 `--package <相对目录>` 显式指定。
+仓库根 `package.json` 不带 `epscheduler` 字段；`eps-plugin-pack` 会自动发现 `plugins/builtin/*` 与 `plugins/external/*` 下声明了 `epscheduler` 的包，并兼容扫描旧的 `packages/*` 与 `plugins/*`（每个目录内按名称排序）。本示例使用旧的 `packages/*` 布局。也可以用重复的 `--package <相对目录>` 显式指定。
 
 ## 构建
 

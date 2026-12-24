@@ -12,7 +12,7 @@ The migration moves:
 
 - job definitions and revisions through the legacy YAML export format;
 - node types by installing matching node packages: generic nodes ship in
-  `plugins/general`, organization-specific nodes come from a private plugin
+  `plugins/builtin/general`, organization-specific nodes come from a private plugin
   repository with the same `engines.epscheduler` / `apiVersion` contract;
 - job code and SQL assets by deploying files to each user's personal scope
   under `EPS_ASSETS_DIR/users/<userId>/` on the v1 host (on upgrade, all

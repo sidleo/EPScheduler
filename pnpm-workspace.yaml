@@ -1,7 +1,8 @@
 packages:
   - apps/*
   - packages/*
-  - plugins/*
+  - plugins/builtin/*
+  - plugins/external/*
   - examples/*
 onlyBuiltDependencies:
   - esbuild

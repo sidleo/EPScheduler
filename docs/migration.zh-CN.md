@@ -12,7 +12,7 @@
 
 - 通过旧版 YAML 导出格式迁移作业定义与修订；
 - 通过安装匹配的节点包迁移节点类型：通用节点随
-  `plugins/general` 提供，组织专属节点来自私有插件
+  `plugins/builtin/general` 提供，组织专属节点来自私有插件
   仓库，遵循相同的 `engines.epscheduler` / `apiVersion` 契约；
 - 将文件部署到 v1 主机上各用户的个人作用域 `EPS_ASSETS_DIR/users/<userId>/`
   以迁移作业代码与 SQL 资产（升级时，放在旧基础根目录下的所有普通文件会在启动时

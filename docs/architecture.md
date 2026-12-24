@@ -55,27 +55,35 @@ jobs; runs by runs; `/api/jobs/:code/backfill*` and `/api/backfills*` by
 backfill; `/api/alerts*` by alerts; node catalog and runtime environments by
 catalog; scheduler and settings have no routes; plugins is metadata-only).
 The single built-in manifest lives in `apps/server/src/builtin-manifest.ts`;
-all plugin packages live under `plugins/`: `general`, `feishu`, `nodes`,
-`assets`, `jobs`, `runs`, `backfill`, `alerts`, `scheduler`, `catalog` and
-`admin` (`@epscheduler/plugin-*` package names unchanged). The `nodes`,
-`assets`, `jobs`, `runs`, `backfill`, `alerts`, `scheduler`, `catalog` and
-`admin` packages are private built-in implementations imported by
-`apps/server`; `plugins` and `settings` remain metadata-only built-in entries
-without package directories. `@epscheduler/core` keeps only base service
-implementations and `feature-shared`; `plugins/admin` owns the admin plugin
-code and `plugins/scheduler` owns the scheduler plugin (including its class).
-`packages/` contains only `core`, `sdk` and `plugin-tooling`
-(`@epscheduler/plugin-tooling`, formerly `plugin-kit`; CLI command names
-`eps-plugin-check`/`eps-plugin-pack` are unchanged and external plugin
-development should depend on the new name). These built-in workspace packages
-are not installable plugin bundles and do not allow external takeover of
-built-in host routes or compiled pages. The plugin manager wires manifest
+plugins are split under `plugins/` into built-in and external directories.
+Built-in packages live in
+`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
+`plugins/builtin/general` is the default-loaded generic node pack (13 nodes),
+and `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
+are private built-in implementation packages imported by `apps/server`
+(`@epscheduler/plugin-*` package names unchanged). The repository's
+external/installable plugin lives in `plugins/external/feishu`
+(`@epscheduler/plugin-feishu`). The built-in manifest still lists twelve
+built-ins; `plugins` and `settings` remain metadata-only entries without
+package directories. `@epscheduler/core` keeps only base service
+implementations and `feature-shared`; `plugins/builtin/admin` owns the admin
+plugin code and `plugins/builtin/scheduler` owns the scheduler plugin (including
+its class). `pnpm-workspace.yaml` includes `plugins/builtin/*` and
+`plugins/external/*`. `packages/` contains only `core`, `sdk` and
+`plugin-tooling` (`@epscheduler/plugin-tooling`, formerly `plugin-kit`; CLI
+command names `eps-plugin-check`/`eps-plugin-pack` are unchanged and external
+plugin development should depend on the new name). `discoverPluginPackages`
+supports `plugins/builtin/*` and `plugins/external/*` while retaining legacy
+`packages/*` and `plugins/*` scanning compatibility. Built-in implementation
+packages are not installable plugin bundles and do not allow external takeover
+of built-in host routes or compiled pages. The plugin manager wires manifest
 metadata/config to each component. `apps/server` build (`build:deps`) builds
-`plugin-tooling`, `plugin-general` and the built-in plugin packages (nodes,
-assets, jobs, runs, backfill, alerts, scheduler, catalog, admin); deployments
-must copy the built `@epscheduler/plugin-*` `dist` outputs into `node_modules`
-by package name alongside the server/core/sdk outputs, with source directories
-under `plugins/*` (old `packages/plugin-*` paths no longer exist).
+`plugin-tooling`, `plugins/builtin/general` and the nine built-in implementation
+packages (nodes, assets, jobs, runs, backfill, alerts, scheduler, catalog,
+admin); deployments must copy the built `@epscheduler/plugin-*` `dist` outputs
+into `node_modules` by package name alongside the server/core/sdk outputs, with
+source directories under `plugins/builtin/*` and `plugins/external/*` (old
+`plugins/<name>` and `packages/plugin-*` paths no longer exist).
 `ctx.secrets`, `ctx.process` and `ctx.triggers` are bootstrapped at the
 composition root and are not disableable with the runs plugin.
 

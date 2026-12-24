@@ -48,23 +48,28 @@
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
 节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；`/api/jobs/:code/backfill*` 与
 `/api/backfills*` 属于 backfill；`/api/alerts*` 属于 alerts；scheduler 与 settings 无路由，
-plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`；所有插件包
-集中在 `plugins/`：`general`、`feishu`、`nodes`、`assets`、`jobs`、`runs`、`backfill`、
-`alerts`、`scheduler`、`catalog` 与 `admin`（`@epscheduler/plugin-*` 包名保持不变）。
-其中 `nodes`、`assets`、`jobs`、`runs`、`backfill`、`alerts`、`scheduler`、`catalog`、
-`admin` 是供 `apps/server` 导入的私有内置实现包；`plugins` 与 `settings` 仍是无独立包
-目录的 metadata-only 内置项。`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；
-`plugins/admin` 拥有 admin 插件代码，`plugins/scheduler` 拥有 scheduler 插件（含 Scheduler
-类）。`packages/` 只剩 `core`、`sdk` 与 `plugin-tooling`（`@epscheduler/plugin-tooling`，原
-`plugin-kit`；CLI 命令 `eps-plugin-check`/`eps-plugin-pack` 不变，外部插件开发应改用新
-名称）。这些内置 workspace 包不是可安装的插件 bundle，也不允许外部接管内置宿主路由或
-编译页面。插件管理器把清单元数据/配置接到各组件。`apps/server` 构建（`build:deps`）会构建
-`plugin-tooling`、`plugin-general` 与全部内置插件包（nodes、assets、jobs、runs、backfill、
-alerts、scheduler、catalog、admin）；部署时必须把构建后的 `@epscheduler/plugin-*` 各包
-`dist` 按包名复制到 `node_modules`，并与 server/core/sdk 产物一起携带；源码目录在
-`plugins/*`（旧 `packages/plugin-*` 路径已不存在）。`ctx.secrets`、`ctx.process` 与
-`ctx.triggers` 在组合根引导，不随 runs 插件停用。
-
+plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-manifest.ts`；插件按内置/外置分目录放在
+`plugins/` 下。内置包位于
+`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`：
+`plugins/builtin/general` 是默认加载的通用节点包（13 个节点），
+`plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
+是供 `apps/server` 导入的私有内置实现包（`@epscheduler/plugin-*` 包名不变）。仓库内的
+外置/可安装插件位于 `plugins/external/feishu`（`@epscheduler/plugin-feishu`）。内置清单
+仍为十二个；`plugins` 与 `settings` 仍是无独立包目录的 metadata-only 内置项。
+`@epscheduler/core` 只保留基础服务实现与 `feature-shared`；`plugins/builtin/admin` 拥有
+admin 插件代码，`plugins/builtin/scheduler` 拥有 scheduler 插件（含 Scheduler 类）。
+`pnpm-workspace.yaml` 包含 `plugins/builtin/*` 与 `plugins/external/*`。`packages/` 只剩
+`core`、`sdk` 与 `plugin-tooling`（`@epscheduler/plugin-tooling`，原 `plugin-kit`；CLI 命令
+`eps-plugin-check`/`eps-plugin-pack` 不变，外部插件开发应改用新名称）。
+`discoverPluginPackages` 支持 `plugins/builtin/*` 与 `plugins/external/*`，同时保留旧
+`packages/*`/`plugins/*` 扫描兼容。内置实现包不是可安装的插件 bundle，也不允许外部接管
+内置宿主路由或编译页面。插件管理器把清单元数据/配置接到各组件。`apps/server` 构建
+（`build:deps`）会构建 `plugin-tooling`、`plugins/builtin/general` 与九个内置实现包（nodes、
+assets、jobs、runs、backfill、alerts、scheduler、catalog、admin）；部署时必须把构建后的
+`@epscheduler/plugin-*` 各包 `dist` 按包名复制到 `node_modules`，并与 server/core/sdk 产物
+一起携带；源码目录在 `plugins/builtin/*` 与 `plugins/external/*`（旧 `plugins/<name>` 与
+`packages/plugin-*` 路径已不存在）。`ctx.secrets`、`ctx.process` 与 `ctx.triggers` 在组合根
+引导，不随 runs 插件停用。
 ### 作业变量、secretRef 与掩码
 
 `JobDraft.variableDefs?: JobVariableDef[]` 声明作业级变量（`key`、`type`

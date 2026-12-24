@@ -314,6 +314,17 @@ describe('buildRelease / discovery', () => {
       mkdirSync(join(repo, 'plugins', 'plain'), { recursive: true })
       writeFileSync(join(repo, 'plugins', 'plain', 'package.json'), JSON.stringify({ name: 'plain' }))
       expect(discoverPluginPackages(repo)).toHaveLength(2)
+      // Canonical layout: builtin and external plugin packages live in separate subdirectories.
+      mkdirSync(join(repo, 'plugins', 'builtin', 'gamma'), { recursive: true })
+      mkdirSync(join(repo, 'plugins', 'external', 'delta'), { recursive: true })
+      writeFileSync(join(repo, 'plugins', 'builtin', 'gamma', 'package.json'), JSON.stringify(validManifest({ name: '@example/eps-plugin-gamma' })))
+      writeFileSync(join(repo, 'plugins', 'external', 'delta', 'package.json'), JSON.stringify(validManifest({ name: '@example/eps-plugin-delta' })))
+      expect(discoverPluginPackages(repo)).toEqual([
+        join(repo, 'packages', 'alpha'),
+        join(repo, 'packages', 'beta'),
+        join(repo, 'plugins', 'builtin', 'gamma'),
+        join(repo, 'plugins', 'external', 'delta'),
+      ])
       expect(discoverPluginPackages(root)).toEqual([])
     } finally {
       removeDir(root)

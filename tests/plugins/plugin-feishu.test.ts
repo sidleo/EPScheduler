@@ -1,6 +1,6 @@
 /**
  * @epscheduler/plugin-feishu 独立黑盒测试（不 import 产品实现）：
- * - 用 plugin-tooling 打包 plugins/feishu → 离线 bundle → install-bundle 安装到隔离 server
+ * - 用 plugin-tooling 打包 plugins/external/feishu → 离线 bundle → install-bundle 安装到隔离 server
  * - EPS_FEISHU_BASE_URL 指向本地 fake 飞书（tests/helpers/fake-feishu.ts），不访问真实外网
  * - 覆盖：清单/节点目录/schema、feishu.message 校验与 skip/send/真实发送/错误映射/脱敏、
  *   feishu.sheets metainfo/read/replace/clear（值转换、range 优先级、last_col 清理旧行、skip_if_same、
@@ -34,8 +34,8 @@ const tempDirs: string[] = []
 const TERMINAL = ['success', 'failed', 'cancelled', 'interrupted']
 
 beforeAll(async () => {
-  // 1) 构建（若缺 dist）+ 用 plugin-tooling CLI 把 plugins/feishu 打成临时离线 bundle
-  const feishuDir = join(REPO_ROOT, 'plugins/feishu')
+  // 1) 构建（若缺 dist）+ 用 plugin-tooling CLI 把 plugins/external/feishu 打成临时离线 bundle
+  const feishuDir = join(REPO_ROOT, 'plugins/external/feishu')
   const cli = join(REPO_ROOT, 'packages/plugin-tooling/dist/cli.js')
   // dist 缺失或源码有更新时重建，避免打包到过期 dist
   const distEntry = join(feishuDir, 'dist/index.js')
@@ -54,7 +54,7 @@ beforeAll(async () => {
   tempDirs.push(releaseDir)
   execFileSync(
     process.execPath,
-    [cli, 'pack', '--repo', 'plugins/feishu', '--out', releaseDir, '--release', VERSION, '--clean'],
+    [cli, 'pack', '--repo', 'plugins/external/feishu', '--out', releaseDir, '--release', VERSION, '--clean'],
     { cwd: REPO_ROOT, stdio: 'pipe' },
   )
   expect(existsSync(join(releaseDir, 'eps-plugins.json'))).toBe(true)

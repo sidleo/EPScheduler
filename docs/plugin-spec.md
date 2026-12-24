@@ -62,23 +62,30 @@ web/                 # optional static pages for extension Web UI
 For a multi-package repository, each package has its own `package.json`; one
 release produces one `eps-plugins.json` and one tarball per package.
 
-In this repository, all plugin packages live under `plugins/`: `general` and
-`feishu` are node packs, while `plugins/nodes`, `plugins/assets`, `plugins/jobs`,
-`plugins/runs`, `plugins/backfill`, `plugins/alerts`, `plugins/scheduler`,
-`plugins/catalog` and `plugins/admin` are private workspace packages
-(`@epscheduler/plugin-<name>`) that export the in-memory built-in plugin
-implementations used by the server composition root. They are not installable
-plugin packages, have no release index/tarball, and are not accepted as a
-substitute for external plugin bundles. The built-in plugin metadata remains in
+In this repository, plugins are separated under `plugins/` into built-in and
+external directories. Built-in packages live in
+`plugins/builtin/{general,nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`:
+`plugins/builtin/general` is the default-loaded built-in generic node pack,
+while `plugins/builtin/{nodes,assets,jobs,runs,backfill,alerts,scheduler,catalog,admin}`
+are private workspace packages (`@epscheduler/plugin-<name>`) exporting the
+in-memory built-in plugin implementations used by the server composition root.
+The repository's external/installable plugin lives in `plugins/external/feishu`
+(`@epscheduler/plugin-feishu`). Package names remain `@epscheduler/plugin-*`.
+Built-in implementation packages are not installable plugin packages, have no
+release index/tarball, and are not accepted as a substitute for external plugin
+bundles. The built-in plugin metadata remains in
 `apps/server/src/builtin-manifest.ts` (12 built-ins; `plugins` and `settings`
 are metadata-only entries with no package directory). `@epscheduler/core` keeps
 only base service implementations plus `feature-shared`; admin and scheduler
-plugin code live in `plugins/admin` and `plugins/scheduler`. `packages/`
-contains only `core`, `sdk` and `plugin-tooling`: `@epscheduler/plugin-tooling`
-is the authoring/CLI package (formerly `plugin-kit`; `eps-plugin-check` and
-`eps-plugin-pack` command names are unchanged), and external plugin repositories
-should depend on `@epscheduler/plugin-tooling`.
-
+plugin code live in `plugins/builtin/admin` and `plugins/builtin/scheduler`.
+`packages/` contains only `core`, `sdk` and `plugin-tooling`:
+`@epscheduler/plugin-tooling` is the authoring/CLI package (formerly
+`plugin-kit`; `eps-plugin-check` and `eps-plugin-pack` command names are
+unchanged), and external plugin repositories should depend on
+`@epscheduler/plugin-tooling`. Its `discoverPluginPackages` scans
+`plugins/builtin/*` and `plugins/external/*` and retains legacy `packages/*` and
+`plugins/*` scanning compatibility. Both plugin directories are pnpm workspace
+globs (`plugins/builtin/*`, `plugins/external/*`).
 ## 3. Package manifest
 
 A plugin package is a standard npm-style ESM package:
@@ -794,8 +801,8 @@ through the admin API. Run it directly with `node` (no package install or
 `packages/plugin-tooling` build is required):
 
 ```bash
-node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
-node scripts/release-plugin.mjs --package plugins/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
+node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu
+node scripts/release-plugin.mjs --package plugins/external/feishu --release 1.2.2 --out /srv/eps-bundles/feishu \
   --deploy --server https://eps.example.com --token-file /secure/eps-token --activate
 ```
 

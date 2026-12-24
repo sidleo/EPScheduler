@@ -25,7 +25,7 @@ eps-plugin-check tarball <file.tgz> [--sha256 <hex>] [--engine 1.0.0] [--json]
 # Validate a release directory/index: index structure + each tarball digest + manifest consistency + missing/unlisted tarballs
 eps-plugin-check index <eps-plugins.json|dir> [--engine 1.0.0] [--json]
 
-# Pack a release: discovers plugin packages (a root package.json with epscheduler, or packages under packages/* / plugins/*)
+# Pack a release: discovers plugin packages (a root package.json with epscheduler, or packages under plugins/builtin/* and plugins/external/*; legacy packages/* and plugins/* are also scanned)
 eps-plugin-pack --repo <dir> [--package <relative-dir>]... --out <outDir> --release <name>
                 [--commit <40-hex>] [--engine 1.0.0] [--clean] [--json]
 ```
@@ -34,6 +34,7 @@ When invoking the script directly, pass the subcommand (or use the bin name `eps
 
 - `--clean` removes old `*.tgz` files and `eps-plugins.json` from the output directory only after every package has validated/packed successfully (other files are untouched).
 - Without `--commit`, the commit is read via `git -C <repo> rev-parse HEAD`; non-git directories must pass an explicit 40-character commit.
+- Package discovery checks a root manifest with an `epscheduler` block first; otherwise it scans `plugins/builtin/*`, `plugins/external/*` and (for compatibility) legacy `packages/*` and `plugins/*`, keeping only directories whose `package.json` declares `epscheduler` (names sorted within each parent directory).
 - Release artifacts: `<scope-name>-<version>.tgz` (for example `@acme/eps-plugin-warehouse` → `acme-eps-plugin-warehouse-1.2.0.tgz`) and `eps-plugins.json`. An offline bundle / set of release assets is "the index plus the tarballs it lists".
 
 ## Library API
@@ -125,10 +126,10 @@ createPluginTestHost(pluginExport, {
 - `dispose()`: runs cleanup functions collected from `ctx.effect`/`apply` and reports nodes left registered (`dispose-leak`).
 - Companion utilities: `createRecordingLogger()`, `createMemorySecrets(initial?)`, `createMockProcessService(handler?)` (records calls and allows custom results), `emptyProcessResult(overrides?)`, `createTestAssets(root?)` (an in-memory stand-in for `ctx.assets` that rejects absolute paths, `..`, and backslashes per host rules).
 
-> This helper populates the legacy `ctx.assets` field (from the `assets` option or `createTestAssets()`); it does not populate `ctx.userAssets` or `ctx.userId`. Nodes that read `ctx.userAssets ?? ctx.assets` therefore use the supplied legacy test assets. It is a lightweight stand-in and does not replace real Cordis/host integration tests. For testing real `inject` and fiber disposal, using `cordis`'s `Context` is still recommended (see `plugins/general/tests/plugin.test.ts` for an example). Do not call `dryRun` yourself inside a node's `execute` based on mode — the runner handles it.
+> This helper populates the legacy `ctx.assets` field (from the `assets` option or `createTestAssets()`); it does not populate `ctx.userAssets` or `ctx.userId`. Nodes that read `ctx.userAssets ?? ctx.assets` therefore use the supplied legacy test assets. It is a lightweight stand-in and does not replace real Cordis/host integration tests. For testing real `inject` and fiber disposal, using `cordis`'s `Context` is still recommended (see `plugins/builtin/general/tests/plugin.test.ts` for an example). Do not call `dryRun` yourself inside a node's `execute` based on mode — the runner handles it.
 
 ## Examples
 
 - [`examples/demo-plugin`](../../examples/demo-plugin/README.md): single-plugin template and build script.
 - [`examples/multi-plugin-repo`](../../examples/multi-plugin-repo/README.md): repository fixture where two packages share one release.
-- [`plugins/general`](../../plugins/general/README.md): full implementation and tests for the 7 general nodes.
+- [`plugins/builtin/general`](../../plugins/builtin/general/README.md): full implementation and tests for the 7 general nodes.

@@ -25,7 +25,7 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # Pack an offline bundle (release directory: eps-plugins.json + tarball)
-node packages/plugin-tooling/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
+node packages/plugin-tooling/dist/cli.js pack --repo plugins/external/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
 node packages/plugin-tooling/dist/cli.js index /tmp/eps-feishu-release
 ```
 
@@ -36,14 +36,14 @@ The packing commands require `packages/plugin-tooling` to be built first (`pnpm 
 `tests/live.test.ts` exercises the real Feishu OpenAPI against a temporary Base. It is **skipped by default** and never runs as part of normal `pnpm test` / `vitest run` unless `EPS_FEISHU_LIVE_TEST=1` is set. Do not commit credentials.
 
 ```bash
-# From plugins/feishu (or use --filter @epscheduler/plugin-feishu test:live)
+# From plugins/external/feishu (or use --filter @epscheduler/plugin-feishu test:live)
 EPS_FEISHU_LIVE_TEST=1 \
 EPS_FEISHU_APP_ID="<tenant app id>" \
 EPS_FEISHU_APP_SECRET="<tenant app secret>" \
 pnpm --filter @epscheduler/plugin-feishu test:live
 
 # Equivalent direct binary invocation
-cd plugins/feishu
+cd plugins/external/feishu
 EPS_FEISHU_LIVE_TEST=1 EPS_FEISHU_APP_ID=... EPS_FEISHU_APP_SECRET=... \
   ./node_modules/.bin/vitest run tests/live.test.ts
 ```

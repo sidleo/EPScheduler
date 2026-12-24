@@ -25,7 +25,7 @@ pnpm --filter @epscheduler/plugin-feishu test
 pnpm --filter @epscheduler/plugin-feishu build
 
 # 打包离线 bundle（发布目录：eps-plugins.json + tarball）
-node packages/plugin-tooling/dist/cli.js pack --repo plugins/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
+node packages/plugin-tooling/dist/cli.js pack --repo plugins/external/feishu --out /tmp/eps-feishu-release --release 1.2.2 --clean
 node packages/plugin-tooling/dist/cli.js index /tmp/eps-feishu-release
 ```
 
@@ -36,14 +36,14 @@ node packages/plugin-tooling/dist/cli.js index /tmp/eps-feishu-release
 `tests/live.test.ts` 会针对一个临时多维表格调用真实飞书开放平台接口。该文件**默认跳过**，只有设置 `EPS_FEISHU_LIVE_TEST=1` 才会运行，普通 `pnpm test` / `vitest run` 不会联网。不要把凭据写入仓库。
 
 ```bash
-# 在 plugins/feishu 下（或使用 --filter @epscheduler/plugin-feishu test:live）
+# 在 plugins/external/feishu 下（或使用 --filter @epscheduler/plugin-feishu test:live）
 EPS_FEISHU_LIVE_TEST=1 \
 EPS_FEISHU_APP_ID="<租户应用 id>" \
 EPS_FEISHU_APP_SECRET="<租户应用 secret>" \
 pnpm --filter @epscheduler/plugin-feishu test:live
 
 # 等价地直接调用二进制
-cd plugins/feishu
+cd plugins/external/feishu
 EPS_FEISHU_LIVE_TEST=1 EPS_FEISHU_APP_ID=... EPS_FEISHU_APP_SECRET=... \
   ./node_modules/.bin/vitest run tests/live.test.ts
 ```
