@@ -257,12 +257,13 @@ describe('backfill: planning', () => {
       c.insertRun('bf-plan', 7, { mode: 'test', params: { date: '20250106', run_hhmm: '0930' } })
       c.insertRun('bf-plan', 8, { trigger_type: 'manual_test', params: { date: '20250107', run_hhmm: '0930' } })
       c.insertRun('bf-plan', 10, { params: { date: '20250108', run_hhmm: '0930' }, created_at: '2025-01-09T02:16:00.000Z' })
+      c.insertRun('bf-plan', 11, { params: { date: '20250109', run_hhmm: '0930', deploy: false, send_card: false } })
 
       const plan = c.backfill.plan('bf-plan', {
-        dates: ['2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04', '2025-01-05', '2025-01-06', '2025-01-07', '2025-01-08', '2025-02-30', '2999-01-01'],
+        dates: ['2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04', '2025-01-05', '2025-01-06', '2025-01-07', '2025-01-08', '2025-01-09', '2025-02-30', '2999-01-01'],
         slots: ['09:30', '10:16', '18:20', '25:00'],
       })
-      expect(plan.items).toHaveLength(40)
+      expect(plan.items).toHaveLength(44)
       const at = (date: string, slot: string) => plan.items.find((i) => i.date === date && i.slot === slot)!
       // date-major ordering: first four items are 2025-01-01 slots in input order
       expect(plan.items.slice(0, 4).map((i) => `${i.date} ${i.slot}`)).toEqual([
@@ -282,6 +283,7 @@ describe('backfill: planning', () => {
       expect(at('2025-01-06', '09:30').status).toBe('pending') // test run ignored
       expect(at('2025-01-07', '09:30').status).toBe('pending') // manual_test ignored
       expect(at('2025-01-08', '09:30')).toEqual({ date: '2025-01-08', slot: '09:30', status: 'skipped', existingRunSeq: 10 })
+      expect(at('2025-01-09', '09:30').status).toBe('pending') // safe preview run (deploy=false/send_card=false) ignored
       expect(at('2025-01-01', '25:00')).toEqual({ date: '2025-01-01', slot: '25:00', status: 'invalid', reason: 'invalid_slot' })
       for (const slot of ['09:30', '10:16', '18:20', '25:00']) {
         expect(at('2025-02-30', slot)).toEqual({ date: '2025-02-30', slot, status: 'invalid', reason: 'invalid_date' })

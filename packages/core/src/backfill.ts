@@ -212,6 +212,8 @@ export class Backfill implements BackfillService {
     const found = new Map<string, number>()
     for (const row of rows) {
       const params = safeJsonParse<Record<string, unknown>>(row.params_json, {})
+      // A preview/safe run (deploy=false or send_card=false) must not suppress a real backfill for that slot.
+      if (params.deploy === false || params.send_card === false) continue
       const compactDate = compactDateOf(params.date)
       const compactSlot = compactSlotOf(params.run_hhmm)
       let key: string | undefined
