@@ -1138,7 +1138,11 @@ describe('general.script JavaScript / TypeScript', () => {
     expect(result.status).toBe('success')
     const output = result.output as Record<string, any>
     expect(output.returncode).toBe(0)
-    expect(output.stderr).toBe('')
+    const stderr = String(output.stderr).replace(
+      /^\(node:\d+\) ExperimentalWarning: Transform Types is an experimental feature and might change at any time\r?\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n)?/,
+      '',
+    )
+    expect(stderr).toBe('')
     expect(output.stdout).toContain('ts-log-line')
     expect(output.json).toMatchObject({ env: 'prod', x: '5', job: 'test-job', channel: 'real', seq: '1', enumValue: 'real', args: ['--flag', 'v'] })
 
