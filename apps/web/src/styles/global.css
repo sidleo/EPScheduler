@@ -3748,6 +3748,13 @@ textarea.mono-input {
   color: var(--color-text-secondary);
 }
 
+.job-access-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .hook-list {
   display: flex;
   flex-direction: column;

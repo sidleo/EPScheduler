@@ -23,7 +23,7 @@
 
 | 服务 | 归属 | 职责 |
 |---|---|---|
-| `ctx.db` | 内核 | SQLite 连接、事务辅助与迁移（v1 初始模式、v2 内置插件状态、v3 组件状态、v4 作业资源） |
+| `ctx.db` | 内核 | SQLite 连接、事务辅助与迁移（v1 初始模式、v2 内置插件状态、v3 组件状态、v4 作业资源、v5 作业负责人与授权） |
 | `ctx.events` | 内核 | `GET /api/events` 上面向运行、节点、日志与插件更新的服务端事件（SSE）扇出 |
 | `ctx.audit` | 内核 | 带密钥脱敏的仅追加审计记录 |
 | `ctx.auth` | 内核 | 用户、会话、口令哈希、RBAC 与 CSRF 校验；`/api/auth/*` |
@@ -73,6 +73,37 @@ plugins 仅元数据）。单一内置清单位于 `apps/server/src/builtin-mani
 catalog、admin）；部署时必须把构建后的 `@epscheduler/plugin-*` 各包 `dist` 按包名复制到
 `node_modules`，并与 server/core/sdk 产物一起携带；源码目录在 `plugins/*`（已淘汰的
 `packages/plugin-*` 路径不存在）。
+
+### 作业负责人与访问控制
+
+作业归属真实用户账号（`jobs.owner_user_id`），并可在 `job_authorizations`
+（`job_code`、`user_id`、`granted_by`、`created_at`）中保存显式授权名单。
+`JobSummary` 暴露 `owner`/`ownerUserId`，`JobDetail` 暴露 `authorizations`；
+`JobDraft` 不再包含负责人字段。创建、复制与导入把操作者设为负责人；存量作业
+按旧自由文本 `draft_json.owner` 与用户名精确匹配回填一次（migration v5 的
+`ALTER TABLE` 与一次性回填在同一事务），未匹配的作业保持无负责人（仅管理员可操作），
+直到管理员指定。可见性要求存在有效负责人账号：无负责人作业仅管理员可见/可操作，其他
+用户的授权行保留但在无负责人期间不生效，重新指定有效负责人后恢复生效。管理员仍可
+出现在授权名单中，但不影响其实际权限。
+
+访问控制分层生效：宿主路由保留全局 `read`/`run`/`edit` 能力校验，作业相关处理器
+再校验调用者是否为管理员或负责人/被授权人。不可见作业返回 404，并从
+`GET /api/jobs`、`/api/runs`、`/api/backfills`、`/api/alerts`、
+`/api/jobs/resource-archives`、`/api/events` 以及 `/api/system/stats` 的作业/运行
+计数中过滤；运行、批量运行、告警插件路由、内核事件流与统计、资源归档均使用同一
+可见性判断；事件流在每条事件上重新认证并读取最新角色。只有负责人或管理员可以通过
+`PUT /api/jobs/:code/access` 修改负责人/授权名单；该路由以 `read` 能力注册并由处理器
+校验负责人/管理员，因此角色不含编辑/运行能力的负责人仍可管理访问权限，而实际的作业
+编辑与运行仍要求对应角色能力。访问权限管理与其他作业写操作在每作业 FIFO 锁内复核
+可见性/负责人，因此排队请求不会越过并发发生的负责人转让或授权撤销；访问权限变更
+不重算排期。用户停用后负责人/授权记录保留但无法登录；删除用户会在删除用户的同一
+事务中清空其拥有作业的 `owner_user_id` 并删除其本人的授权记录，其他用户的授权保留
+（无负责人期间不生效）。调度器、webhook 与钩子等自动触发不检查作业 ACL，因此负责人
+不可用也不会停止自动运行。归档清单保存负责人与授权名单，恢复时为仍存在的账号重建
+这些记录；只有真正 pre-v5 的归档 manifest（job 对象没有 `owner_user_id` 属性）才回退
+按旧自由文本负责人匹配，现代归档的 `owner_user_id` 为 null 或账号已删除时恢复为无
+负责人，恢复的授权在无负责人期间不生效。
+
 ### 作业变量、secretRef 与掩码
 
 `JobDraft.variableDefs?: JobVariableDef[]` 声明作业级变量（`key`、`type`
@@ -175,8 +206,7 @@ enable/disable/rollback/remove 返回 409 `plugin.builtin_readonly`；`canDisabl
 `canDisable: true` 的组件写状态，`canDisable: false` 的组件保持启用并忽略已存状态）。
 父插件停用保留组件记录，重新启用或重启后重新应用已保存状态；切换组件绝不卸载父插件；
 推断的扩展组件在 owner 活跃（外部或内置 fiber 已加载）时以实时注册刷新，新集合（包括
-空集合）覆盖缓存，升级/回滚不会残留幽灵组件；非活跃 owner 保留最近缓存。migration v4 新增作业资源表/列；组件门控本身仍使用 v3。
-migration。
+空集合）覆盖缓存，升级/回滚不会残留幽灵组件；非活跃 owner 保留最近缓存。migration v4 新增作业资源表/列，migration v5 新增作业负责人与授权表/列；组件门控本身仍使用 v3。
 默认静态 Web 组件为 assets `web:files`（「文件管理」）、jobs `web:jobs`/`web:job-editor`、
 runs `web:runs`/`web:run-detail`、backfill `web:batch-runs`/`api:backfill`、alerts
 `web:alerts`/`api:alerts`、catalog `web:catalog`、plugins `web:plugins`（`canDisable: false`）
@@ -279,16 +309,18 @@ v2 创建 `builtin_plugin_state`（`name`、`enabled` CHECK 0/1、`updated_at`�
 `component_id`、`enabled` CHECK 0/1、`updated_at`，主键
 `(plugin_name, component_id)`），用于保存组件级状态；v4 新增 `job_resources`、
 `job_resource_revisions`、`job_resource_archives`、`job_revisions.resources_digest`
-与 `runs.resources_digest`/`resources_from`，用于作业级资源。迁移是幂等的：旧数据库中 v2
+与 `runs.resources_digest`/`resources_from`，用于作业级资源；v5 新增
+`jobs.owner_user_id` 与 `job_authorizations`（`job_code`、`user_id`、`granted_by`、
+`created_at`，作业/用户删除时级联），用于作业负责人与访问授权。迁移是幂等的：旧数据库中 v2
 名称若为旧的 "user accounts"、v3 名称若为旧的 "account providers"，都会在原地改标签并
 补齐表，旧账号/提供方表保持原样。
 运行记录还保存可为空的 `parent_job_code`、`parent_run_seq` 与 `parent_node_key` 列，
 用于同步子作业运行。启动时会幂等地为旧数据库补齐缺失列并创建父运行索引；这是原地
-模式兼容步骤，`schema_migrations` 包含 `[1, 2, 3, 4]`，历史运行的父字段读回为 `null`。
+模式兼容步骤，`schema_migrations` 包含 `[1, 2, 3, 4, 5]`，历史运行的父字段读回为 `null`。
 
 批量运行记录与明细持久化到 SQLite（`backfill_records` 与 `backfill_items`，启动时幂等建表；
-backfill 本身不新增 migration 版本，migration v4 新增作业资源后 `schema_migrations` 包含
-`[1, 2, 3, 4]`），`params_json` 只保存 masked
+backfill 本身不新增 migration 版本，migration v4 新增作业资源、v5 新增作业负责人与授权后 `schema_migrations` 包含
+`[1, 2, 3, 4, 5]`），`params_json` 只保存 masked
 公开参数快照。每次状态变化/终态在事务内写入记录并重建 items（持久化失败只记日志，不崩溃）。
 DB 保留全部记录；`Backfill.list()`/`GET /api/backfills` 仍返回最近 50 条、最新在前，
 `get(id)` 可回查更早的持久化记录。启动时先恢复仍为 `running` 的批次：整批成为 `failed`，
@@ -716,7 +748,7 @@ busy timeout；调度器以事务方式认领到期工作，因此第二个进�
 仍不是受支持的部署方式。
 
 `EPS_JOB_RESOURCES_DIR`（默认 `<dataDir>/job-resources`）必须与 `EPS_DATA_DIR` 一起备份与
-部署；它被 `.gitignore` 忽略，绝不放入受版本控制目录。升级时 migration v4 幂等应用，已有
+部署；它被 `.gitignore` 忽略，绝不放入受版本控制目录。升级时 migration v4（作业资源）与 v5（作业负责人/授权）幂等应用，已有
 个人文件不受影响。
 
 部分内部部署主机没有 GitHub 出口。因此

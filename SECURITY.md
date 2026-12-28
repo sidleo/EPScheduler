@@ -95,7 +95,7 @@ includes `componentDependents`; `plugin.dependency_unavailable` includes
 `componentMissing` and rolls back failed enables). `canDisable: false`
 components (for example `web:plugins`) remain enabled. Disabled components
 make their routes, pages, CLI commands and node types unavailable immediately
-while the parent plugin stays active. Migration v4 adds job resources; component gating itself remains on v3.
+while the parent plugin stays active. Migration v4 adds job resources and migration v5 adds job ownership/authorizations; component gating itself remains on v3.
 Dependency validation also runs on activation during `install`,
 `install-bundle` and `install-upload`, on `rollback`, and at startup (`init`):
 failed installs are rolled back to an inactive failed record (no
@@ -183,10 +183,49 @@ current file and no actions; file-management permission does not grant job
 editing rights. Disabling `web:files`, `api:assets` or the assets plugin hides
 `nav-files` and APIs return 404.
 
+Job ownership and access control (migration v5) adds a real-account
+owner (`jobs.owner_user_id`) and explicit `job_authorizations` rows. The v5
+`ALTER TABLE jobs ADD COLUMN owner_user_id` and the one-time legacy-owner
+backfill run in the same transaction. For non-admins, job lists and every
+job-scoped read surface — revisions, job resources and archives,
+runs/logs/events, backfills, alerts, and the job/run counts in
+`/api/system/stats` — include only jobs with a valid owner account that the
+caller owns or is authorized for; hidden jobs return 404 on direct access.
+Visibility requires a valid owner account: a job without one (legacy owner
+text matching no username, or a deleted owner) is admin-only, and other
+users' authorization rows are retained but inert while unowned; they become
+effective again after a valid owner is assigned. Admins may still appear in
+the authorization list without changing their effective permissions.
+Visibility does not grant capabilities: editing/job mutations still require
+`edit`, and manual runs/stop/retry/rerun/backfill still require `run`;
+authorization never elevates the role. Only the current owner or an admin may
+change the owner or authorization list via `PUT /api/jobs/:code/access` (the
+owner may manage access even without edit/run capability; admins bypass all
+job checks). Job access management and other job writes re-check
+visibility/ownership inside the per-job FIFO lock, so queued requests after a
+concurrent ownership transfer or grant revocation are rejected; access changes
+do not recompute schedules. Deleting a user clears that user's owned-job
+`owner_user_id` rows and its own authorizations in the same transaction as the
+user deletion (other users' grants remain, inert while unowned). Scheduler,
+webhook and hook triggers do not consult the job ACL, so automatic runs
+continue if the owner is deactivated or deleted. Alert acknowledgement by
+non-admins requires the key to exist in their currently visible active/history
+feed; hidden and unknown keys both return 404 `alert_not_found` (admins keep
+the legacy unknown-key behavior). Each `/api/events` event re-authenticates
+the session and reloads the current role, so deactivation, deletion, session
+expiry or role downgrade takes effect immediately on an open stream; hidden
+job events are dropped. Job archives snapshot the owner/authorizations and
+restore preserves them for existing accounts. Only true pre-v5 manifests
+(whose `job` object has no `owner_user_id` property) fall back to matching the
+old free-text owner; modern manifests whose `owner_user_id` is null or points
+to a deleted account restore unowned, with restored grants inert until a valid
+owner is assigned. Like the personal asset scope, this is API/runtime access
+control, not a sandbox against trusted plugin or server code.
+
 Job resources (`job://`, `EPS_JOB_RESOURCES_DIR`, default
 `<dataDir>/job-resources`) are trusted data, not a sandbox. Job resource
 routes require an authenticated session with job `read`/`edit` capabilities
-(admin does not bypass the job scope); GET uses `read`, while resource
+(admins bypass owner/authorization checks but still use job-scoped routes); GET uses `read`, while resource
 mutations, copy, migrate and archive restore use `edit`; export keeps `run`
 and import uses `edit`. Paths are validated safe relative POSIX paths (no
 absolute/drive/`..`/backslash/control characters/unsafe Windows names; at most
@@ -224,7 +263,7 @@ remain on the shared legacy base root; only code/script personal assets and
 the code-asset APIs are isolated.
 
 Legacy migration runs once at startup after the administrator seed using
-filesystem marker `.legacy-assets-migrated-v1` (this legacy-copy step adds no database migration; migration v4 is for job resources).
+filesystem marker `.legacy-assets-migrated-v1` (this legacy-copy step adds no database migration; migration v4 is for job resources and migration v5 is for job ownership/authorizations).
 It copies (never moves or overwrites) every regular safe legacy file under
 the base root — excluding top-level `users/`, the marker, stale
 `.eps-asset-write-*.tmp` files, symlinks, non-regular, unsafe or unreadable
@@ -248,7 +287,7 @@ is technical API documentation and is not rendered by the Web form.
 
 Plugins that implement account or credential features own their storage,
 encryption keys, backups and any environment configuration; the core stores no
-accounts and current migrations (v1–v4) create no account tables.
+accounts and current migrations (v1–v5) create no account tables.
 
 ## Credentials
 

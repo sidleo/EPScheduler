@@ -91,6 +91,7 @@ are unchanged), and external plugin repositories should depend on
 package and `plugins/*`, and retains legacy `packages/*` scanning compatibility.
 `plugins/*` is the pnpm workspace glob for the built-in packages in this
 repository.
+
 ## 3. Package manifest
 
 A plugin package is a standard npm-style ESM package:
@@ -516,7 +517,7 @@ enable or restart; toggling a component never unloads the parent plugin
 (`syncRuntimeComponents` pushes disabled ids into the extension registry and
 node registry). The v3 migration is idempotent and relabels an old v3
 "account providers" row in place while leaving legacy tables untouched;
-migration v4 adds job resources while component gating itself remains on v3.
+migration v4 adds job resources and migration v5 adds job ownership/authorizations while component gating itself remains on v3.
 Inferred extension components are refreshed from
 live registrations while a plugin is active (external fiber or built-in
 fiber), and a fresh set — including an empty set — replaces the cache so
@@ -603,8 +604,8 @@ The default built-ins are:
   `/api/backfills*`; components `web:batch-runs` (requires `api:backfill`) and
   `api:backfill`. Persists records/items in SQLite (`backfill_records`/
   `backfill_items`, idempotent creation, no new migration version of its own;
-  migration v4 adds job resources, so `schema_migrations` includes
-  `[1, 2, 3, 4]`), recovers interrupted `running`
+  migration v4 adds job resources and migration v5 adds job ownership/authorizations, so `schema_migrations` includes
+  `[1, 2, 3, 4, 5]`), recovers interrupted `running`
   batches on startup as `failed` (`pending` items `cancelled`), keeps old
   records beyond the 50-record list window, and audits terminal batches via
   `backfill.finish` plus `backfill.complete`/`backfill.failed`/`backfill.cancel`.
@@ -843,7 +844,7 @@ are read at run time, so saved changes apply to later runs including
 published jobs. Legacy base-root files are copied once at startup to eligible
 existing personal roots (admin/editor or revision publishers) using
 `.legacy-assets-migrated-v1`; this legacy-copy step adds no database
-migration (migration v4 is the job-resource schema). See
+migration (migration v4 is the job-resource schema and v5 is the job-ownership/authorization schema). See
 [job-resources.md](job-resources.md) and
 [api-contract.md](api-contract.md#code-assets) for storage, endpoints and
 limits.
@@ -973,7 +974,7 @@ until a full round makes no progress (multi-level reverse-ordered dependency
 chains converge), and unresolved plugins remain failed/disabled. Active built-in
 components that persist as enabled but require missing components are
 automatically disabled by writing `enabled=0` to `plugin_component_state`
-(migration v3). Migration v4 adds job resources; component gating itself remains on v3.
+(migration v3). Migration v4 adds job resources and migration v5 adds job ownership/authorizations; component gating itself remains on v3.
 
 ## 8. Private and offline installation
 

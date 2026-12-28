@@ -163,6 +163,16 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
       sources: [{ id: 'watchdogFile', label: 'Watchdog 状态文件', available: false, lastTickAt: null, stale: false }],
     })
 
+    // Alerts are visible to users who can access the referenced job.
+    const viewerMe = await api(viewer.token, 'GET', '/api/auth/me')
+    const operatorMe = await api(operator.token, 'GET', '/api/auth/me')
+    const editorMe = await api(editor.token, 'GET', '/api/auth/me')
+    expect((await api(admin.token, 'POST', '/api/jobs', { code: 'job-a', name: 'Alert target' })).status).toBe(201)
+    const grant = await api(admin.token, 'PUT', '/api/jobs/job-a/access', {
+      authorizedUserIds: [viewerMe.body.user.id, operatorMe.body.user.id, editorMe.body.user.id],
+    })
+    expect(grant.status, JSON.stringify(grant.body)).toBe(200)
+
     // State file with kind + extra fields and an old tick -> active/history preserved, stale true.
     mkdirSync(join(root, 'watchdog'), { recursive: true })
     const slotEntry = {
@@ -170,17 +180,24 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
       firstAt: '2025-01-01T02:16:00.000Z', lastAt: '2025-01-01T02:21:00.000Z', runSeq: null, extra: { deep: 1 },
     }
     const historyEntry = { ...slotEntry, key: 'hist:drift:1', kind: 'drift', resolvedAt: '2025-01-01T03:00:00.000Z', resolution: 'backfill' }
+    const hiddenEntry = { ...slotEntry, key: 'slot:job-hidden:2025-01-01:10:16', job: 'job-hidden' }
+    const hiddenHistory = { ...historyEntry, key: 'hist:job-hidden:1', job: 'job-hidden' }
     const oldTick = new Date(Date.now() - 200_000).toISOString()
-    writeFileSync(stateFile, JSON.stringify({ alerts: [slotEntry], history: [historyEntry], lastTickAt: oldTick }), 'utf8')
+    writeFileSync(stateFile, JSON.stringify({ alerts: [slotEntry, hiddenEntry], history: [historyEntry, hiddenHistory], lastTickAt: oldTick }), 'utf8')
     res = await api(viewer.token, 'GET', '/api/alerts')
     expect(res.status).toBe(200)
     expect(res.body).toMatchObject({ available: true, active: [slotEntry], history: [historyEntry], acked: {}, lastTickAt: oldTick, stale: true, source: 'watchdogFile' })
+    expect(res.body.active.map((a: any) => a.key)).not.toContain(hiddenEntry.key)
+    const adminAlerts = await api(admin.token, 'GET', '/api/alerts')
+    expect(adminAlerts.body.active.map((a: any) => a.key)).toContain(hiddenEntry.key)
+    expect(adminAlerts.body.history.map((a: any) => a.key)).toContain(hiddenHistory.key)
+    expect(res.body.history.map((a: any) => a.key)).not.toContain(hiddenHistory.key)
     expect(res.body.active[0].kind).toBe('slot')
     expect(res.body.history[0].kind).toBe('drift')
     expect(res.body.active[0].extra).toEqual({ deep: 1 })
 
     const freshTick = new Date().toISOString()
-    writeFileSync(stateFile, JSON.stringify({ alerts: [slotEntry], history: [], lastTickAt: freshTick }), 'utf8')
+    writeFileSync(stateFile, JSON.stringify({ alerts: [slotEntry, hiddenEntry], history: [], lastTickAt: freshTick }), 'utf8')
     res = await api(viewer.token, 'GET', '/api/alerts')
     expect(res.body).toMatchObject({ available: true, lastTickAt: freshTick, stale: false })
 
@@ -190,14 +207,25 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
     expect((await api(null, 'POST', ackPath, {})).status).toBe(401)
     res = await api(operator.token, 'POST', ackPath, {})
     expect(res.status).toBe(200)
+    expect((await api(operator.token, 'POST', `/api/alerts/${encodeURIComponent(hiddenEntry.key)}/ack`, {})).status).toBe(404)
+    const unknownAck = await api(operator.token, 'POST', '/api/alerts/unknown-alert-key/ack', {})
+    expect(unknownAck.status).toBe(404)
+    expect(unknownAck.body.error.code).toBe('alert_not_found')
     expect(res.body.key).toBe(slotEntry.key)
     expect(res.body.ack.by).toBe('wave-operator')
     expect(res.body.ack.at).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     const acksFile = join(root, 'watchdog', 'acks.json')
     expect(existsSync(acksFile)).toBe(true)
     expect(JSON.parse(readFileSync(acksFile, 'utf8'))[slotEntry.key]).toEqual(res.body.ack)
+    const acksFileAfterAck = join(root, 'watchdog', 'acks.json')
+    const acksData = JSON.parse(readFileSync(acksFileAfterAck, 'utf8'))
+    acksData[hiddenEntry.key] = { by: 'wave-operator', at: new Date().toISOString() }
+    writeFileSync(acksFileAfterAck, JSON.stringify(acksData), 'utf8')
     res = await api(viewer.token, 'GET', '/api/alerts')
     expect(res.body.acked[slotEntry.key]).toEqual({ by: 'wave-operator', at: expect.any(String) })
+    expect(res.body.acked).not.toHaveProperty(hiddenEntry.key)
+    const adminAlertsAfterAck = await api(admin.token, 'GET', '/api/alerts')
+    expect(adminAlertsAfterAck.body.acked).toHaveProperty(hiddenEntry.key)
     const audits = await api(admin.token, 'GET', '/api/system/audits?action=alert.ack&size=10')
     expect(audits.status).toBe(200)
     expect(audits.body.items[0]).toMatchObject({ actor: 'wave-operator', action: 'alert.ack', target: slotEntry.key })

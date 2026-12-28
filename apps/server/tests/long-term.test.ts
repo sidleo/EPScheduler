@@ -212,8 +212,14 @@ describe('long-term backend: extension slots/page roles, runs filters, root trig
     const code = 'filter-http-job'
     let res = await api(token, 'POST', '/api/jobs', { code, name: 'Filter Job' })
     expect(res.status).toBe(201)
+    const viewerMe = await api(viewer.token, 'GET', '/api/auth/me')
+    expect(viewerMe.status).toBe(200)
+    const grant = await api(token, 'PUT', `/api/jobs/${code}/access`, {
+      authorizedUserIds: [viewerMe.body.user.id],
+    })
+    expect(grant.status, JSON.stringify(grant.body)).toBe(200)
     const draft = {
-      name: 'Filter Job', description: '', group: '', tags: [], owner: 'admin',
+      name: 'Filter Job', description: '', group: '', tags: [],
       schedule: { kind: 'manual', timezone: 'UTC' },
       concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 2 },
       defaultParams: {}, retryNum: 0, nodeTimeoutSeconds: 0, runTimeoutSeconds: 0,

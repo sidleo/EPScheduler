@@ -54,6 +54,10 @@ jobs:
 旧配置按 `python` 处理。旧文件中的 `enabled` 是给操作员的
 元数据；请只在 v1 中完成校验、测试运行与发布后再启用。
 
+旧版 YAML 的 `owner` 字段仅作信息展示，导入时会被忽略：导入者成为新作业的
+负责人（见 api-contract.zh-CN.md「作业访问控制」）。从早期 v1 数据库升级的
+存量作业只把旧的 `draft_json.owner` 作为迁移输入；它不再被返回，也不可编辑。
+
 在多语言节点之前创建的既有 v1 开发数据库，其草稿可能
 仍包含旧的 `general.script` 配置字段 `python`。请重新导入
 旧版 YAML（或用 `runtime` 重新保存该草稿）后再校验和
@@ -119,11 +123,31 @@ README（例如兄弟目录 `EPScheduler_feishu` 仓库），其版本与节点�
 `POST /api/jobs/resource-archives/:id/restore`（或 `eps job resource archive list|restore`）列出
 并恢复归档为停用且无 webhook token 的作业。详见 [job-resources.zh-CN.md](job-resources.zh-CN.md)。
 
+## 作业负责人与授权升级
+
+migration v5 新增 `jobs.owner_user_id` 与 `job_authorizations` 表
+（`job_code`、`user_id`、`granted_by`、`created_at`；作业或用户删除时外键级联）。
+首次升级且新增该列时，`ALTER TABLE jobs ADD COLUMN owner_user_id` 与一次性回填在
+同一事务内执行：用存量自由文本 `draft_json.owner`（去除首尾空白）与
+`users.username` 精确匹配回填；未匹配、为空或草稿损坏的作业保持
+`owner_user_id = NULL`：这些作业及其运行/资源仅管理员可见可操作，直到管理员通过
+`PUT /api/jobs/:code/access` 指定负责人。其他用户的授权行会保留但在无负责人期间
+不生效，重新指定有效负责人后恢复生效。回填只在新增列时执行一次，之后创建同名用户不会
+自动继承无主作业。存量作业的授权名单为空。删除用户会在删除用户的同一事务中清空其
+拥有作业的 `owner_user_id` 并删除其本人的授权记录；其他用户的授权保留（无负责人期间
+不生效）。删除作业的归档清单会保存负责人与授权名单，恢复归档时若相关账号仍存在则一并
+恢复。只有真正 pre-v5 的归档 manifest（job 对象没有 `owner_user_id` 属性）才回退按
+旧负责人文本匹配；现代归档的 `owner_user_id` 为 null 或账号已删除时恢复为无负责人，
+恢复的授权在无负责人期间不生效。
+
+迁移后的旧 YAML 导入会忽略 `owner` 字段：新作业归导入人所有。复制作业同样归复制人，
+不继承源作业的授权。详见 [api-contract.zh-CN.md](api-contract.zh-CN.md#作业访问控制)。
+
 ## 运行历史模式兼容
 
 升级时会在启动阶段为现有 `runs` 表幂等补上可为空的 `parent_job_code`、
 `parent_run_seq` 与 `parent_node_key` 列，并创建 `(parent_job_code, parent_run_seq)`
-索引。这是原地兼容步骤：`schema_migrations` 包含 `[1, 2, 3, 4]`（v4 新增作业资源），
+索引。这是原地兼容步骤：`schema_migrations` 包含 `[1, 2, 3, 4, 5]`（v4 新增作业资源，v5 新增作业负责人与授权），
 历史运行数据保留且父字段读回为 `null`，不需要单独执行迁移命令。`RunSummary`/`RunDetail` 始终包含这
 三个可空字段；`GET /api/runs` 支持成对使用 `parentJobCode`+`parentRunSeq` 或使用
 `rootOnly=1` 查看运行树。

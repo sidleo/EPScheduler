@@ -38,7 +38,6 @@ function makeDraft(overrides: Record<string, any> = {}): any {
     description: '',
     group: '',
     tags: [],
-    owner: 'tester',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 },
     defaultParams: { region: 'east', nested: { code: 'R1' }, flag: true },
@@ -241,7 +240,7 @@ describe('draft normalization & dirty comparison', () => {
     const draft = normalizeDraftStrict({ name: 'n', graph: { nodes: [{ nodeKey: 'a', typeCode: 't.pure', config: { msg: 'x' }, resource: {} }] } })
     expect(draft.description).toBe('')
     expect(draft.group).toBe('')
-    expect(draft.owner).toBe('')
+    expect('owner' in draft).toBe(false)
     expect(draft.schedule).toEqual({ kind: 'manual', timezone: 'Asia/Shanghai' })
     expect(draft.concurrency).toEqual({ policy: 'allow', queueLimit: 0, maxParallelNodes: 4 })
     expect(draft.retryNum).toBe(0)
@@ -256,7 +255,7 @@ describe('draft normalization & dirty comparison', () => {
       timeoutOverride: null,
     })
     // A stored revision written before an optional field existed compares equal after normalization.
-    const oldStored = { name: 'n', description: '', group: '', tags: [], owner: '', schedule: { kind: 'manual', timezone: 'Asia/Shanghai' }, concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 }, defaultParams: {}, retryNum: 0, nodeTimeoutSeconds: 300, runTimeoutSeconds: 3600, graph: { nodes: [{ nodeKey: 'a', typeCode: 't.pure', config: { msg: 'x' } }], edges: [], hooks: [] } }
+    const oldStored = { name: 'n', description: '', group: '', tags: [], owner: 'legacy-owner', schedule: { kind: 'manual', timezone: 'Asia/Shanghai' }, concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 }, defaultParams: {}, retryNum: 0, nodeTimeoutSeconds: 300, runTimeoutSeconds: 3600, graph: { nodes: [{ nodeKey: 'a', typeCode: 't.pure', config: { msg: 'x' } }], edges: [], hooks: [] } }
     expect(stableStringify(sanitizeDraft(oldStored).draft)).toBe(stableStringify(draft))
   })
 
@@ -343,7 +342,7 @@ describe('audit redaction', () => {
 describe('sqlite migrations, audit & auth', () => {
   it('migrates idempotently, supports nested transactions and audit pagination', () => {
     const db = new Db(':memory:')
-    expect(db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(4)
+    expect(db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(5)
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='user_accounts'")).toBeUndefined()
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='builtin_plugin_state'")).toBeTruthy()
     expect(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='plugin_component_state'")).toBeTruthy()
@@ -742,7 +741,7 @@ describe('migration v2 compatibility with legacy removed v2 rows', () => {
       expect(raw.prepare('SELECT name FROM schema_migrations WHERE version = 2').get()).toEqual({ name: 'builtin plugin state' })
       // Idempotent second run.
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 5 })
       expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='plugin_component_state'").get()).toBeTruthy()
     } finally {
       raw.close()
@@ -768,7 +767,7 @@ describe('migration v3 compatibility with legacy account-provider rows', () => {
       expect(raw.prepare('SELECT name FROM schema_migrations WHERE version = 3').get()).toEqual({ name: 'plugin component state' })
       // Idempotent second run.
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 5 })
     } finally {
       raw.close()
     }
@@ -792,11 +791,11 @@ describe('run parent provenance schema ensure', () => {
         { job_code: 'legacy-job', run_seq: 7, status: 'success', parent_job_code: null, parent_run_seq: null, parent_node_key: null },
       ])
       // The idempotent ALTER is not a versioned migration: existing migration rows stay unchanged.
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 5 })
       expect(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_runs_parent'").get()).toBeTruthy()
       // Second run is a no-op (no duplicate-column errors, same row count).
       runMigrations(raw)
-      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 4 })
+      expect(raw.prepare('SELECT COUNT(*) AS c FROM schema_migrations').get()).toEqual({ c: 5 })
       expect(raw.prepare('SELECT COUNT(*) AS c FROM runs').get()).toEqual({ c: 1 })
     } finally {
       raw.close()

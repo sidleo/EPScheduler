@@ -37,7 +37,6 @@ function draftWith(nodes: NodeSpec[], edges: EdgeSpec[], defaultParams: Record<s
     description: '',
     group: '',
     tags: [],
-    owner: 'owner',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     schedules: [{ kind: 'manual', timezone: 'Asia/Shanghai' }],
     concurrency: { policy: 'skip', queueLimit: 1, maxParallelNodes: -1 },

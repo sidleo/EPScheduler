@@ -61,6 +61,26 @@
   `users/<userId>/`；匿名 401，Cookie 非 GET 需 CSRF，跨用户访问 404 且不泄漏内容，
   管理员也不能跨用户访问；成功 DELETE 记录 `asset.delete` 审计，失败不审计。不要把
   个人作用域改回共享根目录，也不要引入 `users/<id>` 前缀到节点配置/响应。
+- 作业按负责人/授权隔离（migration v5）：作业归属真实用户账号（`jobs.owner_user_id`）并可有
+  `job_authorizations` 显式授权名单；`JobDraft` 不再包含负责人字段。非管理员只能查看/操作存在有效
+  负责人账号且调用者是其负责人或被授权人的作业（及其修订、资源、运行、日志、批量运行、告警、事件、
+  统计与归档），不可见作业对直接访问返回 404、对列表/事件流/统计过滤；无负责人（负责人被删或存量
+  未匹配）的作业仅管理员可见/可操作，其他用户的授权行保留但无负责人期间不生效，重新指定负责人后
+  恢复生效；管理员对无负责人作业单独提交非空授权名单返回 400 `invalid_request`。编辑（`edit`）与
+  运行（`run`）在可见性之外仍要求全局角色能力，授权不提升角色；只有负责人或管理员可通过
+  `PUT /api/jobs/:code/access` 修改负责人/授权名单（该路由用 `read` 能力，处理器与每作业锁内均复核
+  负责人/可见性；负责人即使角色不能编辑/运行也可管理访问权限，转让/撤权后排队请求会被拒绝，访问
+  变更不重算排期），管理员始终例外且可出现在授权名单中（无需显式授权）。作业访问管理与草稿、发布、
+  回滚、删除、资源写入等写操作在每作业 FIFO 锁内复核可见性/负责人。调度器、webhook 与 hooks 等
+  自动触发不检查负责人，停用/删除负责人不影响自动运行。创建、复制、导入的新作业归操作者所有；存量
+  作业按旧自由文本 `draft_json.owner` 与用户名精确匹配回填一次（migration v5 的 `ALTER TABLE` 与
+  回填在同一事务）；删除用户清理其负责人身份与授权并在同一事务完成。归档清单保存负责人/授权并在
+  恢复时保留（现代归档的 `owner_user_id` 为 null 或账号已删除时保持无负责人，授权行恢复但无负责人
+  期间不生效）；仅真正 pre-v5 的归档 manifest（job 对象没有 `owner_user_id` 属性）才回退用旧
+  `draft_json.owner` 匹配用户名。告警 ack 对非管理员只允许当前 active/history 中可见的告警，隐藏与
+  未知 key 统一 404 `alert_not_found`（管理员未知 key 保持旧行为）；`/api/events` 每条事件重新认证
+  并读取最新角色，降权/停用/删除/会话失效立即生效。不要削弱上述可见性过滤、权限校验或自动触发语义；
+  契约见 `docs/api-contract.md`（Job access control）与双语文档。
 - 执行身份：测试运行/重试使用发起用户；正式运行/重试（手动、调度器、webhook、
   retry-failed）及 hooks 使用最新已发布修订的发布者（`created_by`）；`userAssets` 由
   runner 注入，不可用时安全失败，不能回退 legacy 根。`general.command` 等仍使用共享
@@ -82,7 +102,7 @@
 - Legacy 资源迁移在启动时一次性复制（不移动/不覆盖），标记
   `<EPS_ASSETS_DIR>/.legacy-assets-migrated-v1` 存在即跳过；不要删除标记或绕过迁移
   规则来重放/复活已删文件，变更前需备份 assets。这一 legacy 复制步骤本身不新增数据库 migration；
-  当前 schema 已到 v4（作业资源）。
+  当前 schema 已到 v5（作业资源 + 作业负责人与授权）。
 - 扩展设置贡献走 `ctx.extensions.registerSettings(owner,{id,title,description?,order?,pageId})`
   与 `GET /api/ext/settings`（`read`）；设置页由始终启用的 `@epscheduler/plugin-settings`
   （`web:settings`）提供，对所有已登录角色可用且独立于 admin；非 admin 只展示插件设置且不请求管理 API；被活动 settings 分区引用的外部页面从主导航

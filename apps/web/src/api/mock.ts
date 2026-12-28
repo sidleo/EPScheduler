@@ -15,6 +15,8 @@ import type {
   EdgeSpec,
   HookSpec,
   Issue,
+  JobAssignableUser,
+  JobAuthorization,
   JobDetail,
   JobDraft,
   JobRevision,
@@ -1299,6 +1301,9 @@ interface MockSession {
 interface MockJobRecord {
   code: string
   enabled: boolean
+  /** 负责人用户名；空字符串表示未指定（仅管理员可操作）。 */
+  owner: string
+  authorizations: Array<{ username: string; grantedBy: string | null; createdAt: string }>
   draft: JobDraft
   revisions: JobRevision[]
   updatedAt: string
@@ -1367,10 +1372,12 @@ const MOCK_RUNTIME_ENVIRONMENTS: RuntimeEnvironments = {
   ],
 }
 
+type MockUser = User & { password: string; numericId: number }
+
 interface MockState {
   installed: boolean
   session: MockSession | null
-  users: Array<User & { password: string }>
+  users: MockUser[]
   jobs: MockJobRecord[]
   runs: MockRunRecord[]
   plugins: PluginInfo[]
@@ -1443,7 +1450,6 @@ function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
     description: partial.description ?? '',
     group: partial.group ?? '',
     tags: partial.tags ?? [],
-    owner: partial.owner ?? 'admin',
     schedule: schedules[0]!,
     schedules,
     concurrency: partial.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
@@ -1497,6 +1503,8 @@ function createSeedJobs(state: MockState): void {
     const record: MockJobRecord = {
       code,
       enabled,
+      owner: 'admin',
+      authorizations: [],
       draft: clone(draft),
       revisions: [],
       updatedAt: opts.updatedAt ?? hoursAgo(3),
@@ -1559,7 +1567,6 @@ function createSeedJobs(state: MockState): void {
       description: '每日汇总订单、支付与库存数据，计算同环比并导出明细，完成后通知并归档。',
       group: '数据加工',
       tags: ['每日', '核心指标'],
-      owner: 'admin',
       schedule: baseSchedule('cron'),
       defaultParams: { bizDate: '{{ ds }}', region: '全部' },
       retryNum: 1,
@@ -1589,7 +1596,6 @@ function createSeedJobs(state: MockState): void {
       description: '生成日报并导出 Excel，随后通过邮件发送给值班人员。',
       group: '报表生成',
       tags: ['每日', '报表'],
-      owner: 'admin',
       schedule: { kind: 'cron', cron: '30 7 * * 1-5', timezone: 'Asia/Shanghai', misfireGraceSeconds: 300, coalesce: true },
       retryNum: 1,
       graph: { nodes, edges: [es('load_data', 'build_report'), es('build_report', 'export_excel'), es('export_excel', 'notify_email')], hooks: [] },
@@ -1609,7 +1615,6 @@ function createSeedJobs(state: MockState): void {
       description: '每 5 分钟探测网关健康状态，异常时发送告警。',
       group: '巡检',
       tags: ['巡检'],
-      owner: 'admin',
       schedule: { kind: 'interval', intervalSeconds: 300, timezone: 'Asia/Shanghai', misfireGraceSeconds: 60, coalesce: true },
       retryNum: 0,
       graph: { nodes, edges: [es('ping_gateway', 'check_result'), es('check_result', 'alert_on_failure')], hooks: [] },
@@ -1629,7 +1634,6 @@ function createSeedJobs(state: MockState): void {
       description: '等待外部系统回传巡检结果，回调到达后汇总并结束。',
       group: '巡检',
       tags: ['巡检', '长时运行'],
-      owner: 'admin',
       schedule: { kind: 'interval', intervalSeconds: 600, timezone: 'Asia/Shanghai', misfireGraceSeconds: 120, coalesce: true },
       graph: { nodes, edges: [es('prepare_watch', 'wait_callback'), es('wait_callback', 'finish_watch')], hooks: [] },
     })
@@ -1647,7 +1651,6 @@ function createSeedJobs(state: MockState): void {
       description: '每周清理过期的执行日志与临时文件（尚未发布）。',
       group: '清理',
       tags: ['清理'],
-      owner: 'admin',
       schedule: { kind: 'cron', cron: '0 3 * * 0', timezone: 'Asia/Shanghai', misfireGraceSeconds: 300, coalesce: false },
       graph: { nodes, edges: [es('scan_logs', 'clean_logs')], hooks: [] },
     })
@@ -1665,7 +1668,6 @@ function createSeedJobs(state: MockState): void {
       description: '在指定日期把导出文件打包归档到冷存储目录。',
       group: '清理',
       tags: ['归档'],
-      owner: 'admin',
       schedule: baseSchedule('date'),
       graph: { nodes, edges: [es('collect_files', 'archive_files_step')], hooks: [] },
     })
@@ -1687,7 +1689,6 @@ function createSeedJobs(state: MockState): void {
       description: '每日拉取两个来源的数据进行对账，出现差异时输出对账报告。',
       group: '数据加工',
       tags: ['每日', '对账'],
-      owner: 'admin',
       schedule: baseSchedule('cron'),
       retryNum: 1,
       graph: { nodes, edges: [es('fetch_source_a', 'merge_sources'), es('fetch_source_b', 'merge_sources'), es('merge_sources', 'validate_merge'), es('validate_merge', 'compare_metrics_step'), es('compare_metrics_step', 'reconcile_report')], hooks: [] },
@@ -1707,7 +1708,6 @@ function createSeedJobs(state: MockState): void {
       description: '由合作方从外部系统触发，把请求参数同步到下游接口。',
       group: '数据同步',
       tags: ['外部触发'],
-      owner: 'admin',
       schedule: baseSchedule('manual'),
       defaultParams: { source: 'partner', batchSize: 100 },
       graph: { nodes, edges: [es('prepare_sync', 'sync_remote'), es('sync_remote', 'finish_sync')], hooks: [] },
@@ -1722,7 +1722,6 @@ function createSeedJobs(state: MockState): void {
       description: '用于演示空画布与校验问题列表。',
       group: '示例',
       tags: [],
-      owner: 'admin',
       schedule: baseSchedule('manual'),
       graph: { nodes: [], edges: [], hooks: [] },
     })
@@ -1741,7 +1740,6 @@ function createSeedJobs(state: MockState): void {
       description: '每周一汇总上周各区域指标并导出周报。',
       group: '数据加工',
       tags: ['每周'],
-      owner: 'admin',
       schedule: { kind: 'cron', cron: '0 6 * * 1', timezone: 'Asia/Shanghai', misfireGraceSeconds: 600, coalesce: true },
       graph: { nodes, edges: [es('collect_weekly', 'rollup_weekly'), es('rollup_weekly', 'export_weekly')], hooks: [] },
     })
@@ -2608,10 +2606,10 @@ function buildInitialState(): MockState {
     installed: false,
     session: null,
     users: [
-      { id: 'u_admin', username: 'admin', displayName: '系统管理员', role: 'admin', active: true, password: MOCK_PASSWORD },
-      { id: 'u_editor', username: 'editor', displayName: '流程编辑者', role: 'editor', active: true, password: MOCK_PASSWORD },
-      { id: 'u_operator', username: 'operator', displayName: '值班操作员', role: 'operator', active: true, password: MOCK_PASSWORD },
-      { id: 'u_viewer', username: 'viewer', displayName: '只读查看者', role: 'viewer', active: true, password: MOCK_PASSWORD },
+      { id: 'u_admin', numericId: 1, username: 'admin', displayName: '系统管理员', role: 'admin', active: true, password: MOCK_PASSWORD },
+      { id: 'u_editor', numericId: 2, username: 'editor', displayName: '流程编辑者', role: 'editor', active: true, password: MOCK_PASSWORD },
+      { id: 'u_operator', numericId: 3, username: 'operator', displayName: '值班操作员', role: 'operator', active: true, password: MOCK_PASSWORD },
+      { id: 'u_viewer', numericId: 4, username: 'viewer', displayName: '只读查看者', role: 'viewer', active: true, password: MOCK_PASSWORD },
     ],
     jobs: [],
     runs: [],
@@ -2667,6 +2665,53 @@ function currentUser(state: MockState): (User & { password: string }) | null {
 
 function publicUser(user: User): User {
   return { id: user.id, username: user.username, displayName: user.displayName, role: user.role, active: user.active }
+}
+
+function mockUserNumericId(state: MockState, username: string): number | null {
+  const user = state.users.find((u) => u.username === username)
+  return user ? user.numericId : null
+}
+
+/** A mock job is visible to non-admins only when it has a valid owner account and the caller owns or is granted it. */
+function mockJobVisible(state: MockState, user: User, job: MockJobRecord): boolean {
+  if (user.role === 'admin') return true
+  if (job.owner === '' || !state.users.some((u) => u.username === job.owner)) return false
+  if (job.owner === user.username) return true
+  return job.authorizations.some(
+    (entry) => entry.username === user.username && state.users.some((u) => u.username === entry.username),
+  )
+}
+
+function visibleMockJobs(state: MockState, user: User): MockJobRecord[] {
+  return state.jobs.filter((job) => mockJobVisible(state, user, job))
+}
+
+function findVisibleJob(state: MockState, user: User, code: string): MockJobRecord {
+  const job = findJob(state, code)
+  if (!mockJobVisible(state, user, job)) throw new MockHttpError(404, 'not_found', `作业 ${code} 不存在`)
+  return job
+}
+
+function visibleMockJobCodes(state: MockState, user: User): Set<string> {
+  return new Set(visibleMockJobs(state, user).map((job) => job.code))
+}
+
+function mockAuthorization(
+  state: MockState,
+  entry: { username: string; grantedBy: string | null; createdAt: string },
+): JobAuthorization | null {
+  const user = state.users.find((u) => u.username === entry.username)
+  const userId = mockUserNumericId(state, entry.username)
+  if (!user || userId === null) return null
+  return {
+    userId,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    active: user.active,
+    grantedBy: entry.grantedBy,
+    createdAt: entry.createdAt,
+  }
 }
 
 const ROLE_RANK: Record<Role, number> = { viewer: 0, operator: 1, editor: 2, admin: 3 }
@@ -2843,7 +2888,8 @@ function jobSummary(state: MockState, job: MockJobRecord): JobSummary {
     description: job.draft.description,
     group: job.draft.group,
     tags: [...job.draft.tags],
-    owner: job.draft.owner,
+    owner: state.users.some((u) => u.username === job.owner) ? job.owner : '',
+    ownerUserId: mockUserNumericId(state, job.owner),
     enabled: job.enabled,
     schedule: schedules[0]!,
     schedules,
@@ -2870,6 +2916,9 @@ function jobDetail(state: MockState, job: MockJobRecord): JobDetail {
     draft: clone(job.draft),
     webhookConfigured: job.webhookConfigured,
     revision: rev ? clone(rev) : null,
+    authorizations: job.authorizations
+      .map((entry) => mockAuthorization(state, entry))
+      .filter((entry): entry is JobAuthorization => entry !== null),
   }
 }
 
@@ -3363,7 +3412,6 @@ function ensureValidDraft(body: Partial<JobDraft>): JobDraft {
     description: typeof body.description === 'string' ? body.description : '',
     group: typeof body.group === 'string' ? body.group : '',
     tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
-    owner: typeof body.owner === 'string' ? body.owner : '',
     schedule: schedules[0]!,
     schedules,
     concurrency: body.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
@@ -4478,7 +4526,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     if (state.jobs.some((item) => item.code === code)) throw new MockHttpError(409, 'conflict', `作业编码 ${code} 已存在，bundle 导入不会覆盖已有作业`)
     const now = iso(Date.now())
     const record: MockJobRecord = {
-      code, enabled: false, draft: ensureValidDraft(definition), revisions: [], updatedAt: now, createdAt: now,
+      code, enabled: false, owner: user.username, authorizations: [], draft: ensureValidDraft(definition), revisions: [], updatedAt: now, createdAt: now,
       webhookConfigured: false, lastSeq: 0, nextRevId: state.nextRevisionId,
     }
     const resStore: MockCodeAssetStore = {}
@@ -4548,7 +4596,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
       const search = (url.searchParams.get('search') ?? '').trim().toLowerCase()
       const group = (url.searchParams.get('group') ?? '').trim()
       const enabledParam = url.searchParams.get('enabled')
-      let list = state.jobs.map((j) => jobSummary(state, j))
+      let list = visibleMockJobs(state, user).map((j) => jobSummary(state, j))
       if (search) {
         list = list.filter(
           (j) =>
@@ -4580,11 +4628,12 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         name,
         description: String(body.description ?? ''),
         group: String(body.group ?? ''),
-        owner: user.username,
       })
       const record: MockJobRecord = {
         code,
         enabled: false,
+        owner: user.username,
+        authorizations: [],
         draft,
         revisions: [],
         updatedAt: iso(Date.now()),
@@ -4597,8 +4646,64 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
       addAudit(state, user.username, 'job.create', `作业 ${code}`, { summary: `创建作业草稿「${name}」` })
       return jsonResponse(200, jobDetail(state, record))
     }
+    if (segments.length === 3 && segments[2] === 'assignable-users' && method === 'GET') {
+      const items: JobAssignableUser[] = state.users
+        .filter((u) => u.active)
+        .map((u) => ({
+          id: mockUserNumericId(state, u.username)!,
+          username: u.username,
+          displayName: u.displayName,
+          role: u.role,
+        }))
+      return jsonResponse(200, { items })
+    }
     const code = segments[2]
-    const job = findJob(state, code)
+    const job = findVisibleJob(state, user, code)
+    if (segments[3] === 'access' && segments.length === 4 && method === 'PUT') {
+      if (user.role !== 'admin' && job.owner !== user.username) {
+        throw new MockHttpError(403, 'forbidden', '只有负责人或管理员可以管理访问权限')
+      }
+      const hasOwner = Object.prototype.hasOwnProperty.call(body, 'ownerUserId')
+      const hasAuths = Object.prototype.hasOwnProperty.call(body, 'authorizedUserIds')
+      if (!hasOwner && !hasAuths) throw new MockHttpError(400, 'invalid_request', 'ownerUserId or authorizedUserIds is required')
+      let nextOwner = job.owner
+      if (hasOwner) {
+        const numeric = Number(body.ownerUserId)
+        if (!Number.isInteger(numeric) || numeric < 1) throw new MockHttpError(400, 'invalid_request', 'ownerUserId 必须为正整数')
+        const target = state.users.find((u) => u.numericId === numeric)
+        if (!target) throw new MockHttpError(400, 'invalid_request', `用户 ${String(body.ownerUserId)} 不存在`)
+        nextOwner = target.username
+      }
+      let nextAuths = job.authorizations
+      if (hasAuths) {
+        if (!Array.isArray(body.authorizedUserIds)) {
+          throw new MockHttpError(400, 'invalid_request', 'authorizedUserIds must be an array')
+        }
+        const seen = new Set<string>()
+        const next: Array<{ username: string; grantedBy: string | null; createdAt: string }> = []
+        const now = iso(Date.now())
+        for (const raw of body.authorizedUserIds) {
+          if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
+            throw new MockHttpError(400, 'invalid_request', 'authorizedUserIds 只能包含正整数')
+          }
+          const target = state.users.find((u) => u.numericId === raw)
+          if (!target) throw new MockHttpError(400, 'invalid_request', `用户 ${String(raw)} 不存在`)
+          if (target.username === nextOwner || seen.has(target.username)) continue
+          seen.add(target.username)
+          const existing = job.authorizations.find((entry) => entry.username === target.username)
+          next.push(existing ?? { username: target.username, grantedBy: user.username, createdAt: now })
+        }
+        nextAuths = next
+      }
+      if (hasOwner) nextAuths = nextAuths.filter((entry) => entry.username !== nextOwner)
+      if (nextOwner === '' && nextAuths.length > 0) {
+        throw new MockHttpError(400, 'invalid_request', 'Assign a job owner before authorizing users')
+      }
+      job.owner = nextOwner
+      job.authorizations = nextAuths
+      job.updatedAt = iso(Date.now())
+      return jsonResponse(200, jobDetail(state, job))
+    }
     // 作业级资源（job://）：草稿作用域；与个人 code assets 分开存储；返回/错误兼容
     if (segments[3] === 'resources' && segments[4] === 'files' && segments.length === 5 && method === 'GET') {
       return jsonResponse(200, await mockListJobResources(ownJobResourceStore(state, code)))
@@ -4882,7 +4987,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         }
         triggerType = triggerRaw.value
       }
-      const list = filterMockRuns(state, {
+      let list = filterMockRuns(state, {
         jobCode: jobCode || undefined,
         parentJobCode,
         parentRunSeq,
@@ -4890,11 +4995,18 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         status,
         triggerType,
       })
+      if (user.role !== 'admin') {
+        const visibleCodes = visibleMockJobCodes(state, user)
+        list = list.filter((rec) => visibleCodes.has(rec.jobCode))
+      }
       const paged = pageOf(list, url)
       return jsonResponse(200, { ...paged, items: paged.items.map(runSummary) })
     }
     const jobCode = segments[2]
     const runSeq = Number(segments[3])
+    if (!mockJobVisible(state, user, findJob(state, jobCode))) {
+      throw new MockHttpError(404, 'not_found', '运行记录不存在')
+    }
     const rec = findRun(state, jobCode, runSeq)
     if (segments.length === 4 && method === 'GET') {
       return jsonResponse(200, runDetail(rec))
@@ -4978,7 +5090,9 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
   if (segments[1] === 'backfills') {
     if (segments.length === 2 && method === 'GET') {
       for (const rec of state.backfills) advanceMockBackfill(state, rec)
+      const visibleCodes = user.role === 'admin' ? undefined : visibleMockJobCodes(state, user)
       const list = [...state.backfills]
+        .filter((rec) => !visibleCodes || visibleCodes.has(rec.jobCode))
         .sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : b.id.localeCompare(a.id)))
         .slice(0, 50)
         .map(backfillView)
@@ -4986,11 +5100,17 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
     if (segments.length === 3 && method === 'GET') {
       const rec = findMockBackfill(state, segments[2])
+      if (user.role !== 'admin' && !mockJobVisible(state, user, findJob(state, rec.jobCode))) {
+        throw new MockHttpError(404, 'backfill_not_found', `批量运行记录 ${rec.id} 不存在`)
+      }
       advanceMockBackfill(state, rec)
       return jsonResponse(200, backfillView(rec))
     }
     if (segments[3] === 'cancel' && segments.length === 4 && method === 'POST') {
       const rec = findMockBackfill(state, segments[2])
+      if (user.role !== 'admin' && !mockJobVisible(state, user, findJob(state, rec.jobCode))) {
+        throw new MockHttpError(404, 'backfill_not_found', `批量运行记录 ${rec.id} 不存在`)
+      }
       requireRole(state, 'operator')
       advanceMockBackfill(state, rec)
       cancelMockBackfill(state, segments[2], user.username)
@@ -5001,10 +5121,28 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
   // 告警中心
   if (segments[1] === 'alerts') {
     if (segments.length === 2 && method === 'GET') {
-      return jsonResponse(200, alertsView(state))
+      const view = alertsView(state)
+      if (user.role === 'admin') return jsonResponse(200, view)
+      const visible = (entry: AlertEntry): boolean => {
+        const job = state.jobs.find((item) => item.code === entry.job)
+        return job ? mockJobVisible(state, user, job) : false
+      }
+      const active = view.active.filter(visible)
+      const history = view.history.filter(visible)
+      const keys = new Set([...active, ...history].map((entry) => entry.key))
+      const acked = Object.fromEntries(Object.entries(view.acked).filter(([key]) => keys.has(key)))
+      return jsonResponse(200, { ...view, active, history, acked })
     }
     if (segments.length === 4 && segments[3] === 'ack' && method === 'POST') {
       requireRole(state, 'operator')
+      if (user.role !== 'admin') {
+        const view = alertsView(state)
+        const entry = [...view.active, ...view.history].find((item) => item.key === segments[2])
+        const job = entry ? state.jobs.find((item) => item.code === entry.job) : undefined
+        if (!entry || !job || !mockJobVisible(state, user, job)) {
+          throw new MockHttpError(404, 'alert_not_found', '告警不存在')
+        }
+      }
       return jsonResponse(200, ackMockAlert(state, segments[2], user.username))
     }
   }
@@ -5212,10 +5350,12 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     }
     if (segments[2] === 'stats' && method === 'GET') {
       requireUser(state)
+      const visibleJobs = visibleMockJobs(state, user)
+      const visibleCodes = new Set(visibleJobs.map((job) => job.code))
       const stats: SystemStats = {
-        jobs: state.jobs.length,
-        enabledJobs: state.jobs.filter((j) => j.enabled).length,
-        runs: state.runs.length,
+        jobs: visibleJobs.length,
+        enabledJobs: visibleJobs.filter((j) => j.enabled).length,
+        runs: user.role === 'admin' ? state.runs.length : state.runs.filter((run) => visibleCodes.has(run.jobCode)).length,
         plugins: state.plugins.filter((p) => !p.builtin).length,
       }
       if (user.role === 'admin') stats.users = state.users.length
@@ -5241,7 +5381,8 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
       if (password.length < 6) throw new MockHttpError(400, 'invalid_request', '密码长度至少 6 位')
       if (!['admin', 'editor', 'operator', 'viewer'].includes(role)) throw new MockHttpError(400, 'invalid_request', '角色无效')
       if (state.users.some((u) => u.username === username)) throw new MockHttpError(409, 'conflict', `用户名 ${username} 已存在`)
-      const newUser = { id: `u_${Date.now().toString(36)}`, username, displayName, role, active: true, password }
+      const numericId = state.users.reduce((max, item) => Math.max(max, item.numericId), 0) + 1
+      const newUser: MockUser = { id: `u_${Date.now().toString(36)}`, numericId, username, displayName, role, active: true, password }
       state.users.push(newUser)
       addAudit(state, user.username, 'user.create', `用户 ${username}`, { summary: `创建${role}账号` })
       return jsonResponse(200, publicUser(newUser))
@@ -5286,6 +5427,10 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         throw new MockHttpError(409, 'conflict', '不能删除最后一个活动管理员')
       }
       state.users = state.users.filter((u) => u.id !== id)
+      for (const item of state.jobs) {
+        if (item.owner === target.username) item.owner = ''
+        item.authorizations = item.authorizations.filter((entry) => entry.username !== target.username)
+      }
       addAudit(state, user.username, 'user.delete', `用户 ${target.username}`, { summary: '删除用户' })
       return jsonResponse(204, null)
     }

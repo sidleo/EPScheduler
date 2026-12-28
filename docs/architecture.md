@@ -28,7 +28,7 @@ business services, while their base implementations remain in
 
 | Service | Owner | Responsibility |
 |---|---|---|
-| `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state, v3 component state, v4 job resources) |
+| `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state, v3 component state, v4 job resources, v5 job ownership/authorizations) |
 | `ctx.events` | kernel | Server-sent-event fanout on `/api/events` for run, node, log and plugin updates |
 | `ctx.audit` | kernel | Append-only audit records with secret redaction |
 | `ctx.auth` | kernel | Users, sessions, password hashing, RBAC and CSRF checks; `/api/auth/*` |
@@ -99,6 +99,49 @@ alongside the server/core/sdk outputs, with source directories under
 `plugins/*` (retired `packages/plugin-*` paths no longer exist).
 `ctx.secrets`, `ctx.process` and `ctx.triggers` are bootstrapped at the
 composition root and are not disableable with the runs plugin.
+
+### Job ownership and access control
+
+Jobs are owned by real user accounts (`jobs.owner_user_id`) and may carry
+explicit authorizations in `job_authorizations` (`job_code`, `user_id`,
+`granted_by`, `created_at`). `JobSummary` exposes `owner`/`ownerUserId` and
+`JobDetail` exposes `authorizations`; `JobDraft` no longer contains an owner
+field. Create, copy and import set the acting user as owner; legacy jobs are
+backfilled once from the old free-text `draft_json.owner` by exact username
+match (the v5 `ALTER TABLE` and one-time backfill run in the same transaction),
+and unmatched jobs stay unowned (admin-only) until assigned. Visibility requires
+a valid owner account: an unowned job is admin-only, and other users'
+authorization rows are retained but inert until a valid owner is assigned.
+Admins may still appear in the authorization list without changing their
+effective permissions.
+
+Enforcement is layered: host routes keep the global `read`/`run`/`edit`
+capability check, and job-scoped handlers additionally require the caller to
+be an admin or the job's owner/authorized user. Non-visible jobs return 404
+and are filtered from `GET /api/jobs`, `/api/runs`, `/api/backfills`,
+`/api/alerts`, `/api/jobs/resource-archives`, `/api/events`, and the
+job/run counts in `/api/system/stats`. Runs plugin routes, backfill plugin
+routes, alerts plugin routes, the kernel event stream and stats, and job
+resource archives all use the same visibility check; the event stream
+re-authenticates and reloads the role on every event. Only the owner or an
+admin can update the owner/authorization list through
+`PUT /api/jobs/:code/access`; that handler runs under the `read` capability so
+an owner whose role lacks edit/run can still manage access, while actual job
+edits/runs still require the corresponding role capability. Access management
+and other job write operations re-check visibility/ownership inside the
+per-job FIFO lock, so queued requests cannot outlive a concurrent ownership
+transfer or grant revocation; access changes do not recompute schedules.
+Deactivated users keep their owner/grant rows but cannot log in; deleting a
+user clears that user's owned-job `owner_user_id` rows and its own
+authorizations in the same transaction as the user deletion, while other
+users' grants remain inert while the job is unowned. Automatic triggers
+(scheduler, webhooks, hooks) do not consult the job ACL, so they keep running
+even when the owner is unavailable. Archive manifests snapshot the owner and
+authorizations; restore re-creates them for accounts that still exist. Only
+true pre-v5 manifests (whose `job` object has no `owner_user_id` property) fall
+back to matching the old free-text owner; modern manifests whose
+`owner_user_id` is null or points to a deleted account restore unowned, with
+restored grants inert until a valid owner is assigned.
 
 ### Job variables, secretRef and masking
 
@@ -246,7 +289,7 @@ toggling a component never unloads the parent plugin; inferred extension
 components refresh from live registrations while the owner is active (fiber
 loaded), and a fresh set — including an empty set — replaces the cache so
 upgrade/rollback leaves no stale ghost components; inactive owners retain the
-last cache. Migration v4 adds the job-resource tables/columns; component gating itself remains on v3. Default static Web
+last cache. Migration v4 adds the job-resource tables/columns and migration v5 adds job ownership/authorizations; component gating itself remains on v3. Default static Web
 components are assets `web:files` (文件管理), jobs `web:jobs`/`web:job-editor`,
 runs `web:runs`/`web:run-detail`, backfill `web:batch-runs`/`api:backfill`,
 alerts `web:alerts`/`api:alerts`, catalog `web:catalog`, plugins `web:plugins`
@@ -387,7 +430,10 @@ plugins; v3 creates `plugin_component_state` (`plugin_name`, `component_id`,
 `enabled` CHECK 0/1, `updated_at`, primary key `(plugin_name, component_id)`)
 for component-level state; v4 adds `job_resources`,
 `job_resource_revisions`, `job_resource_archives`, `job_revisions.resources_digest`
-and `runs.resources_digest`/`resources_from` for job-scoped resources. The
+and `runs.resources_digest`/`resources_from` for job-scoped resources; v5 adds
+`jobs.owner_user_id` and `job_authorizations` for job ownership/access
+(`job_code`, `user_id`, `granted_by`, `created_at`, cascading on job/user
+delete). The
 migrations are idempotent, so a legacy database with old v2 "user accounts" or
 v3 "account providers" rows is relabelled in place and upgraded; legacy
 account/provider tables are left untouched.
@@ -395,12 +441,12 @@ Run records also store nullable `parent_job_code`, `parent_run_seq` and
 `parent_node_key` columns for synchronous subjob runs. Startup adds missing
 columns to older databases idempotently and creates the parent index; this is
 an in-place schema compatibility step, so `schema_migrations` includes
-`[1, 2, 3, 4]` and legacy runs read back with `null` parent fields.
+`[1, 2, 3, 4, 5]` and legacy runs read back with `null` parent fields.
 
 Batch-run records and items are persisted in SQLite (`backfill_records` and
 `backfill_items`, created idempotently at startup; backfill itself adds no
-migration version, and `schema_migrations` includes `[1, 2, 3, 4]` after v4
-adds job resources), with `params_json` storing only the
+migration version, and `schema_migrations` includes `[1, 2, 3, 4, 5]` after v4
+adds job resources and v5 adds job ownership), with `params_json` storing only the
 masked public params snapshot. Every state change/finish writes the record and
 rebuilds items in a transaction (a persistence failure is logged, not fatal).
 The DB retains all records; `Backfill.list()`/`GET /api/backfills` still return
@@ -1034,7 +1080,8 @@ would still not be a supported deployment.
 `EPS_JOB_RESOURCES_DIR` (default `<dataDir>/job-resources`) must be included
 in backups and deployment copies together with `EPS_DATA_DIR`; it is
 git-ignored and never part of a tracked directory. On upgrade, migration v4
-is applied idempotently and existing personal files are untouched.
+(job resources) and migration v5 (job ownership/authorizations) are applied
+idempotently and existing personal files are untouched.
 
 Some internal deployment hosts have no GitHub egress. Plugin installation
 therefore also supports an offline bundle created on a connected machine

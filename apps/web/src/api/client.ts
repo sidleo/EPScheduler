@@ -11,6 +11,7 @@ import type {
   ExportResponse,
   HealthInfo,
   Issue,
+  JobAssignableUser,
   JobDetail,
   JobDraft,
   JobRevision,
@@ -283,6 +284,15 @@ export const api = {
   },
   updateJob(code: string, draft: JobDraft): Promise<JobDetail> {
     return request<JobDetail>('PUT', `/api/jobs/${encodeURIComponent(code)}`, { body: draft })
+  },
+  updateJobAccess(
+    code: string,
+    body: { ownerUserId?: number; authorizedUserIds?: number[] },
+  ): Promise<JobDetail> {
+    return request<JobDetail>('PUT', `/api/jobs/${encodeURIComponent(code)}/access`, { body })
+  },
+  listAssignableUsers(signal?: AbortSignal): Promise<{ items: JobAssignableUser[] }> {
+    return request<{ items: JobAssignableUser[] }>('GET', '/api/jobs/assignable-users', { signal })
   },
   deleteJob(code: string): Promise<void> {
     return request<void>('DELETE', `/api/jobs/${encodeURIComponent(code)}`)

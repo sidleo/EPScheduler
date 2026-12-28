@@ -15,10 +15,6 @@ export interface DraftIssue {
   message: string
 }
 
-export interface SanitizeOptions {
-  ownerFallback?: string
-}
-
 export interface SanitizeResult {
   draft: JobDraft
   errors: DraftIssue[]
@@ -92,7 +88,7 @@ function parseScheduleInput(
  * fields and validate structural types. Graph semantics (schedule syntax, node
  * types, variables, cycles) are validated by `ctx.graph`.
  */
-export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): SanitizeResult {
+export function sanitizeDraft(input: unknown): SanitizeResult {
   const errors: DraftIssue[] = []
   const err = (field: string, message: string) => errors.push({ field, message })
   const src = isPlainObject(input) ? input : {}
@@ -117,12 +113,6 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
     if (!Array.isArray(src.tags) || src.tags.some((t) => typeof t !== 'string')) err('tags', 'tags must be an array of strings')
     else tags = [...(src.tags as string[])]
   }
-  let owner: string
-  if (src.owner === undefined) owner = opts.ownerFallback ?? ''
-  else if (typeof src.owner !== 'string') {
-    err('owner', 'owner must be a string')
-    owner = opts.ownerFallback ?? ''
-  } else owner = src.owner
 
   // --- schedules -----------------------------------------------------------
   // Canonical drafts always carry `schedules` (non-empty) and `schedule` mirroring its first entry.
@@ -356,7 +346,6 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
       description,
       group,
       tags,
-      owner,
       schedule,
       schedules,
       concurrency,
@@ -372,8 +361,8 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
 }
 
 /** Strict normalization used by PUT /draft and import: throws 400 invalid_request with field errors. */
-export function normalizeDraftStrict(input: unknown, opts: SanitizeOptions = {}): JobDraft {
-  const { draft, errors } = sanitizeDraft(input, opts)
+export function normalizeDraftStrict(input: unknown): JobDraft {
+  const { draft, errors } = sanitizeDraft(input)
   if (errors.length > 0) {
     throw ERR.invalidRequest(`Invalid JobDraft: ${errors[0]!.field || 'draft'} ${errors[0]!.message}`, { issues: errors })
   }
@@ -381,6 +370,6 @@ export function normalizeDraftStrict(input: unknown, opts: SanitizeOptions = {})
 }
 
 /** Normalize a stored draft/revision for dirty comparison; lenient (never throws). */
-export function normalizeForComparison(input: unknown, ownerFallback = ''): JobDraft {
-  return sanitizeDraft(input, { ownerFallback }).draft
+export function normalizeForComparison(input: unknown): JobDraft {
+  return sanitizeDraft(input).draft
 }

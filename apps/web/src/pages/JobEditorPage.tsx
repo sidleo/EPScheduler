@@ -47,6 +47,7 @@ import { FlowCanvas } from '../features/job-editor/FlowCanvas'
 import { NodePalette } from '../features/job-editor/NodePalette'
 import { Inspector } from '../features/job-editor/Inspector'
 import { JobSettingsForm } from '../features/job-editor/JobSettingsForm'
+import { JobAccessSection } from '../features/job-editor/JobAccessSection'
 import { RevisionsDrawer } from '../features/job-editor/RevisionsDrawer'
 
 function focusAfterClose(testId: string): void {
@@ -121,6 +122,8 @@ export function JobEditorPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null)
 
   const dirty = !!draft && JSON.stringify(draft) !== baseline
+  const [accessDirty, setAccessDirty] = useState(false)
+  const hasUnsavedChanges = dirty || accessDirty
 
   const draftRef = useRef<JobDraft | null>(draft)
   draftRef.current = draft
@@ -152,6 +155,7 @@ export function JobEditorPage() {
     setRevisionsOpen(false)
     setPublishOpen(false)
     setRunModal(null)
+    setAccessDirty(false)
   }, [code])
 
   // 首次加载到作业数据时初始化草稿
@@ -178,7 +182,6 @@ export function JobEditorPage() {
       description: '',
       group: '',
       tags: [],
-      owner,
       schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
       schedules: [{ kind: 'manual', timezone: 'Asia/Shanghai' }],
       concurrency: { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
@@ -196,6 +199,7 @@ export function JobEditorPage() {
       group: '',
       tags: [],
       owner,
+      ownerUserId: null,
       enabled: false,
       schedule: freshDraft.schedule,
       schedules: freshDraft.schedules,
@@ -207,26 +211,27 @@ export function JobEditorPage() {
       draft: freshDraft,
       webhookConfigured: false,
       revision: null,
+      authorizations: [],
     }
     setServerJob(freshJob)
     setDraft(freshDraft)
     setBaseline(JSON.stringify(freshDraft))
   }, [isNew, auth.user?.username])
 
-  // 有未保存修改时阻止关闭/刷新页面
+  // 有未保存的草稿或访问权限修改时阻止关闭/刷新页面
   useEffect(() => {
-    if (!dirty) return undefined
+    if (!hasUnsavedChanges) return undefined
     const handler = (event: BeforeUnloadEvent): void => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
-  }, [dirty])
+  }, [hasUnsavedChanges])
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      dirty && !allowLeaveRef.current && currentLocation.pathname !== nextLocation.pathname,
+      hasUnsavedChanges && !allowLeaveRef.current && currentLocation.pathname !== nextLocation.pathname,
   )
 
   const clearIssues = useCallback(() => {
@@ -237,6 +242,23 @@ export function JobEditorPage() {
     setDraft((prev) => (prev ? updater(prev) : prev))
     setIssues((prev) => (prev === null ? prev : null))
   }, [])
+
+  const handleAccessUpdated = useCallback(
+    (updated: JobDetail) => {
+      const stillVisible =
+        auth.user?.role === 'admin' ||
+        updated.owner === auth.user?.username ||
+        updated.authorizations.some((entry) => entry.username === auth.user?.username)
+      if (!stillVisible) {
+        allowLeaveRef.current = true
+        message.info('负责人已转让，你已无权访问这个作业')
+        navigate('/jobs', { replace: true })
+        return
+      }
+      setServerJob(updated)
+    },
+    [auth.user, message, navigate],
+  )
 
   const handleSettingsInvalid = useCallback((invalid: boolean) => {
     setSettingsError(
@@ -264,7 +286,6 @@ export function JobEditorPage() {
           const finalDraft: JobDraft = {
             ...currentDraft,
             name: currentDraft.name.trim() || '未命名作业',
-            owner: currentDraft.owner || auth.user?.username || '',
           }
           await api.createJob({
             code: newCode,
@@ -1024,14 +1045,24 @@ export function JobEditorPage() {
       onValidate={() => void runValidate()}
       onIssueClick={handleIssueClick}
       settingsContent={
-        <JobSettingsForm
-          key={serverJob.code}
-          draft={draft}
-          nodeTypes={nodeTypes}
-          readOnly={!canEdit}
-          onChange={updateDraft}
-          onInvalidChange={handleSettingsInvalid}
-        />
+        <>
+          <JobSettingsForm
+            key={serverJob.code}
+            draft={draft}
+            nodeTypes={nodeTypes}
+            readOnly={!canEdit}
+            onChange={updateDraft}
+            onInvalidChange={handleSettingsInvalid}
+          />
+          {!isNew && (
+            <JobAccessSection
+              job={serverJob}
+              draftDirty={dirty}
+              onUpdated={handleAccessUpdated}
+              onDirtyChange={setAccessDirty}
+            />
+          )}
+        </>
       }
     />
   )
@@ -1065,7 +1096,7 @@ export function JobEditorPage() {
             <div className="editor-tags">
               <EnabledTag enabled={serverJob.enabled} />
               <RevisionTag revisionNo={serverJob.revisionNo} dirty={dirty || serverJob.revisionDirty} />
-              {dirty && (
+              {hasUnsavedChanges && (
                 <span className="unsaved-indicator" data-testid="editor-dirty-indicator">
                   <span className="dirty-dot" aria-hidden /> 有未保存修改
                 </span>
@@ -1488,8 +1519,8 @@ export function JobEditorPage() {
         width={480}
         destroyOnHidden
       >
-        <p>当前草稿有未保存的修改，离开后这些修改将丢失且无法恢复。</p>
-        <p className="hint-text">可以先留在此页点击「保存」保存草稿，再离开。</p>
+        <p>当前有未保存的修改（草稿或访问权限），离开后这些修改将丢失且无法恢复。</p>
+        <p className="hint-text">可以先留在此页点击「保存」保存草稿，或点击「保存访问权限」，再离开。</p>
       </Modal>
     </div>
   )

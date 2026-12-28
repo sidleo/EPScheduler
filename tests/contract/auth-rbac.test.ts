@@ -265,7 +265,15 @@ describe('RBAC 能力矩阵', () => {
     const code = uniqueCode('rbac-viewer')
     await createPublishedJob(admin, code, singleNoopDraft(), 'viewer 目标作业')
 
+    const hiddenList = await viewer.client.get('/api/jobs')
+    expect(hiddenList.status).toBe(200)
+    expect(hiddenList.body.items.map((j: any) => j.code)).not.toContain(code)
+    expect((await viewer.client.get(`/api/jobs/${code}`)).status).toBe(404)
+    const grant = await admin.put(`/api/jobs/${code}/access`, { authorizedUserIds: [viewer.id] })
+    expect(grant.status, `管理员授权 viewer：${describeResponse(grant)}`).toBe(200)
+
     expect((await viewer.client.get('/api/jobs')).status).toBe(200)
+    expect((await viewer.client.get('/api/jobs')).body.items.map((j: any) => j.code)).toContain(code)
     expect((await viewer.client.get(`/api/jobs/${code}`)).status).toBe(200)
 
     const create = await viewer.client.post('/api/jobs', { code: uniqueCode('v'), name: 'viewer create' })
@@ -307,7 +315,16 @@ describe('RBAC 能力矩阵', () => {
     )
     await createPublishedJob(admin, code, draft, 'operator 目标作业')
 
+    const hiddenList = await operator.client.get('/api/jobs')
+    expect(hiddenList.status).toBe(200)
+    expect(hiddenList.body.items.map((j: any) => j.code)).not.toContain(code)
+    expect((await operator.client.get(`/api/jobs/${code}`)).status).toBe(404)
+    expect((await operator.client.post(`/api/jobs/${code}/runs`, { mode: 'test', params: {} })).status).toBe(404)
+    const grant = await admin.put(`/api/jobs/${code}/access`, { authorizedUserIds: [operator.id] })
+    expect(grant.status, `管理员授权 operator：${describeResponse(grant)}`).toBe(200)
+
     expect((await operator.client.get('/api/jobs')).status).toBe(200)
+    expect((await operator.client.get('/api/jobs')).body.items.map((j: any) => j.code)).toContain(code)
 
     // 运行（test 模式 noop 纯节点会真实执行 sleep_seconds）
     const run = await operator.client.post(`/api/jobs/${code}/runs`, { mode: 'test', params: {} })

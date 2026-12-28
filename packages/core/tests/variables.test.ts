@@ -149,7 +149,6 @@ function rawDraft(overrides: Record<string, any> = {}): any {
     description: '',
     group: '',
     tags: [],
-    owner: 'admin',
     schedule: { kind: 'manual', timezone: 'UTC' },
     concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 },
     defaultParams: {},

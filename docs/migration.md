@@ -55,6 +55,12 @@ node keys and node type codes, and leaves a new job disabled. For
 `language` field use `python`. `enabled` in a legacy file is metadata for the
 operator; enable only after validation, test runs and publishing in v1.
 
+Legacy YAML `owner` fields are informational and ignored on import: the
+importing user becomes the new job's owner (see api-contract.md「Job access
+control」). Existing jobs upgraded from earlier v1 databases keep their
+legacy `draft_json.owner` only as migration input; it is not returned or
+editable.
+
 Existing v1 development databases created before the multi-language nodes may
 contain drafts with the old `general.script` config field `python`. Re-import
 the legacy YAML (or save the draft with `runtime`) before validating and
@@ -141,13 +147,38 @@ resources; `GET /api/jobs/resource-archives` and
 disabled job without a webhook token. See
 [job-resources.md](job-resources.md) for details.
 
+## Job ownership and authorizations upgrade
+
+Migration v5 adds `jobs.owner_user_id` and the `job_authorizations` table
+(`job_code`, `user_id`, `granted_by`, `created_at`; foreign keys cascade on
+job/user deletion). On the first upgrade that adds the column, the
+`ALTER TABLE jobs ADD COLUMN owner_user_id` statement and the one-time backfill
+run in the same transaction; existing jobs are backfilled by matching the
+legacy free-text `draft_json.owner` (trimmed) against `users.username`
+exactly. Unmatched, empty or malformed owners stay `owner_user_id = NULL`:
+those jobs and their runs/resources are admin-only until an administrator
+assigns an owner via `PUT /api/jobs/:code/access`. Other users' authorization
+rows are retained but inert while a job is unowned, and become effective again
+after a valid owner is assigned. The backfill runs only when the column is
+added, so a later user with the same username does not silently inherit an
+unowned job. Authorization rows start empty for existing jobs. Deleting a
+user clears that user's owned-job `owner_user_id` rows and its own
+authorizations in the same transaction as the user deletion; other users'
+grants remain (inert while unowned). Job deletion archives include the owner
+and authorization list, and restoring an archive preserves them when the
+accounts still exist. Only true pre-v5 manifests (whose `job` object has no
+`owner_user_id` property) fall back to matching the old free-text owner;
+modern manifests whose `owner_user_id` is null or points to a deleted account
+restore unowned, and their restored grants stay inert until an owner is
+assigned.
+
 ## Run history schema compatibility
 
 Upgrading adds nullable `parent_job_code`, `parent_run_seq` and
 `parent_node_key` columns to the existing `runs` table at startup if they are
 missing, plus the `(parent_job_code, parent_run_seq)` index. This is an
 idempotent in-place compatibility step: `schema_migrations` includes
-`[1, 2, 3, 4]` (v4 adds job resources), legacy runs keep their data and read
+`[1, 2, 3, 4, 5]` (v4 adds job resources, v5 adds job ownership and authorizations), legacy runs keep their data and read
 back with `null` parent fields, and no separate migration command is required. `RunSummary`/`RunDetail` always
 include the three fields (nullable), and `GET /api/runs` accepts
 `parentJobCode`+`parentRunSeq` (paired) or `rootOnly=1` to inspect the run

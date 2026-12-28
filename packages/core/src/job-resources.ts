@@ -656,7 +656,11 @@ export class JobResources implements JobResourcesService {
     const resources = this.dbRows(jobCode)
     const revisionResources = this.db.all<JobResourceRevisionRow>('SELECT * FROM job_resource_revisions WHERE job_code = ? ORDER BY rev_no, path', [jobCode])
     const archivedAt = nowIso()
-    const manifest = { version: 1, jobCode, archivedAt, archivedBy: actor, job: job ?? null, revisions: revisions.map((r) => ({ ...r, resources: revisionResources.filter((rr) => Number(rr.rev_no) === Number(r.rev_no)).map(({ job_code: _j, rev_no: _r, ...rest }) => rest) })), resources, files: [] as Array<{ path: string; sha256: string; bytes: number; dir: 'draft' | 'revisions' }>, }
+    const authorizations = this.db.all<{ user_id: number; granted_by: string | null; created_at: string }>(
+      'SELECT user_id, granted_by, created_at FROM job_authorizations WHERE job_code = ? ORDER BY user_id ASC',
+      [jobCode],
+    )
+    const manifest = { version: 1, jobCode, archivedAt, archivedBy: actor, job: job ?? null, authorizations, revisions: revisions.map((r) => ({ ...r, resources: revisionResources.filter((rr) => Number(rr.rev_no) === Number(r.rev_no)).map(({ job_code: _j, rev_no: _r, ...rest }) => rest) })), resources, files: [] as Array<{ path: string; sha256: string; bytes: number; dir: 'draft' | 'revisions' }>, }
     for (const row of resources) manifest.files.push({ path: row.path, sha256: row.sha256, bytes: Number(row.bytes), dir: 'draft' })
     const base = this.jobDir(jobCode)
     let moved = false
@@ -706,7 +710,12 @@ export class JobResources implements JobResourcesService {
     const row = this.db.get<{ id: string; job_code: string; relative_dir: string; manifest_json: string }>('SELECT * FROM job_resource_archives WHERE id = ?', [archiveId])
     if (!row) throw resourceError(404, 'job_resource_archive_not_found', `Resource archive "${archiveId}" not found`)
     if (this.db.get('SELECT code FROM jobs WHERE code = ?', [row.job_code])) throw resourceError(409, 'job_resource_archive_exists', `Job "${row.job_code}" already exists; restore would overwrite it`)
-    const manifest = JSON.parse(row.manifest_json) as { job?: Record<string, unknown> | null; revisions?: Array<Record<string, unknown>>; resources?: JobResourceRow[] }
+    const manifest = JSON.parse(row.manifest_json) as {
+      job?: Record<string, unknown> | null
+      revisions?: Array<Record<string, unknown>>
+      resources?: JobResourceRow[]
+      authorizations?: Array<{ user_id: number; granted_by?: string | null; created_at?: string | null }>
+    }
     if (!manifest.job) throw resourceError(409, 'job_resource_missing', 'Archive manifest has no job definition')
     const archiveDir = join(this.root, row.relative_dir)
     if (!existsSync(archiveDir)) throw resourceError(409, 'job_resource_missing', `Archive files for "${archiveId}" are missing`)
@@ -738,7 +747,38 @@ export class JobResources implements JobResourcesService {
       }
       this.db.transaction(() => {
         const job = manifest.job!
-        this.db.run('INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, NULL, NULL, ?, ?)', [row.job_code, String(job.draft_json), String(job.created_at), nowIso()])
+        const findUserById = (id: number): { id: number } | undefined =>
+          this.db.get<{ id: number }>('SELECT id FROM users WHERE id = ?', [id])
+        const findUserByName = (username: string): { id: number } | undefined =>
+          this.db.get<{ id: number }>('SELECT id FROM users WHERE username = ?', [username])
+        let ownerUserId: number | null = null
+        const hasOwnerField = Object.prototype.hasOwnProperty.call(job, 'owner_user_id')
+        const rawOwnerId = Number(job.owner_user_id)
+        if (Number.isInteger(rawOwnerId) && rawOwnerId > 0 && findUserById(rawOwnerId)) ownerUserId = rawOwnerId
+        if (!hasOwnerField) {
+          // Only pre-v5 archives (manifest without an owner_user_id column) fall back to the legacy owner text.
+          try {
+            const parsed = JSON.parse(String(job.draft_json ?? '{}')) as { owner?: unknown }
+            const legacyOwner = typeof parsed?.owner === 'string' ? parsed.owner.trim() : ''
+            const found = legacyOwner ? findUserByName(legacyOwner) : undefined
+            if (found) ownerUserId = Number(found.id)
+          } catch {
+            /* leave unassigned (admin-only) */
+          }
+        }
+        this.db.run(
+          'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at, owner_user_id) VALUES (?, ?, 0, NULL, NULL, ?, ?, ?)',
+          [row.job_code, String(job.draft_json), String(job.created_at), nowIso(), ownerUserId],
+        )
+        for (const grant of manifest.authorizations ?? []) {
+          const grantUserId = Number(grant.user_id)
+          if (!Number.isInteger(grantUserId) || grantUserId < 1 || grantUserId === ownerUserId) continue
+          if (!findUserById(grantUserId)) continue
+          this.db.run(
+            'INSERT OR IGNORE INTO job_authorizations (job_code, user_id, granted_by, created_at) VALUES (?, ?, ?, ?)',
+            [row.job_code, grantUserId, grant.granted_by ?? null, grant.created_at ?? nowIso()],
+          )
+        }
         for (const rev of manifest.revisions ?? []) {
           this.db.run('INSERT INTO job_revisions (job_code, rev_no, message, definition_json, host_version, plugin_pins_json, created_at, created_by, resources_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [row.job_code, Number(rev.rev_no), String(rev.message ?? ''), String(rev.definition_json), String(rev.host_version ?? '1.0.0'), String(rev.plugin_pins_json ?? '{}'), String(rev.created_at ?? nowIso()), String(rev.created_by ?? ''), String(rev.resources_digest ?? '')])
           for (const rr of (rev.resources as Array<Record<string, unknown>>) ?? []) {

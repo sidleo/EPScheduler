@@ -239,7 +239,7 @@ export function RunsPage() {
     <div className="page">
       <PageHeader
         title="运行历史"
-        description="查看全部作业的执行记录；运行中的任务会自动刷新状态。"
+        description="查看自己负责或被授权作业的执行记录（管理员可见全部）；运行中的任务会自动刷新状态。"
         extra={
           <div className="page-header__actions">
             <Button

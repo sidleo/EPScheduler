@@ -163,6 +163,42 @@ protection. See
 [docs/api-contract.md](docs/api-contract.md#online-code-editing) for the API,
 storage, migration and limits.
 
+## Job ownership and access control
+
+Each job has a real-account owner (`jobs.owner_user_id`, returned as
+`owner`/`ownerUserId`) plus an explicit authorization list
+(`job_authorizations`, returned as `JobDetail.authorizations`); the draft no
+longer contains an `owner` field. Only the owner, authorized users and admins
+can see a job and its related data (detail, revisions, resources, runs, logs,
+backfills, alerts, events and statistics counts); other jobs are filtered out
+or return 404. Visibility requires a valid owner account: a job with no valid
+owner (unmatched legacy owner or a deleted owner) is admin-only, and other
+users' authorization rows are retained but inert until a valid owner is
+assigned. After visibility passes, editing still requires the `edit` role
+capability and running/stopping/retrying/rerunning/backfill still require
+`run`; authorization never elevates a role. Only the owner or an admin can
+change the owner or authorization list (`PUT /api/jobs/:code/access`), and the
+owner can do so even when their role cannot edit or run; access changes and
+other job writes re-check visibility/ownership inside the per-job lock, and
+access changes do not recompute schedules. Admins bypass all job-access checks
+and may still appear in the authorization list without changing their effective
+permissions. Scheduler, webhook and hook triggers do not check ownership, so
+automatic runs continue even if the owner is deactivated or deleted. Creating,
+copying or importing a job makes the acting user its owner; legacy jobs are
+backfilled once by matching the old free-text owner to a username, and
+unmatched jobs (and deleted owners) stay admin-only until an administrator
+assigns an owner. SQLite migration v5 adds `jobs.owner_user_id` and
+`job_authorizations` (altering the table and backfilling legacy owners in one
+transaction); archive manifests record the owner and authorizations and
+restore preserves them when those accounts exist, while only true pre-v5
+manifests (job object without `owner_user_id`) fall back to matching the old
+owner text and modern unowned archives remain unowned (restored grants stay
+inert until an owner is assigned). The Web job editor shows an **访问权限**
+section where the owner/admin can pick the owner and authorized users
+(read-only for everyone else). See
+[docs/api-contract.md](docs/api-contract.md#job-access-control) for the full
+endpoint contract and error codes.
+
 ## Job-scoped resources
 
 Each job has its own text resource scope addressed by the immutable job code,
@@ -170,7 +206,8 @@ alongside the personal shared files described above. The resource root is
 `EPS_JOB_RESOURCES_DIR` (default `<dataDir>/job-resources`, git-ignored);
 SQLite migration v4 adds `job_resources`, `job_resource_revisions`,
 `job_resource_archives`, `job_revisions.resources_digest` and
-`runs.resources_digest`/`runs.resources_from`.
+`runs.resources_digest`/`runs.resources_from`; migration v5 adds
+`jobs.owner_user_id` and `job_authorizations`.
 
 Node and hook configurations can reference job files with
 `job://<relative-path>` (for example `job://jobs/etl.py`,
@@ -566,7 +603,7 @@ contributions can add `componentRequires`. Switches call
 (admin-only; body `{name, component}`), do not unload the parent plugin, and
 persist in `plugin_component_state` (migration v3; default enabled, restored
 after restart, preserved across parent plugin disable/enable; migration v4
-adds job resources while component gating remains on v3). Component toggles are dependency- and occupancy-checked: disabling
+adds job resources and migration v5 adds job ownership/authorizations while component gating remains on v3). Component toggles are dependency- and occupancy-checked: disabling
 a component still required by enabled components returns 409
 `plugin.component_required_by`, disabling a node component referenced by any
 published revision or pending/running run returns 409 `plugin.component_in_use`

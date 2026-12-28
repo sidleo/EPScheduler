@@ -550,7 +550,7 @@ describe('component API, gating, errors and persistence', () => {
         const res = await api(first.url, a.token, 'POST', '/api/plugins/components/disable', { name, component })
         expect(res.status, `${name} ${component}: ${JSON.stringify(res.body)}`).toBe(200)
       }
-      expect(first.ctx.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(4)
+      expect(first.ctx.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM schema_migrations')!.c).toBe(5)
       expect(first.ctx.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM plugin_component_state')!.c).toBeGreaterThanOrEqual(7)
       expect(first.ctx.db.get<{ enabled: number }>('SELECT enabled FROM plugin_component_state WHERE plugin_name = ? AND component_id = ?', ['@epscheduler/plugin-jobs', 'api:jobs'])).toEqual({ enabled: 0 })
       // Builtins never create rows in plugins/plugin_versions.

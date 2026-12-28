@@ -118,9 +118,9 @@ export const ROLE_LABEL: Record<Role, string> = {
 
 export const ROLE_DESCRIPTION: Record<Role, string> = {
   admin: '管理用户、插件与系统设置，拥有全部作业与运行权限',
-  editor: '新建、编辑、发布、启停作业，并可运行与停止作业',
-  operator: '查看全部内容，可运行、停止与重试作业',
-  viewer: '只读查看作业、运行与节点目录',
+  editor: '在可见作业中编辑、发布、启停作业，并可运行与停止作业',
+  operator: '查看自己负责或被授权的作业，可运行、停止与重试作业',
+  viewer: '只读查看自己负责或被授权的作业、运行与节点目录',
 }
 
 export const ROLE_ORDER: Record<Role, number> = {

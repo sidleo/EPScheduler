@@ -36,7 +36,7 @@ Stable error codes include `invalid_request`, `unauthenticated`, `forbidden`,
 `plugin.dependency_unavailable`, `plugin.required_by`, `plugin.disabled`,
 `plugin.component_not_found`, `plugin.component_readonly`,
 `plugin.component_required_by`, `plugin.component_dependency_unavailable`,
-`plugin.component_in_use` and `internal_error`.
+`plugin.component_in_use`, `alert_not_found` and `internal_error`.
 Asset editing adds `invalid_asset_path`, `asset_not_found`,
 `asset_unsupported_type`, `asset_too_large`, `asset_not_text`,
 `asset_conflict` and `asset_owner_unavailable` (unavailable personal
@@ -77,16 +77,18 @@ Capability matrix (anything not listed is denied):
 |---|:--:|:--:|:--:|:--:|
 | Public: `/api/health`, `POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/change-password` (any active session; own password only) | ✓ | ✓ | ✓ | ✓ |
-| Read jobs, revisions, node types, runs, logs, events, system info/stats | ✓ | ✓ | ✓ | ✓ |
+| Read jobs, revisions, node types, runs, logs, events, system info/stats (jobs/runs restricted to visible jobs for non-admins) | ✓ | ✓ | ✓ | ✓ |
 | Read extension catalog/UI/slots/settings/commands and static extension assets (`/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`) | ✓ | ✓ | ✓ | ✓ |
 | Create/read/update/delete own personal code assets (`/api/assets/code*`, own scope only) | ✓ | ✓ | ✓ | ✓ |
-| Read job resources and resource archives (`GET /api/jobs/:code/resources*`, `GET /api/jobs/resource-archives`) | ✓ | ✓ | ✓ | ✓ |
-| Create/update/delete/migrate job resources, copy jobs and restore archives (`PUT`/`DELETE /api/jobs/:code/resources*`, `POST /api/jobs/:code/resources/migrate`, `POST /api/jobs/:code/copy`, `POST /api/jobs/resource-archives/:id/restore`) | | | ✓ | ✓ |
+| Read assignable active accounts (`GET /api/jobs/assignable-users`) | ✓ | ✓ | ✓ | ✓ |
+| Read visible job resources and resource archives (`GET /api/jobs/:code/resources*`, `GET /api/jobs/resource-archives`) | ✓ | ✓ | ✓ | ✓ |
+| Create/update/delete/migrate visible job resources, copy visible jobs and restore visible archives (`PUT`/`DELETE /api/jobs/:code/resources*`, `POST /api/jobs/:code/resources/migrate`, `POST /api/jobs/:code/copy`, `POST /api/jobs/resource-archives/:id/restore`) | | | ✓ | ✓ |
+| Manage job owner/authorizations (`PUT /api/jobs/:code/access`; owner or admin only) | owner only | owner only | owner only | ✓ |
 | Call extension API/CLI routes (each enforces its declared capability) | ✓ | ✓ | ✓ | ✓ |
-| Start test/real runs, stop runs, retry failed runs | | ✓ | ✓ | ✓ |
-| Export jobs | | ✓ | ✓ | ✓ |
-| Create/edit/delete jobs, validate, publish, rollback draft, enable/disable, import, rotate webhook token | | | ✓ | ✓ |
-| Read webhook configured status | | ✓ | ✓ | ✓ |
+| Start test/real runs, stop runs, retry failed runs on visible jobs | | ✓ | ✓ | ✓ |
+| Export visible jobs | | ✓ | ✓ | ✓ |
+| Create/edit/delete visible jobs, validate, publish, rollback draft, enable/disable, import, rotate webhook token | | | ✓ | ✓ |
+| Read webhook configured status of visible jobs | | ✓ | ✓ | ✓ |
 | Read the plugin catalog: `GET /api/plugins` | ✓ | ✓ | ✓ | ✓ |
 | Manage plugins: resolve/install/enable/disable/rollback/remove/install bundle | | | | ✓ |
 | List/create/update/delete users; read audit log | | | | ✓ |
@@ -94,6 +96,46 @@ Capability matrix (anything not listed is denied):
 The last active administrator cannot be disabled, deleted or demoted
 (including by self-demotion), and a user cannot delete their own account
 through the API.
+
+### Job access control
+
+Every job has a real-account owner (`jobs.owner_user_id`, set to the creator
+on create/copy/import and returned as `owner`/`ownerUserId`) and an optional
+list of explicit authorizations (`job_authorizations`, returned as
+`JobDetail.authorizations`). Unless the caller is an admin:
+
+- **Read visibility:** only the owner and authorized users can see a job or
+  its related data — `GET /api/jobs`, job detail/revisions/export, job
+  resources and resource archives, runs/logs/events, backfills and alerts.
+  Other jobs are filtered out of lists, streams and statistics counts, and
+  direct access returns 404. Visibility requires a valid owner account
+  (`owner_user_id` references an existing user): a job with no valid owner
+  (`ownerUserId: null`, `owner: ""`) is visible and operable by admins only
+  until an admin assigns an owner. Other users' authorization rows are kept
+  but inert while the job is unowned, and become effective again after a
+  valid owner is assigned. Legacy jobs whose old free-text `owner` did not
+  match a username migrate as unowned.
+- **Effective operations:** after visibility passes, the caller's global role
+  capability still applies. Editing, publishing, deleting, resource writes
+  and access-independent job mutations require `edit`; manual/test runs,
+  stop/retry/rerun and backfill require `run`. Authorization does not elevate
+  the role: a viewer grantee can read, an operator grantee can run, and an
+  editor grantee can edit and run. Job access management and other job write
+  operations re-check visibility/ownership inside the per-job FIFO lock, so a
+  queued request cannot outlive a concurrent ownership transfer or grant
+  revocation.
+- **Access management:** only the current owner or an admin may transfer the
+  owner or replace the authorization list through `PUT
+  /api/jobs/:code/access`. The owner can do this regardless of whether their
+  role allows editing or running. For an unowned job, an admin must assign an
+  owner together with any non-empty authorization list (otherwise 400
+  `invalid_request`). Access changes do not recompute schedules.
+- **Admin bypass:** admins can read, operate and manage every job without
+  being explicitly authorized. They may still appear in the authorization
+  list, but that does not change their effective permissions.
+- **Automatic runs:** scheduler, webhook and hook triggers do not perform the
+  owner/grant check; disabling or deleting an owner does not stop automatic
+  triggers.
 
 The webhook routes `/webhook/:token`, `/api/webhooks/:token` and
 `/api/hooks/:token` are intentionally unauthenticated: possession of the
@@ -247,7 +289,6 @@ interface JobDraft {
   description: string
   group: string
   tags: string[]
-  owner: string
   /** Legacy single-schedule alias; mirrors `schedules[0]` in canonical drafts and is ignored on input when `schedules` is present. */
   schedule: ScheduleSpec
   /** All schedules of the job (non-empty). Multiple schedules share `defaultParams`; identical trigger instants fire once. */
@@ -268,7 +309,10 @@ interface JobSummary {
   description: string
   group: string
   tags: string[]
+  /** Username of the owning account; "" when the job has no valid owner. */
   owner: string
+  /** Owning account id; null when unassigned (admins only). */
+  ownerUserId: number | null
   enabled: boolean
   /** Legacy single-schedule alias; mirrors `schedules[0]`. */
   schedule: ScheduleSpec
@@ -291,6 +335,24 @@ interface JobDetail extends JobSummary {
   draft: JobDraft
   webhookConfigured: boolean
   revision: JobRevision | null
+  authorizations: JobAuthorization[]
+}
+
+interface JobAuthorization {
+  userId: number
+  username: string
+  displayName: string
+  role: Role
+  active: boolean
+  grantedBy: string | null
+  createdAt: string
+}
+
+interface JobAssignableUser {
+  id: number
+  username: string
+  displayName: string
+  role: Role
 }
 
 interface JobRevision {
@@ -325,11 +387,31 @@ interface Issue {
 Endpoints:
 
 - `GET /api/jobs?page=1&size=20&search=&group=&enabled=` →
-  `{items: JobSummary[], total, page, size}`.
+  `{items: JobSummary[], total, page, size}`. Non-admin callers receive only
+  jobs with a valid owner that they own or are authorized to see (jobs without
+  a valid owner are admin-only); filtering happens before pagination.
+- `GET /api/jobs/assignable-users` → `{items: JobAssignableUser[]}` for active
+  accounts sorted by id (static route; any authenticated role).
 - `POST /api/jobs` body `{code, name, description?, group?}` → `JobDetail`.
-  New jobs start disabled with an empty graph and a single manual schedule.
-- `GET /api/jobs/:code` → `JobDetail`.
-- `PUT /api/jobs/:code` body `JobDraft` → `JobDetail` (saves draft only).
+  New jobs start disabled with an empty graph and a single manual schedule;
+  the creator becomes `owner`/`ownerUserId`.
+- `GET /api/jobs/:code` → `JobDetail` (visible jobs only; hidden or missing
+  return 404).
+- `PUT /api/jobs/:code` body `JobDraft` → `JobDetail` (saves draft only;
+  hidden jobs return 404; the draft has no `owner` field).
+- `PUT /api/jobs/:code/access` body `{ownerUserId?: number,
+  authorizedUserIds?: number[]}` → `JobDetail`. Requires the current owner or
+  an admin (route capability is `read`; grantee/non-owner callers get 403
+  `forbidden`; hidden jobs get 404). Validates positive integer user ids that
+  exist, ignores/removes the owner from the authorization list, and audits
+  `job.owner.update` (`{code, fromUserId, toUserId}`) and
+  `job.authorization.update` (`{code, userIds, added, removed}`). At least one
+  field must be present; invalid fields return 400 `invalid_request`. Visibility
+  and ownership are re-checked inside the per-job FIFO lock, so a request queued
+  behind a concurrent ownership transfer or grant revocation fails (404 when no
+  longer visible, 403 when no longer the owner). For an unowned job, a
+  non-empty `authorizedUserIds` requires `ownerUserId` in the same request
+  (otherwise 400 `invalid_request`). Access changes do not recompute schedules.
 - `DELETE /api/jobs/:code` → 204. Enabled jobs must be disabled first. Requires no active run; the job draft/revision resources are archived before the DB delete (`job.resource.archive` plus `job.delete` audits).
 - `POST /api/jobs/:code/validate` body optional `JobDraft`; validates the
   supplied draft or the saved draft → `{ok: boolean, issues: Issue[]}`.
@@ -381,6 +463,9 @@ Endpoints:
   imported revision-1 snapshot with the matching digest; new jobs are
   disabled and imports never overwrite an existing job (409 `conflict`).
   `apply: false` returns 200 and behaves as preview for legacy clients.
+  Imported jobs are owned by the importing user; the YAML `owner` field is
+  ignored. Copied jobs likewise belong to the user who copied them and do not
+  inherit the source authorizations.
 
 Draft comparisons used for `revisionDirty` are against normalized definitions:
 missing optional fields equal their defaults. Adding a new optional field
@@ -405,7 +490,17 @@ for storage, limits, lifecycle, Web/CLI and full error semantics.
 
 All routes require an authenticated session, use CSRF for cookie writes and
 are owned by the built-in `jobs` plugin. Static archive routes precede
-`/api/jobs/:code`.
+`/api/jobs/:code` (and `/api/jobs/assignable-users`). Every job-scoped route
+also applies the job access rules above: hidden (or missing) jobs return 404.
+Resource archives are filtered to archived jobs visible to the caller, and
+restore requires `edit` plus visibility of the archived job. Non-admin archive
+visibility also requires a valid owner account: modern manifests whose job has
+`owner_user_id` null or a deleted account are admin-only, while only true
+pre-v5 manifests (whose `job` object has no `owner_user_id` property) fall back
+to matching the legacy `draft_json.owner` username. The manifest captures the
+owner and authorization list; restore preserves them for accounts that still
+exist, keeping modern unowned archives unowned (restored grants remain inert
+until an owner is assigned).
 
 | Method and path | Request / response |
 |---|---|
@@ -541,6 +636,12 @@ type RunTriggerType =
   | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill" | "plugin"
 type RerunScope = "node" | "downstream"
 ```
+
+Job access control applies to runs: non-admins can start, view, stop,
+retry, rerun or read logs only for jobs visible to them (owner, authorized,
+or admin), and the `run` role capability is still required. Hidden or
+missing jobs return 404 for run routes; `GET /api/runs` lists only runs of
+visible jobs.
 
 - `POST /api/jobs/:code/runs` body `{mode: "test" | "real", params?: object}`
   → 201 `RunDetail`. Runs asynchronously; poll or follow `/api/events`.
@@ -743,7 +844,7 @@ the built-in `@epscheduler/plugin-backfill` plugin (`ctx.backfill`; `GET`
 routes use `read`, plan/create/cancel use `run`). Records and items are
 persisted in SQLite tables `backfill_records` and `backfill_items` (created
 idempotently at startup; backfill itself adds no migration version, so
-`schema_migrations` includes `[1, 2, 3, 4]` after migration v4 adds job resources). `params_json` stores only the masked public params
+`schema_migrations` includes `[1, 2, 3, 4, 5]` after migration v4 adds job resources and v5 adds job ownership/authorizations). `params_json` stores only the masked public params
 snapshot (`secretRef`/secret values are `'***'` or absent; no plaintext secret
 is persisted). The DB keeps all records within its retention window policy
 (no 50-row deletion), while `Backfill.list()` / `GET /api/backfills` return
@@ -820,6 +921,9 @@ interface BackfillRecord {
   `HHMM`), and otherwise converts the run's `createdAt` to the job timezone.
   Legacy top-level `params.date` / `params.run_hhmm` are not parsed, and
   `deploy`, `send_card` or similar fields are ignored when matching.
+- Backfill routes follow job visibility: hidden jobs/records return 404 and
+  `GET /api/backfills` lists only records whose jobs the caller can see; plan,
+  create and cancel still require the `run` capability.
 - `POST /api/jobs/:code/backfill/plan` body `BackfillRequest` → 200
   `BackfillPlan` (`{items: BackfillPlanItem[]}`); creates no runs.
 - `POST /api/jobs/:code/backfill` body `BackfillRequest` → 201
@@ -976,7 +1080,13 @@ interface AlertsResponse {
 }
 ```
 
-- `GET /api/alerts?provider=<id>` → `AlertsResponse`. Without `provider`, the
+- `GET /api/alerts?provider=<id>` → `AlertsResponse`. Non-admin responses
+  include only active/history entries whose `job` is visible to the caller;
+  `acked` is filtered to those entries' keys. For non-admins, acknowledging an
+  alert is allowed only when the key exists in the caller's current
+  active/history visible feed; hidden and unknown keys both return 404
+  `alert_not_found` (admins keep the legacy unknown-key behavior). Without
+  `provider`, the
   service reads every registered provider in parallel; a throwing/unavailable
   provider contributes `available: false` and does not fail the aggregate.
   `available` is true when at least one targeted provider is available;
@@ -1416,7 +1526,7 @@ API group).
   is an availability gate, not a sandbox: the parent plugin remains loaded.
   Disabling a node component is blocked by the in-use check above, while other
   components can be disabled independently once their dependents are disabled.
-  Migration v4 adds the job-resource tables/columns; component state itself stays on v3.
+  Migration v4 adds the job-resource tables/columns and migration v5 adds job ownership/authorizations; component state itself stays on v3.
 
 Plugin-level enable/disable also respects component dependencies. Disabling a
 plugin returns 409 `plugin.required_by` with details
@@ -1557,6 +1667,14 @@ returns 409 `plugin.referenced_by_revision`.
 
 ## Events
 
+`GET /api/events` streams `run.updated`, `node.updated`, `log` and
+`plugin.updated`. Each event re-authenticates the session and reads the
+user's current role; deactivation, deletion, session expiry or a role
+downgrade takes effect immediately on an already-open stream. For non-admin
+subscribers, events carrying a `jobCode` that the caller cannot see are
+dropped; `plugin.updated` is global. Visibility is evaluated per event, so a
+grant or owner transfer takes effect on the existing stream.
+
 - `GET /api/events` (authenticated) → `text/event-stream`.
 - Named events `run.updated`, `node.updated`, `log`, `plugin.updated`.
   `data` is JSON. A `log` event has
@@ -1579,6 +1697,8 @@ returns 409 `plugin.referenced_by_revision`.
   enabled or disabled) and `nodes` is the number of available registered node
   types, read lazily from the nodes built-in registry (0 when unavailable).
 - `GET /api/system/stats` → `{jobs, enabledJobs, runs, plugins, users?}`;
+  for non-admins `jobs`/`enabledJobs`/`runs` count only jobs visible to the
+  caller (admins get global counts);
   `plugins` counts installed external plugins recorded in the database
   (built-ins are not counted); `users` is present only for admins.
 
@@ -1821,7 +1941,7 @@ Legacy files directly under the base root are copied once on startup, after
 the administrator seed, into personal roots of eligible existing users:
 users whose current role is `admin` or `editor`, plus any existing user whose
 username appears in `job_revisions.created_by`. The copy is filesystem-only
-(this legacy-copy step adds no database migration; migration v4 is for job resources): all regular safe files under the base root except
+(this legacy-copy step adds no database migration; migration v4 is for job resources and migration v5 is for job ownership/authorizations): all regular safe files under the base root except
 top-level `users/`, the marker `.legacy-assets-migrated-v1` and stale
 `.eps-asset-write-*.tmp` files are copied preserving relative paths; symlinks,
 non-regular files, unsafe/unreadable entries are skipped; existing destination
@@ -2063,8 +2183,9 @@ arguments are not parsed, and the value is not an allow-list at the API layer.
   role (anonymous 401) for active plugins whose referenced Web page component
   is enabled; only install trusted plugins.
 - **Job resources.** Job resource routes follow job `read`/`edit`
-  capabilities rather than personal file ownership; admin does not bypass the
-  job scope. Reads of published snapshots are read-only; `general.file_write`
+  capabilities rather than personal file ownership; admins bypass owner and
+  authorization checks, while job resources remain reachable only through
+  job-scoped routes (not personal asset APIs). Reads of published snapshots are read-only; `general.file_write`
   rejects `job://` (`job_resource_read_only`) and real runs never fall back to
   the live draft when a referenced snapshot is missing (`job_resource_missing`).
   Path traversal, symlink escapes, file/directory collisions, quotas (2,000

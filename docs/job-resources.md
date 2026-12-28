@@ -61,7 +61,7 @@ SQLite migration version 4 adds:
   `runs.resources_from`.
 
 Migration v4 is idempotent DDL/ALTER on new and legacy databases;
-`schema_migrations` includes `[1, 2, 3, 4]`. Existing revisions/runs keep
+`schema_migrations` includes `[1, 2, 3, 4, 5]` (v4 adds the job-resource tables/columns; v5 adds job ownership/authorizations). Existing revisions/runs keep
 `resources_digest = ''` and `resources_from = 'none'` until new activity.
 
 `resourcesDigest` is SHA-256 over the sorted lines
@@ -167,19 +167,28 @@ Rules:
 - **Delete**: deleting a job still requires disabled state and no active
   runs. Before deleting the DB row, the job's draft and revision trees are
   moved to `archive/<jobCode>-<archiveId>/` with `manifest.json` (job row,
-  revisions, revision resources, draft rows), and a `job_resource_archives`
+  revisions, revision resources, draft rows and the job's authorizations), and a `job_resource_archives`
   row is inserted. If deleting the job row fails, the archive is rolled back.
   Success audits `job.resource.archive` (archive id/code/relative dir) and
   `job.delete`; the archive is retained until restored (no retention policy is
   enforced).
-- **Archive restore**: `GET /api/jobs/resource-archives` lists archives;
-  `POST /api/jobs/resource-archives/:id/restore` restores the job, draft
-  resources and revision snapshots (returning
+- **Archive restore**: `GET /api/jobs/resource-archives` lists archives
+  visible to the caller (owner, authorized user or admin; non-visibles are
+  filtered out); `POST /api/jobs/resource-archives/:id/restore` restores the
+  job, draft resources and revision snapshots (returning
   `{archiveId, jobCode, resourcesDigest, restoredFiles, restoredRevisions, job}`).
-  The restored job is always disabled, has no webhook token, and refuses to
-  overwrite an existing job code (409 `job_resource_archive_exists`). A
-  successful restore consumes the archive row/directory; audit:
-  `job.resource.restore`.
+  Restore requires the `edit` capability and visibility of the archived job.
+  Non-admin archive visibility also requires a valid owner account: modern
+  manifests whose job has `owner_user_id` null or a deleted account are
+  admin-only. Only true pre-v5 manifests (whose `job` object has no
+  `owner_user_id` property) fall back to matching the legacy `draft_json.owner`
+  username. Restore re-creates the archived owner and authorizations for
+  accounts that still exist; modern unowned archives remain unowned, with
+  restored grants inert until a valid owner is assigned. Hidden archives return
+  404 `job_resource_archive_not_found`. The restored job is always disabled,
+  has no webhook token, and refuses to overwrite an existing job code (409
+  `job_resource_archive_exists`). A successful restore consumes the archive
+  row/directory; audit: `job.resource.restore`.
 
 ## 5. Execution semantics
 
@@ -213,7 +222,11 @@ lifecycle applies), require an authenticated session and use standard CSRF
 rules for cookie-authenticated writes. Static archive routes precede
 `/api/jobs/:code`. Capabilities: `GET` routes use `read`; resource
 `PUT`/`DELETE`, migrate, copy and archive restore use `edit`; export keeps its
-existing `run` capability; import preview/apply use `edit`.
+existing `run` capability; import preview/apply use `edit`. Every job-scoped
+route also enforces the job access rules (owner, authorized grantee or admin;
+role capability still required); hidden jobs return 404. Copying creates a job
+owned by the caller without the source authorizations; importing likewise
+owns the new job by the importer.
 
 | Method and path | Request / response |
 |---|---|
@@ -315,7 +328,7 @@ Existing `eps job` commands remain unchanged.
 
 ## 8. Migration, backup and compatibility
 
-- Upgrade adds migration v4 and `EPS_JOB_RESOURCES_DIR`; no existing personal
+- Upgrade adds migration v4 (job resources) and migration v5 (job ownership/authorizations) and `EPS_JOB_RESOURCES_DIR`; no existing personal
   files or DB rows are rewritten. Existing published revisions have
   `resources_digest = ''`; existing runs have `resources_from = 'none'`.
 - Back up and deploy `EPS_JOB_RESOURCES_DIR` together with `EPS_DATA_DIR`; it
@@ -334,9 +347,10 @@ Existing `eps job` commands remain unchanged.
 ## 9. Security and failure handling
 
 - Job resource reads follow job read permission; writes require job edit
-  permission and are audited. The job scope is based on job capability, not
-  personal ownership; admin does not bypass job scope, and personal isolation
-  is not a sandbox against trusted plugin/server code.
+  permission and are audited. The job scope is based on job ownership/authorization
+  plus job capability, not personal ownership; admins bypass the owner/authorization
+  check, job resources remain reachable only through job-scoped routes, and personal
+  isolation is not a sandbox against trusted plugin/server code.
 - Path traversal, symlink escapes, file/directory collisions, duplicate
   paths, quota overflow and concurrent draft changes fail closed; publish
   re-checks the draft under the job lock and removes failed snapshots.

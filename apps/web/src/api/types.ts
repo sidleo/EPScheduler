@@ -34,6 +34,8 @@ import type {
   JobVariableType as SdkJobVariableType,
   JobVariableDef as SdkJobVariableDef,
   JobSummary as SdkJobSummary,
+  JobAuthorization as SdkJobAuthorization,
+  JobAssignableUser as SdkJobAssignableUser,
   JobRevision as SdkJobRevision,
   JobDetail as SdkJobDetail,
   Issue as SdkIssue,
@@ -100,6 +102,8 @@ export type JobDraft = SdkJobDraft
 export type JobVariableType = SdkJobVariableType
 export type JobVariableDef = SdkJobVariableDef
 export type JobSummary = SdkJobSummary
+export type JobAuthorization = SdkJobAuthorization
+export type JobAssignableUser = SdkJobAssignableUser
 export type JobRevision = SdkJobRevision
 export type JobDetail = SdkJobDetail
 export type IssueScope = NonNullable<SdkIssue['scope']>

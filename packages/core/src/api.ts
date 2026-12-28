@@ -202,6 +202,14 @@ function asObject(body: unknown, what = 'request body'): Record<string, unknown>
   return body
 }
 
+function eventJobCode(data: unknown): string | undefined {
+  if (data !== null && typeof data === 'object') {
+    const code = (data as { jobCode?: unknown }).jobCode
+    if (typeof code === 'string' && code !== '') return code
+  }
+  return undefined
+}
+
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string') throw ERR.invalidRequest(`${field} must be a string`)
   return value
@@ -584,8 +592,8 @@ export class Api implements ApiService {
       method: 'GET',
       url: '/api/events',
       handler: async (req, reply) => {
-        const auth = this.authenticate(req, 'read')
-        void auth
+        const auth = this.authenticate(req, 'read')!
+        const sessionToken = auth.token
         reply.hijack()
         const raw = reply.raw
         raw.writeHead(200, {
@@ -606,6 +614,22 @@ export class Api implements ApiService {
           }
         }
         const unsubscribe = this.deps.events.subscribe((event, data) => {
+          // Re-authenticate on every event so role changes, deactivation, deletion or expiry
+          // take effect for an already-open stream instead of freezing the role at connect time.
+          const live = this.deps.auth.authenticate(sessionToken)
+          if (!live || !live.user.active) {
+            cleanup()
+            return
+          }
+          const viewer = live.user
+          const isAdmin = this.deps.auth.can(viewer.role, 'admin')
+          if (!isAdmin) {
+            const jobCode = eventJobCode(data)
+            if (jobCode !== undefined) {
+              const jobs = this.jobsService()
+              if (!jobs || !jobs.isVisibleTo(jobCode, viewer.id)) return
+            }
+          }
           safeWrite(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
         })
         const heartbeat = setInterval(() => safeWrite(': heartbeat\n\n'), 15_000)
@@ -651,13 +675,19 @@ export class Api implements ApiService {
     this.route('GET', '/api/system/stats', 'read', 200, (_req, _reply, auth) => {
       const db = this.deps.db
       const count = (sql: string): number => Number(db.get<{ c: number }>(sql)?.c ?? 0)
+      const isAdmin = Boolean(auth && this.deps.auth.can(auth.user.role, 'admin'))
+      const visibleCodes = auth && !isAdmin ? (this.jobsService()?.visibleJobCodes(auth.user.id) ?? []) : undefined
       const stats: Record<string, number> = {
-        jobs: count('SELECT COUNT(*) AS c FROM jobs'),
-        enabledJobs: count('SELECT COUNT(*) AS c FROM jobs WHERE enabled = 1'),
-        runs: count('SELECT COUNT(*) AS c FROM runs'),
+        jobs: visibleCodes ? visibleCodes.length : count('SELECT COUNT(*) AS c FROM jobs'),
+        enabledJobs: visibleCodes
+          ? this.countInChunks('SELECT COUNT(*) AS c FROM jobs WHERE enabled = 1 AND code IN', visibleCodes)
+          : count('SELECT COUNT(*) AS c FROM jobs WHERE enabled = 1'),
+        runs: visibleCodes
+          ? this.countInChunks('SELECT COUNT(*) AS c FROM runs WHERE job_code IN', visibleCodes)
+          : count('SELECT COUNT(*) AS c FROM runs'),
         plugins: count('SELECT COUNT(*) AS c FROM plugins'),
       }
-      if (auth && this.deps.auth.can(auth.user.role, 'admin')) {
+      if (isAdmin) {
         stats.users = count('SELECT COUNT(*) AS c FROM users')
       }
       return stats
@@ -678,6 +708,32 @@ export class Api implements ApiService {
     } catch {
       return 0
     }
+  }
+
+  /** The jobs service is owned by the built-in jobs plugin; read it lazily at request time. */
+  private jobsService(): JobsService | undefined {
+    try {
+      const root = this.deps.rootCtx as unknown as {
+        get?: (name: string) => unknown
+        jobs?: JobsService
+      } | undefined
+      const lazy = root && typeof root.get === 'function' ? root.get('jobs') : root?.jobs
+      return lazy as JobsService | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Count rows whose job code column is in `codes`, chunking to stay below SQLite's parameter limit. */
+  private countInChunks(prefix: string, codes: readonly string[]): number {
+    if (codes.length === 0) return 0
+    let total = 0
+    for (let i = 0; i < codes.length; i += 500) {
+      const chunk = codes.slice(i, i + 500)
+      const sql = `${prefix} (${chunk.map(() => '?').join(', ')})`
+      total += Number(this.deps.db.get<{ c: number }>(sql, chunk)?.c ?? 0)
+    }
+    return total
   }
 
   // --- built-in host routes / static hosting / SPA fallback ---------------

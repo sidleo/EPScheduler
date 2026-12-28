@@ -610,6 +610,14 @@ export class Runner implements RunnerService {
       where.push('job_code = ?')
       params.push(query.jobCode)
     }
+    if (query.jobCodes !== undefined) {
+      if (query.jobCodes.length === 0) {
+        where.push('0 = 1')
+      } else {
+        where.push(`job_code IN (${query.jobCodes.map(() => '?').join(', ')})`)
+        params.push(...query.jobCodes)
+      }
+    }
     if (hasParentJob) {
       if (typeof query.parentJobCode !== 'string' || query.parentJobCode.trim() === '') {
         throw ERR.invalidRequest('parentJobCode must be a non-empty string')
@@ -1060,7 +1068,7 @@ export class Runner implements RunnerService {
     }
     const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
     if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
-    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}))
 
     let definition = draft
     let revisionNo: number | null = null
@@ -1089,7 +1097,7 @@ export class Runner implements RunnerService {
         throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision; publish it before running in ${triggerType} mode`)
       }
       this.checkHostVersion(latest.host_version, input.actor)
-      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}))
       if (stableStringify(draft) !== stableStringify(revisionDef)) {
         throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before running in real mode')
       }
@@ -1289,7 +1297,7 @@ export class Runner implements RunnerService {
       this.cleanupRunState(key)
       return
     }
-    const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}), '')
+    const definition = normalizeForComparison(safeJsonParse(runRow.definition_json, {}))
     const storedParams = safeJsonParse<Record<string, unknown>>(runRow.params_json, {})
     // Persisted params only carry `secret://<ref>` markers; resolve actual values for execution.
     const params = resolveExecutionParams(definition.variableDefs, storedParams, this.deps.secrets)
@@ -2084,9 +2092,9 @@ export class Runner implements RunnerService {
     }
     const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
     if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
-    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}))
     const mode: RunMode = prior.mode
-    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}), '')
+    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}))
     let definition = draft
     let revisionNo: number | null = null
     let pins: Record<string, PluginPin> = {}
@@ -2107,7 +2115,7 @@ export class Runner implements RunnerService {
       )
       if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
       this.checkHostVersion(latest.host_version, actor)
-      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}))
       if (stableStringify(draft) !== stableStringify(revisionDef)) {
         throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before retrying real runs')
       }
@@ -2192,9 +2200,9 @@ export class Runner implements RunnerService {
     }
     const jobRow = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [jobCode])
     if (!jobRow) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
-    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}), '')
+    const draft = normalizeForComparison(safeJsonParse(jobRow.draft_json, {}))
     const mode: RunMode = prior.mode
-    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}), '')
+    const priorDefinition = normalizeForComparison(safeJsonParse(prior.definition_json, {}))
     let definition = draft
     let revisionNo: number | null = null
     let pins: Record<string, PluginPin> = {}
@@ -2215,7 +2223,7 @@ export class Runner implements RunnerService {
       )
       if (!latest) throw new AppError(409, 'revision_missing', `Job "${jobCode}" has no published revision`)
       this.checkHostVersion(latest.host_version, actor)
-      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}), '')
+      const revisionDef = normalizeForComparison(safeJsonParse(latest.definition_json, {}))
       if (stableStringify(draft) !== stableStringify(revisionDef)) {
         throw new AppError(409, 'revision_dirty', 'The draft differs from the latest published revision; publish or rollback before rerunning real runs')
       }

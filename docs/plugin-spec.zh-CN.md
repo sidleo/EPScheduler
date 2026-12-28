@@ -54,6 +54,7 @@ web/                 # 可选的扩展 Web 界面静态页面
 依赖 `@epscheduler/plugin-tooling`。其 `discoverPluginPackages` 扫描根 package 与
 `plugins/*`，并保留旧 `packages/*` 扫描兼容。本仓库的 pnpm workspace 插件 glob 为
 `plugins/*`。
+
 ## 3. 包清单（manifest）
 
 插件包是标准的 npm 风格 ESM 包：
@@ -335,7 +336,7 @@ slot；`job.settings.sections` 已定义、校验、角色门控并由 `GET /api
 `canDisable: false` 的组件保持启用并忽略已存状态。父插件停用保留组件记录，重新启用或
 重启后重新应用已保存状态；切换组件绝不卸载父插件（`syncRuntimeComponents` 将停用 id 推入
 扩展注册表与节点注册表）。v3 迁移是幂等的，旧数据库中 v3 名称为 "account providers" 的
-行会在原地改标签，旧表保持原样；migration v4 新增作业资源，组件门控本身仍使用 v3。推断的扩展组件在插件活跃时
+行会在原地改标签，旧表保持原样；migration v4 新增作业资源、migration v5 新增作业负责人与授权，组件门控本身仍使用 v3。推断的扩展组件在插件活跃时
 （外部 fiber 或内置 fiber）以实时注册刷新，新集合（包括空集合）会覆盖缓存，因此升级/回滚
 后已移除/改名的组件不会留下幽灵缓存；非活跃 owner 保留最近观测缓存，使停用父插件的组件
 列表与持久化状态仍可见。
@@ -399,8 +400,8 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
   提供 `ctx.backfill`，注册 `/api/jobs/:code/backfill*` 与 `/api/backfills*`；组件
   `web:batch-runs`（requires `api:backfill`）与 `api:backfill`。
   记录/明细持久化到 SQLite 表 `backfill_records`/`backfill_items`（幂等建表，backfill 本身
-  不新增 migration 版本；migration v4 新增作业资源后 `schema_migrations` 包含
-  `[1, 2, 3, 4]`），启动时把遗留 `running` 批次
+  不新增 migration 版本；migration v4 新增作业资源、migration v5 新增作业负责人与授权后 `schema_migrations` 包含
+  `[1, 2, 3, 4, 5]`），启动时把遗留 `running` 批次
   恢复为 `failed`（`pending` 项为 `cancelled`），列表窗口外仍可回查旧记录，终态审计写
   `backfill.finish` 及 `backfill.complete`/`backfill.failed`/`backfill.cancel`。
 - `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
@@ -546,7 +547,7 @@ API、CLI 与智能体 Schema 不变。
 `asset_owner_unavailable` 安全失败，绝不回退旧版/共享资产。文件在运行时读取，因此保存的更改
 作用于后续运行（包括已发布作业）。旧基础根目录文件在启动时使用 `.legacy-assets-migrated-v1`
 一次性复制到符合条件的现有个人根（admin/editor 或修订发布者）；这一旧文件复制步骤本身不新增
-数据库迁移（migration v4 是作业资源模式）。存储、端点与限制见
+数据库迁移（migration v4 是作业资源模式，v5 是作业负责人/授权模式）。存储、端点与限制见
 [job-resources.zh-CN.md](job-resources.zh-CN.md) 与
 [api-contract.zh-CN.md](api-contract.zh-CN.md#代码资产)。
 
@@ -617,7 +618,7 @@ node scripts/release-plugin.mjs --package examples/demo-plugin --release 0.1.0 -
 `enabled: false`、`status: "failed"`、`active_version: null` 并记录错误消息；这些插件会在
 其他外部插件加载后分多轮重试，直到某一轮没有任何进展（多级反序依赖链可逐步收敛），最终
 仍无法满足依赖的插件保持 failed/disabled；持久化为启用的内置组件若缺少依赖组件，会向
-`plugin_component_state`（migration v3）写入 `enabled=0` 自动停用。migration v4 新增作业资源；组件门控本身仍使用 v3。
+`plugin_component_state`（migration v3）写入 `enabled=0` 自动停用。migration v4 新增作业资源、migration v5 新增作业负责人与授权；组件门控本身仍使用 v3。
 
 ## 8. 私有与离线安装
 

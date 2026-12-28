@@ -86,7 +86,7 @@ test.describe('Cron 运行安排 + 节点配置 x-help', () => {
     await page.reload()
     await expect(page.getByTestId('editor-canvas')).toBeVisible({ timeout: 10_000 })
     await page.getByTestId('inspector-tab-settings').click()
-    await expect(page.getByTestId('settings-schedule-kind')).toContainText('Cron 定时')
+    await expect(page.getByTestId('settings-schedule-kind-0')).toContainText('Cron 定时')
     await expect(cronInput).toHaveValue('*/15 * * * *')
     await expect(preview).toBeVisible()
     await expect(preview.locator('li')).toHaveCount(3)

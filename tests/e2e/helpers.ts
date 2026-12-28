@@ -97,7 +97,6 @@ export function makeDraft(overrides: Record<string, unknown> = {}): Record<strin
     description: 'e2e fixture',
     group: 'e2e',
     tags: ['e2e'],
-    owner: 'tester',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     concurrency: { policy: 'allow', queueLimit: 5, maxParallelNodes: -1 },
     defaultParams: {},

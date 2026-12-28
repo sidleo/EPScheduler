@@ -89,7 +89,6 @@ describe('审计日志与脱敏', () => {
       description: 'synthetic',
       group: 'audit',
       tags: [],
-      owner: 'tester',
       schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
       concurrency: { policy: 'skip', queueLimit: 5, maxParallelNodes: -1 },
       defaultParams: { password: secrets[0], apiKey: secrets[4], note: 'ordinary' },

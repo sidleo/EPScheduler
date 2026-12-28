@@ -178,7 +178,7 @@ export class Scheduler implements SchedulerService {
       this.deps.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ?', [jobCode])
       return null
     }
-    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}))
     const states: ScheduleState[] = draft.schedules.map((schedule) => {
       const next = this.nextOccurrence(schedule, from)
       return { nextRunAt: next ? next.toISOString() : null }
@@ -222,7 +222,7 @@ export class Scheduler implements SchedulerService {
           this.deps.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ? AND next_run_at = ?', [dueRow.code, scheduledForIso])
           continue
         }
-        const draft = normalizeForComparison(safeJsonParse(dueRow.draft_json, {}), '')
+        const draft = normalizeForComparison(safeJsonParse(dueRow.draft_json, {}))
         const schedules = draft.schedules
 
         // Transactional claim: re-read the row, decide, advance next_run_at and guard with

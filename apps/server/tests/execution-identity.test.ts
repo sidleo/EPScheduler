@@ -53,7 +53,6 @@ function draftFor(nodeTypeCode: string, allowUserId: number): any {
     description: '',
     group: '',
     tags: [],
-    owner: 'id-alice',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 1 },
     defaultParams: {},
@@ -166,6 +165,10 @@ describe('generic execution identity propagation (validate/publish/test/real use
   it('propagates actor userId to validate/publish, test runs as initiator and real runs as the revision publisher', async () => {
     const code = 'identity-guard-job'
     expect((await api(server.url, bob.token, 'POST', '/api/jobs', { code, name: 'identity' })).status).toBe(201)
+    const grant = await api(server.url, bob.token, 'PUT', `/api/jobs/${code}/access`, {
+      authorizedUserIds: [alice.userId, operator.userId],
+    })
+    expect(grant.status, JSON.stringify(grant.body)).toBe(200)
     const draft = draftFor('test.identity_guard', alice.userId)
     expect((await api(server.url, bob.token, 'PUT', `/api/jobs/${code}`, draft)).status).toBe(200)
 
@@ -215,6 +218,10 @@ describe('generic execution identity propagation (validate/publish/test/real use
   it('sets execution ctx.userId from the initiator for test runs and from the publisher for real runs, independent of validation', async () => {
     const code = 'identity-exec-job'
     expect((await api(server.url, bob.token, 'POST', '/api/jobs', { code, name: 'identity exec' })).status).toBe(201)
+    const grant = await api(server.url, bob.token, 'PUT', `/api/jobs/${code}/access`, {
+      authorizedUserIds: [alice.userId, operator.userId],
+    })
+    expect(grant.status, JSON.stringify(grant.body)).toBe(200)
     expect((await api(server.url, bob.token, 'PUT', `/api/jobs/${code}`, draftFor('test.identity_exec', 0))).status).toBe(200)
 
     // No plugin validator: Bob's test run starts and executes with Bob's identity.
@@ -250,7 +257,7 @@ describe('generic execution identity propagation (validate/publish/test/real use
     }
     expect((server.ctx as any).accounts).toBeUndefined()
     expect(server.ctx.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name='user_accounts'")).toEqual([])
-    expect(server.ctx.db.all('SELECT version FROM schema_migrations')).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }])
+    expect(server.ctx.db.all('SELECT version FROM schema_migrations')).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }])
     const me = await api(server.url, admin.token, 'GET', '/api/auth/me')
     expect(me.status).toBe(200)
     expect(me.body.user.username).toBe('admin')

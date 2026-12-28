@@ -1,5 +1,5 @@
 import type { Component, Context } from 'cordis'
-import type { RunStatus, RunTriggerType, RunnerService } from '@epscheduler/sdk'
+import type { AuthService, JobsService, PluginHostRouteContext, RunListQuery, RunStatus, RunTriggerType, RunnerService } from '@epscheduler/sdk'
 import {
   ERR,
   RUN_STATUS_VALUES,
@@ -25,8 +25,15 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
     const runtime = hostRuntime(ctx, owner, (url) => (url.startsWith('/api/jobs/') ? 'api:runs' : undefined))
     const { register } = runtime
     const runner = runtime.getService<RunnerService>('runner')
+    const jobs = runtime.getService<JobsService>('jobs')
+    const auth = runtime.getService<AuthService>('auth')
+    const isAdmin = (c: PluginHostRouteContext): boolean => auth.can(c.user!.role, 'admin')
+    const assertRunVisible = (c: PluginHostRouteContext, jobCode: string): void => {
+      if (!isAdmin(c) && !jobs.isVisibleTo(jobCode, c.user!.id)) throw ERR.notFound('Run not found')
+    }
     // --- runs ---------------------------------------------------------------
     register('POST', '/api/jobs/:code/runs', 'run', 201, async (c) => {
+      if (!isAdmin(c) && !jobs.isVisibleTo(c.params.code!, c.user!.id)) throw ERR.notFound(`Job "${c.params.code!}" not found`)
       const body = asObject(c.body)
       const mode = body.mode
       if (mode !== 'test' && mode !== 'real') throw ERR.invalidRequest('mode must be "test" or "real"')
@@ -80,7 +87,7 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
         }
         triggerType = triggerRaw as RunTriggerType
       }
-      return runner.listRuns({
+      const query: RunListQuery = {
         page,
         size,
         jobCode: typeof jobCodeRaw === 'string' && jobCodeRaw !== '' ? jobCodeRaw : undefined,
@@ -89,22 +96,28 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
         rootOnly: rootOnly === true ? true : undefined,
         status,
         triggerType,
-      })
+      }
+      if (!isAdmin(c)) query.jobCodes = jobs.visibleJobCodes(c.user!.id)
+      return runner.listRuns(query)
     })
     register('GET', '/api/runs/:jobCode/:runSeq', 'read', 200, (c) => {
+      assertRunVisible(c, c.params.jobCode!)
       const detail = runner.getRun(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'))
       if (!detail) throw ERR.notFound('Run not found')
       return detail
     })
     register('POST', '/api/runs/:jobCode/:runSeq/stop', 'run', 200, async (c) => {
+      assertRunVisible(c, c.params.jobCode!)
       const detail = await runner.stopRun(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'))
       c.audit(c.user!.username, 'run.stop', `${c.params.jobCode}/${c.params.runSeq}`, { jobCode: c.params.jobCode, runSeq: Number(c.params.runSeq) }, c.ip)
       return detail
     })
     register('POST', '/api/runs/:jobCode/:runSeq/retry-failed', 'run', 201, async (c) => {
+      assertRunVisible(c, c.params.jobCode!)
       return runner.retryFailed(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'), c.user!.username)
     })
     register('POST', '/api/runs/:jobCode/:runSeq/rerun', 'run', 201, async (c) => {
+      assertRunVisible(c, c.params.jobCode!)
       const body = asObject(c.body)
       if (typeof body.nodeKey !== 'string' || body.nodeKey.trim() === '') throw ERR.invalidRequest('nodeKey is required')
       let scope: 'node' | 'downstream' | undefined
@@ -127,6 +140,7 @@ export const runsFeaturePlugin: Component<BuiltinFeatureConfig> = {
       )
     })
     register('GET', '/api/runs/:jobCode/:runSeq/nodes/:nodeKey/log', 'read', 200, (c) => {
+      assertRunVisible(c, c.params.jobCode!)
       return { text: runner.getNodeLog(c.params.jobCode!, parseId(c.params.runSeq, 'runSeq'), c.params.nodeKey!) }
     })
   },

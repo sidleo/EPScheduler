@@ -84,6 +84,8 @@ describe('个人资源运行时身份隔离（test=发起人 / real=revision pub
     })
     await createJob(editorA.client, code, draft)
     await publishJob(editorA.client, code) // revision publisher = editorA
+    const grantB = await editorA.client.put(`/api/jobs/${code}/access`, { authorizedUserIds: [editorB.id] })
+    expect(grantB.status, `负责人 A 授权 B：${describeResponse(grantB)}`).toBe(200)
 
     // A test run：initiator A 有文件 → 成功 A
     const aTest = await startRunAndWait(editorA.client, code, 'test')
@@ -156,6 +158,8 @@ describe('个人资源运行时身份隔离（test=发起人 / real=revision pub
     })
     await createJob(editorA.client, code, draft)
     await publishJob(editorA.client, code)
+    const grantB = await editorA.client.put(`/api/jobs/${code}/access`, { authorizedUserIds: [editorB.id] })
+    expect(grantB.status, `负责人 A 授权 B：${describeResponse(grantB)}`).toBe(200)
     const aReal = await startRunAndWait(editorA.client, code, 'real')
     expect(aReal.status, `A real script：${JSON.stringify(aReal)}`).toBe('success')
     expect(aReal.nodes[0].output.json).toMatchObject({ owner: 'A', from: 'script-A' })

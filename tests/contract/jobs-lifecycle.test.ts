@@ -18,7 +18,6 @@ function fullDraft(overrides: Partial<JobDraft> = {}): JobDraft {
     description: '包含全部可选字段的合成夹具',
     group: 'fixture-group',
     tags: ['alpha', 'beta'],
-    owner: 'tester',
     defaultParams: { sdate: '2026-01-01', nested: { flag: true } },
     retryNum: 1,
     nodeTimeoutSeconds: 30,
@@ -77,7 +76,9 @@ describe('作业创建与查询', () => {
     expect(job.draft.retryNum).toBe(0)
     expect(job.draft.nodeTimeoutSeconds).toBe(300)
     expect(job.draft.runTimeoutSeconds).toBe(3600)
-    expect(job.draft.owner).toBe('admin')
+    expect(job.owner).toBe('admin')
+    expect(job.ownerUserId).toBeTypeOf('number')
+    expect('owner' in job.draft).toBe(false)
     expect(job.draft).toMatchObject({ name: '新作业', description: '描述文本', group: 'g1' })
     expect(job.draft.graph).toEqual({ nodes: [], edges: [], hooks: [] })
     expect(job.draft.schedule.kind).toBe('manual')
@@ -144,7 +145,7 @@ describe('作业创建与查询', () => {
     // JobSummary 必备字段
     for (const item of all.body.items) {
       for (const key of [
-        'code', 'name', 'description', 'group', 'tags', 'owner', 'enabled', 'schedule',
+        'code', 'name', 'description', 'group', 'tags', 'owner', 'ownerUserId', 'enabled', 'schedule',
         'revisionNo', 'revisionDirty', 'nextRunAt', 'lastRun', 'updatedAt',
       ]) {
         expect(key in item, `JobSummary 缺字段 ${key}：${JSON.stringify(item)}`).toBe(true)

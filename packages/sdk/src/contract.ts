@@ -95,7 +95,6 @@ export interface JobDraft {
   description: string
   group: string
   tags: string[]
-  owner: string
   /** Legacy single-schedule alias: always mirrors `schedules[0]` in canonical drafts; ignored on input when `schedules` is present. */
   schedule: ScheduleSpec
   /** All schedules for the job. Multiple schedules share `defaultParams`; identical trigger instants fire once. */
@@ -140,7 +139,10 @@ export interface JobSummary {
   description: string
   group: string
   tags: string[]
+  /** Username of the job owner account; empty when the job has no valid owner. */
   owner: string
+  /** User id of the owning account; null when the job has no valid owner (only admins can operate it). */
+  ownerUserId: number | null
   enabled: boolean
   /** Legacy single-schedule alias: always mirrors `schedules[0]`. */
   schedule: ScheduleSpec
@@ -183,6 +185,27 @@ export interface JobDetail extends JobSummary {
   draft: JobDraft
   webhookConfigured: boolean
   revision: JobRevision | null
+  /** Users explicitly granted access to this job by its owner or an administrator. */
+  authorizations: JobAuthorization[]
+}
+
+/** One explicit job authorization. Effective access also requires an active account and the role capability. */
+export interface JobAuthorization {
+  userId: number
+  username: string
+  displayName: string
+  role: Role
+  active: boolean
+  grantedBy: string | null
+  createdAt: string
+}
+
+/** Active account option for assigning a job owner or authorization. */
+export interface JobAssignableUser {
+  id: number
+  username: string
+  displayName: string
+  role: Role
 }
 
 export interface Issue {

@@ -13,6 +13,8 @@ import type {
   Issue,
   JobDetail,
   JobDraft,
+  JobAssignableUser,
+  JobAuthorization,
   JobListQuery,
   JobResourceWriteResult,
   JobRevision,
@@ -69,6 +71,11 @@ function normalizeLegacyNodeConfig(typeCode: unknown, config: unknown): unknown 
   return out
 }
 
+export interface JobViewer {
+  userId: number
+  isAdmin: boolean
+}
+
 export interface JobRow {
   code: string
   draft_json: string
@@ -77,6 +84,25 @@ export interface JobRow {
   next_run_at: string | null
   created_at: string
   updated_at: string
+  owner_user_id?: number | null
+}
+
+interface OwnerUserRow {
+  id: number
+  username: string
+  display_name: string
+  role: 'admin' | 'editor' | 'operator' | 'viewer'
+  active: number
+}
+
+interface AuthorizationRow {
+  user_id: number
+  username: string
+  display_name: string
+  role: 'admin' | 'editor' | 'operator' | 'viewer'
+  active: number
+  granted_by: string | null
+  created_at: string
 }
 
 interface RevisionRow {
@@ -148,18 +174,18 @@ export class Jobs implements JobsService {
   }
 
   /** Read/write/delete a draft resource under the per-job mutex; re-checks job existence inside the lock. */
-  async putResource(code: string, path: string, content: string, expectedSha256: string | null, actor: string | null): Promise<JobResourceWriteResult> {
+  async putResource(code: string, path: string, content: string, expectedSha256: string | null, actor: string | null, viewer?: JobViewer): Promise<JobResourceWriteResult> {
     return this.withJobLock(code, () => {
-      this.requireRow(code)
+      this.requireVisibleRow(code, viewer)
       const jr = this.deps.jobResources
       if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
       return jr.writeFile(code, path, content, expectedSha256, actor)
     })
   }
 
-  async deleteResource(code: string, path: string, actor: string | null): Promise<void> {
+  async deleteResource(code: string, path: string, actor: string | null, viewer?: JobViewer): Promise<void> {
     return this.withJobLock(code, () => {
-      this.requireRow(code)
+      this.requireVisibleRow(code, viewer)
       const jr = this.deps.jobResources
       if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
       jr.deleteFile(code, path, actor)
@@ -196,7 +222,7 @@ export class Jobs implements JobsService {
 
   private rowToDetail(row: JobRow): JobDetail {
     const parsed = safeJsonParse<unknown>(row.draft_json, {})
-    const draft = normalizeForComparison(parsed, '')
+    const draft = normalizeForComparison(parsed)
     const revisionRow = this.readRevisionRow(row.code)
     const revision = revisionRow ? this.mapRevision(revisionRow) : null
     const dirty = revision ? stableStringify(draft) !== stableStringify(revision.definition) : true
@@ -204,13 +230,17 @@ export class Jobs implements JobsService {
       'SELECT run_seq, status, started_at, finished_at, duration_ms FROM runs WHERE job_code = ? ORDER BY run_seq DESC LIMIT 1',
       [row.code],
     )
+    const ownerRow = row.owner_user_id === null || row.owner_user_id === undefined
+      ? undefined
+      : this.db.get<OwnerUserRow>('SELECT id, username, display_name, role, active FROM users WHERE id = ?', [Number(row.owner_user_id)])
     return {
       code: row.code,
       name: draft.name,
       description: draft.description,
       group: draft.group,
       tags: draft.tags,
-      owner: draft.owner,
+      owner: ownerRow?.username ?? '',
+      ownerUserId: ownerRow ? Number(ownerRow.id) : null,
       enabled: Boolean(row.enabled),
       schedule: draft.schedule,
       schedules: draft.schedules,
@@ -230,12 +260,31 @@ export class Jobs implements JobsService {
       draft,
       webhookConfigured: Boolean(row.webhook_token_hash),
       revision,
+      authorizations: this.authorizationsOf(row.code),
     }
   }
 
   private summaryOf(detail: JobDetail): JobSummary {
-    const { draft: _draft, webhookConfigured: _w, revision: _r, ...summary } = detail
+    const { draft: _draft, webhookConfigured: _w, revision: _r, authorizations: _a, ...summary } = detail
     return summary
+  }
+
+  private authorizationsOf(code: string): JobAuthorization[] {
+    const rows = this.db.all<AuthorizationRow>(
+      `SELECT u.id AS user_id, u.username, u.display_name, u.role, u.active, ja.granted_by, ja.created_at
+       FROM job_authorizations ja JOIN users u ON u.id = ja.user_id
+       WHERE ja.job_code = ? ORDER BY u.username ASC, u.id ASC`,
+      [code],
+    )
+    return rows.map((row) => ({
+      userId: Number(row.user_id),
+      username: row.username,
+      displayName: row.display_name,
+      role: row.role,
+      active: Boolean(row.active),
+      grantedBy: row.granted_by,
+      createdAt: row.created_at,
+    }))
   }
 
   private requireRow(code: string): JobRow {
@@ -246,9 +295,18 @@ export class Jobs implements JobsService {
 
   // --- CRUD ---------------------------------------------------------------
 
-  list(query: JobListQuery = {}): Paginated<JobSummary> {
+  list(query: JobListQuery = {}, viewer?: JobViewer): Paginated<JobSummary> {
     const { page, size } = parsePagination({ page: query.page, size: query.size })
-    const rows = this.db.all<JobRow>('SELECT * FROM jobs ORDER BY updated_at DESC, code ASC')
+    const rows = viewer && !viewer.isAdmin
+      ? this.db.all<JobRow>(
+          `SELECT * FROM jobs
+           WHERE owner_user_id IN (SELECT id FROM users)
+             AND (owner_user_id = ?
+               OR code IN (SELECT job_code FROM job_authorizations WHERE user_id = ?))
+           ORDER BY updated_at DESC, code ASC`,
+          [viewer.userId, viewer.userId],
+        )
+      : this.db.all<JobRow>('SELECT * FROM jobs ORDER BY updated_at DESC, code ASC')
     let items = rows.map((row) => this.summaryOf(this.rowToDetail(row)))
     const search = typeof query.search === 'string' ? query.search.trim().toLowerCase() : ''
     if (search) {
@@ -264,6 +322,171 @@ export class Jobs implements JobsService {
   get(code: string): JobDetail | undefined {
     const row = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [code])
     return row ? this.rowToDetail(row) : undefined
+  }
+
+  isVisibleTo(code: string, userId: number): boolean {
+    const row = this.db.get<{ found: number }>(
+      `SELECT 1 AS found FROM jobs j
+        WHERE j.code = ?
+          AND EXISTS (SELECT 1 FROM users o WHERE o.id = j.owner_user_id)
+          AND (j.owner_user_id = ? OR EXISTS (
+            SELECT 1 FROM job_authorizations ja WHERE ja.job_code = j.code AND ja.user_id = ?
+          ))`,
+      [code, userId, userId],
+    )
+    return Boolean(row)
+  }
+
+  visibleJobCodes(userId: number): string[] {
+    const rows = this.db.all<{ code: string }>(
+      `SELECT code FROM jobs j
+        WHERE j.owner_user_id = ?
+          AND EXISTS (SELECT 1 FROM users o WHERE o.id = j.owner_user_id)
+       UNION
+       SELECT ja.job_code AS code
+         FROM job_authorizations ja
+         JOIN jobs j ON j.code = ja.job_code
+        WHERE ja.user_id = ?
+          AND EXISTS (SELECT 1 FROM users o WHERE o.id = j.owner_user_id)
+       ORDER BY code ASC`,
+      [userId, userId],
+    )
+    return rows.map((row) => row.code)
+  }
+
+  /** A non-admin may see a job only when it has an existing owner account and the caller is that owner or an explicit grantee. */
+  private jobVisibleTo(row: JobRow, viewer: JobViewer): boolean {
+    if (viewer.isAdmin) return true
+    if (row.owner_user_id === null || row.owner_user_id === undefined) return false
+    const ownerId = Number(row.owner_user_id)
+    if (!Number.isInteger(ownerId) || ownerId < 1) return false
+    if (!this.userExists(ownerId)) return false
+    if (ownerId === viewer.userId) return true
+    return Boolean(
+      this.db.get('SELECT 1 FROM job_authorizations WHERE job_code = ? AND user_id = ?', [row.code, viewer.userId]),
+    )
+  }
+
+  /** Visibility re-check performed inside the per-job mutex so a queued request cannot outlive a transfer/revocation. */
+  private requireVisibleRow(code: string, viewer?: JobViewer): JobRow {
+    const row = this.requireRow(code)
+    if (viewer && !this.jobVisibleTo(row, viewer)) throw ERR.notFound(`Job "${code}" not found`)
+    return row
+  }
+
+  listAssignableUsers(): JobAssignableUser[] {
+    return this.db
+      .all<OwnerUserRow>('SELECT id, username, display_name, role, active FROM users WHERE active = 1 ORDER BY id ASC')
+      .map((row) => ({ id: Number(row.id), username: row.username, displayName: row.display_name, role: row.role }))
+  }
+
+  async setJobAccess(
+    code: string,
+    input: { ownerUserId?: number; authorizedUserIds?: number[] },
+    actor: string | null,
+    viewer?: JobViewer,
+  ): Promise<JobDetail> {
+    return this.withJobLock(code, () => this.setJobAccessLocked(code, input, actor, viewer))
+  }
+
+  private setJobAccessLocked(
+    code: string,
+    input: { ownerUserId?: number; authorizedUserIds?: number[] },
+    actor: string | null,
+    viewer?: JobViewer,
+  ): JobDetail {
+    const row = this.requireRow(code)
+    if (viewer && !viewer.isAdmin) {
+      if (!this.jobVisibleTo(row, viewer)) throw ERR.notFound(`Job "${code}" not found`)
+      if (row.owner_user_id === null || row.owner_user_id === undefined || Number(row.owner_user_id) !== viewer.userId) {
+        throw ERR.forbidden('Only the job owner or an administrator can manage access')
+      }
+    }
+    const hasOwner = Object.prototype.hasOwnProperty.call(input, 'ownerUserId')
+    const hasAuths = Object.prototype.hasOwnProperty.call(input, 'authorizedUserIds')
+    if (!hasOwner && !hasAuths) throw ERR.invalidRequest('ownerUserId or authorizedUserIds is required')
+    const currentOwnerId = row.owner_user_id === null || row.owner_user_id === undefined ? null : Number(row.owner_user_id)
+    let nextOwnerId = currentOwnerId
+    if (hasOwner) {
+      const ownerUserId = input.ownerUserId
+      if (typeof ownerUserId !== 'number' || !Number.isInteger(ownerUserId) || ownerUserId < 1) {
+        throw ERR.invalidRequest('ownerUserId must be a positive integer')
+      }
+      if (!this.userExists(ownerUserId)) throw ERR.invalidRequest(`User ${ownerUserId} not found`)
+      nextOwnerId = ownerUserId
+    }
+    let nextAuthIds: number[] | undefined
+    if (hasAuths) {
+      const raw = input.authorizedUserIds
+      if (!Array.isArray(raw)) throw ERR.invalidRequest('authorizedUserIds must be an array of positive integers')
+      const seen = new Set<number>()
+      for (const value of raw) {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+          throw ERR.invalidRequest('authorizedUserIds must be an array of positive integers')
+        }
+        if (!this.userExists(value)) throw ERR.invalidRequest(`User ${value} not found`)
+        if (value !== nextOwnerId) seen.add(value)
+      }
+      nextAuthIds = [...seen].sort((a, b) => a - b)
+    }
+    if (hasAuths && nextAuthIds && nextAuthIds.length > 0 && nextOwnerId === null) {
+      throw ERR.invalidRequest('Assign a job owner before authorizing users')
+    }
+    const previousAuths = hasAuths ? this.authorizationIdsOf(code) : []
+    const ownerChanged = hasOwner && nextOwnerId !== currentOwnerId
+    const authsChanged = hasAuths && stableStringify(previousAuths) !== stableStringify(nextAuthIds)
+    if (!ownerChanged && !authsChanged) return this.rowToDetail(this.requireRow(code))
+    this.db.transaction(() => {
+      if (ownerChanged) {
+        this.db.run('UPDATE jobs SET owner_user_id = ?, updated_at = ? WHERE code = ?', [nextOwnerId, nowIso(), code])
+        if (nextOwnerId !== null) this.db.run('DELETE FROM job_authorizations WHERE job_code = ? AND user_id = ?', [code, nextOwnerId])
+      }
+      if (authsChanged && nextAuthIds) {
+        this.db.run('DELETE FROM job_authorizations WHERE job_code = ?', [code])
+        const now = nowIso()
+        for (const userId of nextAuthIds) {
+          this.db.run(
+            'INSERT INTO job_authorizations (job_code, user_id, granted_by, created_at) VALUES (?, ?, ?, ?)',
+            [code, userId, actor, now],
+          )
+        }
+        this.db.run('UPDATE jobs SET updated_at = ? WHERE code = ?', [nowIso(), code])
+      }
+    })
+    if (ownerChanged) {
+      this.deps.audit.record({
+        actor,
+        action: 'job.owner.update',
+        target: code,
+        details: { code, fromUserId: currentOwnerId, toUserId: nextOwnerId },
+      })
+    }
+    if (authsChanged && nextAuthIds) {
+      const before = new Set(previousAuths)
+      const after = new Set(nextAuthIds)
+      this.deps.audit.record({
+        actor,
+        action: 'job.authorization.update',
+        target: code,
+        details: {
+          code,
+          userIds: nextAuthIds,
+          added: nextAuthIds.filter((id) => !before.has(id)),
+          removed: previousAuths.filter((id) => !after.has(id)),
+        },
+      })
+    }
+    return this.rowToDetail(this.requireRow(code))
+  }
+
+  private userExists(userId: number): boolean {
+    return Boolean(this.db.get('SELECT id FROM users WHERE id = ?', [userId]))
+  }
+
+  private authorizationIdsOf(code: string): number[] {
+    return this.db
+      .all<{ user_id: number }>('SELECT user_id FROM job_authorizations WHERE job_code = ? ORDER BY user_id ASC', [code])
+      .map((row) => Number(row.user_id))
   }
 
   async create(input: CreateJobInput, actor: string): Promise<JobDetail> {
@@ -289,7 +512,6 @@ export class Jobs implements JobsService {
       description: input.description ?? '',
       group: input.group ?? '',
       tags: [],
-      owner: actor,
       schedule: { kind: 'manual', timezone: this.tz },
       schedules: [{ kind: 'manual', timezone: this.tz }],
       concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 },
@@ -300,35 +522,35 @@ export class Jobs implements JobsService {
       runTimeoutSeconds: 3600,
       graph: { nodes: [], edges: [], hooks: [] },
     }
+    const ownerUserId = this.resolveUserId(actor) ?? null
     this.db.run(
-      'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, NULL, NULL, ?, ?)',
-      [code, JSON.stringify(draft), now, now],
+      'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at, owner_user_id) VALUES (?, ?, 0, NULL, NULL, ?, ?, ?)',
+      [code, JSON.stringify(draft), now, now, ownerUserId],
     )
     this.deps.jobResources?.prepareJob(code)
     this.deps.audit.record({ actor, action: 'job.create', target: code, details: { code, name } })
     return this.rowToDetail(this.requireRow(code))
   }
 
-  saveDraft(code: string, draftInput: JobDraft, actor?: string | null): Promise<JobDetail> {
-    return this.withJobLock(code, () => this.saveDraftLocked(code, draftInput, actor))
+  saveDraft(code: string, draftInput: JobDraft, actor?: string | null, viewer?: JobViewer): Promise<JobDetail> {
+    return this.withJobLock(code, () => this.saveDraftLocked(code, draftInput, actor, viewer))
   }
 
-  private saveDraftLocked(code: string, draftInput: JobDraft, actor?: string | null): JobDetail {
-    const row = this.requireRow(code)
-    const existing = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
-    const draft = normalizeDraftStrict(draftInput, { ownerFallback: existing.owner })
+  private saveDraftLocked(code: string, draftInput: JobDraft, actor?: string | null, viewer?: JobViewer): JobDetail {
+    this.requireVisibleRow(code, viewer)
+    const draft = normalizeDraftStrict(draftInput)
     this.db.run('UPDATE jobs SET draft_json = ?, updated_at = ? WHERE code = ?', [JSON.stringify(draft), nowIso(), code])
     this.refreshNextRun(code)
     this.deps.audit.record({ actor: actor ?? null, action: 'job.update', target: code, details: { code, name: draft.name, nodes: draft.graph.nodes.length } })
     return this.rowToDetail(this.requireRow(code))
   }
 
-  remove(code: string, actor?: string | null): Promise<void> {
-    return this.withJobLock(code, () => this.removeLocked(code, actor))
+  remove(code: string, actor?: string | null, viewer?: JobViewer): Promise<void> {
+    return this.withJobLock(code, () => this.removeLocked(code, actor, viewer))
   }
 
-  private removeLocked(code: string, actor?: string | null): void {
-    const row = this.requireRow(code)
+  private removeLocked(code: string, actor?: string | null, viewer?: JobViewer): void {
+    const row = this.requireVisibleRow(code, viewer)
     if (row.enabled) throw ERR.conflict('Disable the job before deleting it', 'job_enabled')
     const active = this.db.get<{ c: number }>(
       "SELECT COUNT(*) AS c FROM runs WHERE job_code = ? AND status IN ('pending', 'running')",
@@ -351,8 +573,8 @@ export class Jobs implements JobsService {
 
   // --- validation & publishing -------------------------------------------
 
-  private structuralIssues(input: unknown, ownerFallback: string): { draft: JobDraft | null; issues: Issue[] } {
-    const { draft, errors } = sanitizeDraft(input, { ownerFallback })
+  private structuralIssues(input: unknown): { draft: JobDraft | null; issues: Issue[] } {
+    const { draft, errors } = sanitizeDraft(input)
     if (errors.length === 0) return { draft, issues: [] }
     const issues: Issue[] = errors.map((e) => {
       let scope: Issue['scope'] = 'graph'
@@ -377,12 +599,12 @@ export class Jobs implements JobsService {
     let draft: JobDraft
     let structural: Issue[] = []
     if (draftInput !== undefined && draftInput !== null) {
-      const existing = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
-      const result = this.structuralIssues(draftInput, existing.owner)
+      const existing = normalizeForComparison(safeJsonParse(row.draft_json, {}))
+      const result = this.structuralIssues(draftInput)
       structural = result.issues
       draft = result.draft ?? existing
     } else {
-      draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+      draft = normalizeForComparison(safeJsonParse(row.draft_json, {}))
     }
     let result: GraphValidationResult
     if (structural.length > 0) {
@@ -433,13 +655,13 @@ export class Jobs implements JobsService {
     return this.mapRevision(row)
   }
 
-  publish(code: string, message: string | undefined, actor: string): Promise<JobRevision> {
-    return this.withJobLock(code, () => this.publishLocked(code, message, actor))
+  publish(code: string, message: string | undefined, actor: string, viewer?: JobViewer): Promise<JobRevision> {
+    return this.withJobLock(code, () => this.publishLocked(code, message, actor, viewer))
   }
 
-  private async publishLocked(code: string, message: string | undefined, actor: string): Promise<JobRevision> {
-    const row = this.requireRow(code)
-    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+  private async publishLocked(code: string, message: string | undefined, actor: string, viewer?: JobViewer): Promise<JobRevision> {
+    const row = this.requireVisibleRow(code, viewer)
+    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}))
     const result = await this.deps.graph.validate(draft, { userId: this.resolveUserId(actor) })
     if (!result.ok) {
       const resourceIssues = result.issues.filter((i) => i.code === 'job_resource_missing' || i.code === 'invalid_asset_path')
@@ -452,7 +674,7 @@ export class Jobs implements JobsService {
     // The lock is held across graph.validate; re-read the draft to guarantee the snapshot
     // matches the definition written to job_revisions even if an unlocked DB change occurred.
     const latestRow = this.requireRow(code)
-    const latestDraft = normalizeForComparison(safeJsonParse(latestRow.draft_json, {}), '')
+    const latestDraft = normalizeForComparison(safeJsonParse(latestRow.draft_json, {}))
     if (stableStringify(latestDraft) !== stableStringify(draft)) {
       throw new AppError(409, 'job_resource_conflict', 'Job draft changed during publish; retry publish (job_resource_conflict)')
     }
@@ -511,16 +733,16 @@ export class Jobs implements JobsService {
     return row ? this.mapRevision(row) : undefined
   }
 
-  rollback(code: string, revNo: number, actor?: string | null): Promise<JobDetail> {
-    return this.withJobLock(code, () => this.rollbackLocked(code, revNo, actor))
+  rollback(code: string, revNo: number, actor?: string | null, viewer?: JobViewer): Promise<JobDetail> {
+    return this.withJobLock(code, () => this.rollbackLocked(code, revNo, actor, viewer))
   }
 
-  private rollbackLocked(code: string, revNo: number, actor?: string | null): JobDetail {
-    const row = this.requireRow(code)
+  private rollbackLocked(code: string, revNo: number, actor?: string | null, viewer?: JobViewer): JobDetail {
+    const row = this.requireVisibleRow(code, viewer)
     if (!Number.isInteger(revNo)) throw ERR.invalidRequest('revNo must be an integer')
     const target = this.db.get<RevisionRow>('SELECT * FROM job_revisions WHERE job_code = ? AND rev_no = ?', [code, revNo])
     if (!target) throw ERR.notFound(`Revision ${revNo} of job "${code}" not found`, 'revision_not_found')
-    const definition = normalizeForComparison(safeJsonParse(target.definition_json, {}), '')
+    const definition = normalizeForComparison(safeJsonParse(target.definition_json, {}))
     const restored = this.deps.jobResources?.restoreDraft(code, revNo)
     this.db.run('UPDATE jobs SET draft_json = ?, updated_at = ? WHERE code = ?', [JSON.stringify(definition), nowIso(), code])
     this.refreshNextRun(code)
@@ -544,7 +766,7 @@ export class Jobs implements JobsService {
     const row = this.requireRow(code)
     if (typeof enabled !== 'boolean') throw ERR.invalidRequest('enabled must be a boolean')
     if (enabled) {
-      const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+      const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}))
       const scheduleIssues = this.deps.graph.validateSchedules(draft.schedules).filter((i) => i.level === 'error')
       if (scheduleIssues.length > 0) throw ERR.validation('Job schedule is invalid', { issues: scheduleIssues })
     }
@@ -645,23 +867,24 @@ export class Jobs implements JobsService {
   }
 
   /** Copy draft definition + draft resources to a new disabled job (no revisions/history/webhook token). */
-  async copy(code: string, newCode: string, name: string | undefined, actor: string): Promise<JobDetail> {
+  async copy(code: string, newCode: string, name: string | undefined, actor: string, viewer?: JobViewer): Promise<JobDetail> {
     const lockKey = typeof newCode === 'string' && newCode !== '' ? newCode : '__invalid_copy_target__'
-    return this.withJobLocks([code, lockKey], () => this.copyLocked(code, newCode, name, actor))
+    return this.withJobLocks([code, lockKey], () => this.copyLocked(code, newCode, name, actor, viewer))
   }
 
-  private copyLocked(code: string, newCode: string, name: string | undefined, actor: string): JobDetail {
-    const source = this.requireRow(code)
+  private copyLocked(code: string, newCode: string, name: string | undefined, actor: string, viewer?: JobViewer): JobDetail {
+    const source = this.requireVisibleRow(code, viewer)
     if (typeof newCode !== 'string' || !CODE_RE.test(newCode)) throw ERR.invalidRequest('code must be 1-64 characters: letters, digits, dot, underscore or dash, starting with a letter or digit')
     if (this.db.get('SELECT code FROM jobs WHERE code = ?', [newCode])) throw ERR.conflict(`Job "${newCode}" already exists`, 'job_exists')
-    const sourceDraft = normalizeForComparison(safeJsonParse(source.draft_json, {}), '')
+    const sourceDraft = normalizeForComparison(safeJsonParse(source.draft_json, {}))
     if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) throw ERR.invalidRequest('name must be a non-empty string')
     const draft: JobDraft = { ...JSON.parse(JSON.stringify(sourceDraft)), name: name ?? sourceDraft.name }
     const jr = this.deps.jobResources
     const now = nowIso()
+    const ownerUserId = this.resolveUserId(actor) ?? null
     try {
       this.db.transaction(() => {
-        this.db.run('INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, NULL, NULL, ?, ?)', [newCode, JSON.stringify(draft), now, now])
+        this.db.run('INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at, owner_user_id) VALUES (?, ?, 0, NULL, NULL, ?, ?, ?)', [newCode, JSON.stringify(draft), now, now, ownerUserId])
         if (jr) {
           jr.prepareJob(newCode)
           for (const row of jr.dbRows(code)) {
@@ -696,8 +919,9 @@ export class Jobs implements JobsService {
     items: Array<{ fromPath: string; toPath?: string; expectedSha256?: string | null }>,
     rewriteConfig: boolean,
     dryRun: boolean,
+    viewer?: JobViewer,
   ): Promise<{ dryRun: boolean; items: Array<{ fromPath: string; toPath: string; action: string; sha256: string; bytes: number }>; draft?: JobDraft; resourcesDigest: string }> {
-    return this.withJobLock(code, () => this.migrateResourcesLocked(code, actor, actorId, personalRoot, items, rewriteConfig, dryRun))
+    return this.withJobLock(code, () => this.migrateResourcesLocked(code, actor, actorId, personalRoot, items, rewriteConfig, dryRun, viewer))
   }
 
   private migrateResourcesLocked(
@@ -708,14 +932,15 @@ export class Jobs implements JobsService {
     items: Array<{ fromPath: string; toPath?: string; expectedSha256?: string | null }>,
     rewriteConfig: boolean,
     dryRun: boolean,
+    viewer?: JobViewer,
   ): { dryRun: boolean; items: Array<{ fromPath: string; toPath: string; action: string; sha256: string; bytes: number }>; draft?: JobDraft; resourcesDigest: string } {
-    const row = this.requireRow(code)
+    const row = this.requireVisibleRow(code, viewer)
     const jr = this.deps.jobResources
     if (!jr) throw new AppError(500, 'job_resources_unavailable', 'Job resources are not configured')
-    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
+    const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}))
     const result = jr.migrateFromPersonal(code, actorId, personalRoot, items, rewriteConfig, dryRun, draft)
     if (!dryRun && result.changed) {
-      const next = normalizeDraftStrict(result.draft, { ownerFallback: draft.owner })
+      const next = normalizeDraftStrict(result.draft)
       this.db.transaction(() => {
         this.db.run('UPDATE jobs SET draft_json = ?, updated_at = ? WHERE code = ?', [JSON.stringify(next), nowIso(), code])
         this.refreshNextRun(code)
@@ -939,7 +1164,6 @@ export class Jobs implements JobsService {
             description: job.description ?? '',
             group: job.group_name ?? job.group ?? '',
             tags: job.tags ?? [],
-            owner: job.owner ?? actor,
             schedule: this.mapLegacySchedule(job.schedule),
             concurrency: this.mapLegacyConcurrency(job.concurrency),
             defaultParams: job.default_params ?? job.defaultParams ?? {},
@@ -982,7 +1206,7 @@ export class Jobs implements JobsService {
         }
         seenCodes.add(code)
       }
-      const { draft, errors } = sanitizeDraft(entry.rawDraft, { ownerFallback: actor })
+      const { draft, errors } = sanitizeDraft(entry.rawDraft)
       if (errors.length > 0) {
         for (const e of errors) {
           jobIssues.push({ level: 'error', code: 'invalid_draft', message: `[${label}] ${e.field}: ${e.message}`, field: e.field, scope: 'graph' })
@@ -1112,7 +1336,7 @@ export class Jobs implements JobsService {
       try {
         this.db.transaction(() => {
           for (const c of candidates) {
-            const draft = normalizeForComparison(c.definition!, actor)
+            const draft = normalizeForComparison(c.definition!)
             const code = c.definition!.code
             const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
             if (tokenHash) {
@@ -1120,8 +1344,8 @@ export class Jobs implements JobsService {
               if (dup) throw ERR.conflict(`Duplicate webhook token for job "${code}"`, 'duplicate_webhook_token')
             }
             this.db.run(
-              'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
-              [code, JSON.stringify(draft), tokenHash, now, now],
+              'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at, owner_user_id) VALUES (?, ?, 0, ?, NULL, ?, ?, ?)',
+              [code, JSON.stringify(draft), tokenHash, now, now, this.resolveUserId(actor) ?? null],
             )
             let digest = ''
             if (jr && resources.length > 0) {
@@ -1167,7 +1391,7 @@ export class Jobs implements JobsService {
     try {
       this.db.transaction(() => {
         for (const c of candidates) {
-          const draft = normalizeForComparison(c.definition!, actor)
+          const draft = normalizeForComparison(c.definition!)
           const code = c.definition!.code
           created.push(code)
           const tokenHash = c.webhookToken ? sha256Hex(c.webhookToken) : null
@@ -1176,8 +1400,8 @@ export class Jobs implements JobsService {
             if (dup) throw ERR.conflict('Duplicate webhook token in import', 'duplicate_webhook_token')
           }
           this.db.run(
-            'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at) VALUES (?, ?, 0, ?, NULL, ?, ?)',
-            [code, JSON.stringify(draft), tokenHash, now, now],
+            'INSERT INTO jobs (code, draft_json, enabled, webhook_token_hash, next_run_at, created_at, updated_at, owner_user_id) VALUES (?, ?, 0, ?, NULL, ?, ?, ?)',
+            [code, JSON.stringify(draft), tokenHash, now, now, this.resolveUserId(actor) ?? null],
           )
           let digest = ''
           if (jr && resources.length > 0) {

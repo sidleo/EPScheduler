@@ -124,6 +124,7 @@ describe('per-user runtime assets identity (test initiator, real revision publis
     })
     try {
       admin = await login(server.url, 'admin', ADMIN_PASS)
+      const userIds: Record<string, number> = {}
       for (const [username, role] of [
         ['alice', 'editor'],
         ['bob', 'operator'],
@@ -136,6 +137,7 @@ describe('per-user runtime assets identity (test initiator, real revision publis
           role,
         })
         expect(created.status, JSON.stringify(created.body)).toBe(201)
+        userIds[username] = created.body.id
       }
       alice = await login(server.url, 'alice', ROLE_PASS)
       bob = await login(server.url, 'bob', ROLE_PASS)
@@ -149,6 +151,10 @@ describe('per-user runtime assets identity (test initiator, real revision publis
 
       // Admin creates, alice edits/publishes → revision publisher is alice.
       expect((await api(server.url, admin.token, 'POST', '/api/jobs', { code: 'identity-job', name: 'Identity job' })).status).toBe(201)
+      const grant = await api(server.url, admin.token, 'PUT', '/api/jobs/identity-job/access', {
+        authorizedUserIds: [userIds.alice!, userIds.bob!, userIds['nofile-op']!],
+      })
+      expect(grant.status, JSON.stringify(grant.body)).toBe(200)
       expect((await api(server.url, alice.token, 'PUT', '/api/jobs/identity-job', draft())).status).toBe(200)
       const validation = await api(server.url, alice.token, 'POST', '/api/jobs/identity-job/validate', {})
       expect(validation.status, JSON.stringify(validation.body)).toBe(200)

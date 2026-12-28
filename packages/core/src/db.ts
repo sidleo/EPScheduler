@@ -198,6 +198,20 @@ CREATE TABLE IF NOT EXISTS job_resource_archives (
 );
 `,
   },
+  {
+    version: 5,
+    name: 'job ownership',
+    sql: `
+CREATE TABLE IF NOT EXISTS job_authorizations (
+  job_code TEXT NOT NULL REFERENCES jobs(code) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  granted_by TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (job_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_job_authorizations_user ON job_authorizations(user_id);
+`,
+  },
 ]
 
 /** Idempotent job-resource columns for new and legacy databases (migration v4). */
@@ -311,6 +325,59 @@ CREATE TABLE IF NOT EXISTS backfill_items (
 `)
 }
 
+/**
+ * Idempotent job ownership schema for migration v5: add `jobs.owner_user_id` when missing,
+ * ensure the authorization table exists, and backfill existing jobs from the legacy free-text
+ * `draft_json.owner` by matching usernames exactly. Jobs whose legacy owner matches no account
+ * stay unowned (admin-only) until an administrator assigns an owner. The legacy text is left in
+ * the stored draft JSON but ignored by API responses and normalization.
+ */
+export function ensureJobAccessSchema(db: DatabaseSync): void {
+  const jobsTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").get()
+  if (jobsTable) {
+    const columns = new Set(
+      (db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+    )
+    if (!columns.has('owner_user_id')) {
+      // ALTER TABLE and the one-time legacy-owner backfill must commit atomically; otherwise a
+      // crash after ALTER would leave the column present and permanently skip backfill on restart.
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.exec('ALTER TABLE jobs ADD COLUMN owner_user_id INTEGER')
+        const rows = db.prepare('SELECT code, draft_json FROM jobs WHERE owner_user_id IS NULL').all() as Array<{ code: string; draft_json: string }>
+        const findUser = db.prepare('SELECT id FROM users WHERE username = ?')
+        const setOwner = db.prepare('UPDATE jobs SET owner_user_id = ? WHERE code = ? AND owner_user_id IS NULL')
+        for (const row of rows) {
+          let legacyOwner = ''
+          try {
+            const parsed = JSON.parse(row.draft_json) as { owner?: unknown }
+            if (typeof parsed?.owner === 'string') legacyOwner = parsed.owner.trim()
+          } catch {
+            /* malformed legacy draft: leave unowned */
+          }
+          if (!legacyOwner) continue
+          const user = findUser.get(legacyOwner) as { id: number } | undefined
+          if (user) setOwner.run(Number(user.id), row.code)
+        }
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+    }
+  }
+  db.exec(`
+CREATE TABLE IF NOT EXISTS job_authorizations (
+  job_code TEXT NOT NULL REFERENCES jobs(code) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  granted_by TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (job_code, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_job_authorizations_user ON job_authorizations(user_id);
+`)
+}
+
 export function runMigrations(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -344,6 +411,7 @@ export function runMigrations(db: DatabaseSync): void {
   ensureJobResourceColumns(db)
   ensureScheduleStateColumns(db)
   ensureBackfillTables(db)
+  ensureJobAccessSchema(db)
 }
 
 export class Db implements DbService {

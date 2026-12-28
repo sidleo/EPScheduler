@@ -290,33 +290,18 @@ export function JobSettingsForm({
             data-testid="settings-description"
           />
         </div>
-        <div className="form-grid">
-          <div className="form-field">
-            <label className="form-field__label" htmlFor="settings-group">
-              分组
-            </label>
-            <Input
-              id="settings-group"
-              value={draft.group}
-              onChange={(e) => patch({ group: e.target.value })}
-              disabled={readOnly}
-              maxLength={60}
-              data-testid="settings-group"
-            />
-          </div>
-          <div className="form-field">
-            <label className="form-field__label" htmlFor="settings-owner">
-              负责人
-            </label>
-            <Input
-              id="settings-owner"
-              value={draft.owner}
-              onChange={(e) => patch({ owner: e.target.value })}
-              disabled={readOnly}
-              maxLength={60}
-              data-testid="settings-owner"
-            />
-          </div>
+        <div className="form-field">
+          <label className="form-field__label" htmlFor="settings-group">
+            分组
+          </label>
+          <Input
+            id="settings-group"
+            value={draft.group}
+            onChange={(e) => patch({ group: e.target.value })}
+            disabled={readOnly}
+            maxLength={60}
+            data-testid="settings-group"
+          />
         </div>
         <div className="form-field">
           <label className="form-field__label" htmlFor="settings-tags">

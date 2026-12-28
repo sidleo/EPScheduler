@@ -360,7 +360,14 @@ export class Auth implements AuthService {
     if (row.role === 'admin' && Boolean(row.active) && this.countOtherActiveAdmins(id) === 0) {
       throw ERR.conflict('The last active administrator cannot be deleted', 'last_admin')
     }
-    this.db.run('DELETE FROM users WHERE id = ?', [id])
+    // Clear job ownership and authorizations for the deleted account; jobs without a valid
+    // owner stay admin-only until an administrator assigns a new owner. Keep other users'
+    // authorization rows (inert while unowned) so they apply again after reassignment.
+    this.db.transaction(() => {
+      this.db.run('UPDATE jobs SET owner_user_id = NULL WHERE owner_user_id = ?', [id])
+      this.db.run('DELETE FROM job_authorizations WHERE user_id = ?', [id])
+      this.db.run('DELETE FROM users WHERE id = ?', [id])
+    })
   }
 }
 

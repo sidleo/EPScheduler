@@ -89,6 +89,9 @@ describe('作业资源 CRUD、校验、权限与审计', () => {
     expect(delMissing.status).toBe(404)
 
     const viewer = await createAccount(admin(), 'viewer')
+    expect((await viewer.client.get(`/api/jobs/${code}/resources/files`)).status).toBe(404)
+    const grant = await admin().put(`/api/jobs/${code}/access`, { authorizedUserIds: [viewer.id] })
+    expect(grant.status, `管理员授权 viewer：${describeResponse(grant)}`).toBe(200)
     expect((await viewer.client.get(`/api/jobs/${code}/resources/files`)).status).toBe(200)
     expect((await viewer.client.get(`/api/jobs/${code}/resources?path=scripts/hello.py`)).status).toBe(200)
     const denied = await putResource(viewer.client, code, 'files/viewer.txt', 'no', null)

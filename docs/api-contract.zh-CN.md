@@ -13,7 +13,7 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
 
 分页列表端点（`GET /api/jobs`、`GET /api/runs`、`GET /api/system/audits`）接受 `page`（默认 1）与 `size`（默认 20，最大 200），并返回 `{items, total, page, size}`；其他列表端点按各自章节说明返回不分页的 `{items}` 结构。
 
-稳定错误码包括 `invalid_request`、`unauthenticated`、`forbidden`、`csrf_failed`、`not_found`、`conflict`、`revision_dirty`、`revision_missing`、`host_version_mismatch`、`plugin_version_mismatch`、`plugin_unavailable`、`plugin.already_installed`、`plugin.unsupported_url`、`plugin.unreachable`、`plugin.private_repository`、`plugin.no_release`、`plugin.invalid_index`、`plugin.digest_mismatch`、`plugin.release_mismatch`、`plugin.incompatible`、`plugin.invalid_package`、`plugin.duplicate_node`、`plugin.activation_failed`、`plugin.active_runs`、`plugin.referenced_by_revision`、`plugin.upload_too_large`、`plugin.unsupported_archive`、`plugin.upload_expired`、`plugin.builtin_readonly`、`plugin.builtin_name_reserved`、`plugin.builtin_conflict`、`plugin.extension_invalid`、`plugin.extension_conflict`、`plugin.extension_id_conflict`、`plugin.dependency_unavailable`、`plugin.required_by`、`plugin.disabled`、`plugin.component_not_found`、`plugin.component_readonly`、`plugin.component_required_by`、`plugin.component_dependency_unavailable`、`plugin.component_in_use` 与 `internal_error`。代码资产编辑新增 `invalid_asset_path`、`asset_not_found`、`asset_unsupported_type`、`asset_too_large`、`asset_not_text`、`asset_conflict` 与 `asset_owner_unavailable`（个人执行作用域不可用）。
+稳定错误码包括 `invalid_request`、`unauthenticated`、`forbidden`、`csrf_failed`、`not_found`、`conflict`、`revision_dirty`、`revision_missing`、`host_version_mismatch`、`plugin_version_mismatch`、`plugin_unavailable`、`plugin.already_installed`、`plugin.unsupported_url`、`plugin.unreachable`、`plugin.private_repository`、`plugin.no_release`、`plugin.invalid_index`、`plugin.digest_mismatch`、`plugin.release_mismatch`、`plugin.incompatible`、`plugin.invalid_package`、`plugin.duplicate_node`、`plugin.activation_failed`、`plugin.active_runs`、`plugin.referenced_by_revision`、`plugin.upload_too_large`、`plugin.unsupported_archive`、`plugin.upload_expired`、`plugin.builtin_readonly`、`plugin.builtin_name_reserved`、`plugin.builtin_conflict`、`plugin.extension_invalid`、`plugin.extension_conflict`、`plugin.extension_id_conflict`、`plugin.dependency_unavailable`、`plugin.required_by`、`plugin.disabled`、`plugin.component_not_found`、`plugin.component_readonly`、`plugin.component_required_by`、`plugin.component_dependency_unavailable`、`plugin.component_in_use`、`alert_not_found` 与 `internal_error`。代码资产编辑新增 `invalid_asset_path`、`asset_not_found`、`asset_unsupported_type`、`asset_too_large`、`asset_not_text`、`asset_conflict` 与 `asset_owner_unavailable`（个人执行作用域不可用）。
 
 ## 认证与角色
 
@@ -38,21 +38,33 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
 |---|:--:|:--:|:--:|:--:|
 | 公开：`/api/health`、`POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/change-password`（任意活跃会话；仅本人密码） | ✓ | ✓ | ✓ | ✓ |
-| 读取作业、修订、节点类型、运行、日志、事件、系统信息/统计 | ✓ | ✓ | ✓ | ✓ |
+| 读取作业、修订、节点类型、运行、日志、事件、系统信息/统计（非管理员的作业/运行仅限可见作业） | ✓ | ✓ | ✓ | ✓ |
 | 读取扩展目录/UI/slots/设置/命令与扩展静态资源（`/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`） | ✓ | ✓ | ✓ | ✓ |
 | 创建/读取/更新/删除自己的个人代码资产（`/api/assets/code*`，仅本人作用域） | ✓ | ✓ | ✓ | ✓ |
-| 读取作业资源与资源归档（`GET /api/jobs/:code/resources*`、`GET /api/jobs/resource-archives`） | ✓ | ✓ | ✓ | ✓ |
-| 创建/更新/删除/迁移作业资源、复制作业与恢复归档（`PUT`/`DELETE /api/jobs/:code/resources*`、`POST /api/jobs/:code/resources/migrate`、`POST /api/jobs/:code/copy`、`POST /api/jobs/resource-archives/:id/restore`） | | | ✓ | ✓ |
+| 读取可分配账号列表（`GET /api/jobs/assignable-users`） | ✓ | ✓ | ✓ | ✓ |
+| 读取可见作业的资源与资源归档（`GET /api/jobs/:code/resources*`、`GET /api/jobs/resource-archives`） | ✓ | ✓ | ✓ | ✓ |
+| 创建/更新/删除/迁移可见作业资源、复制可见作业与恢复可见归档（`PUT`/`DELETE /api/jobs/:code/resources*`、`POST /api/jobs/:code/resources/migrate`、`POST /api/jobs/:code/copy`、`POST /api/jobs/resource-archives/:id/restore`） | | | ✓ | ✓ |
+| 管理作业负责人/授权（`PUT /api/jobs/:code/access`；仅负责人或管理员） | 仅负责人 | 仅负责人 | 仅负责人 | ✓ |
 | 调用扩展 API/CLI 路由（按各自声明的 capability 校验） | ✓ | ✓ | ✓ | ✓ |
-| 启动 test/real 运行、停止运行、重试失败运行 | | ✓ | ✓ | ✓ |
-| 导出作业 | | ✓ | ✓ | ✓ |
-| 创建/编辑/删除作业、校验、发布、回滚草稿、启用/禁用、导入、轮换 webhook token | | | ✓ | ✓ |
-| 读取 webhook 配置状态 | | ✓ | ✓ | ✓ |
+| 启动可见作业的 test/real 运行、停止运行、重试失败运行 | | ✓ | ✓ | ✓ |
+| 导出可见作业 | | ✓ | ✓ | ✓ |
+| 创建/编辑/删除可见作业、校验、发布、回滚草稿、启用/禁用、导入、轮换 webhook token | | | ✓ | ✓ |
+| 读取可见作业的 webhook 配置状态 | | ✓ | ✓ | ✓ |
 | 读取插件目录：`GET /api/plugins` | ✓ | ✓ | ✓ | ✓ |
 | 管理插件：resolve/install/enable/disable/rollback/remove/install bundle | | | | ✓ |
 | 列出/创建/更新/删除用户；读取审计日志 | | | | ✓ |
 
 最后一个活跃管理员不能被禁用、删除或降级（包括自我降级），并且用户不能通过 API 删除自己的账号。
+
+### 作业访问控制
+
+每个作业都有真实账号负责人（`jobs.owner_user_id`，创建/复制/导入时为创建人，返回为 `owner`/`ownerUserId`）与可选的显式授权名单（`job_authorizations`，返回为 `JobDetail.authorizations`）。除非调用者是 admin：
+
+- **查看可见性：**只有负责人与被授权人能看到作业及其相关数据——`GET /api/jobs`、作业详情/修订/导出、作业资源与资源归档、运行/日志/事件、批量运行与告警。其他作业会从列表、事件流与统计计数中过滤，直接访问返回 404。可见性要求存在有效负责人账号（`owner_user_id` 指向现有用户）：没有有效负责人的作业（`ownerUserId: null`、`owner: ""`）在管理员指定负责人前仅管理员可见/可操作；其他用户的授权行保留但在无负责人期间不生效，重新指定有效负责人后恢复生效。旧自由文本 `owner` 未匹配到用户名的存量作业迁移为无负责人。
+- **实际操作的权限：**可见性通过后，调用者的全局角色能力仍然生效。编辑、发布、删除、资源写入及作业变更需要 `edit`；手动/测试运行、停止/重试/重跑与补数需要 `run`。授权不提升角色：viewer 被授权只能看，operator 被授权只能运行，editor 被授权可编辑与运行。作业访问管理与其余作业写操作在每作业 FIFO 锁内复核可见性/负责人，因此排队中的请求不会越过并发发生的负责人转让或授权撤销。
+- **访问权限管理：**只有当前负责人或管理员可以通过 `PUT /api/jobs/:code/access` 转让负责人或替换授权名单；负责人即使角色不允许编辑/运行也可以管理访问权限。对无负责人的作业，管理员若提交非空授权名单必须同时指定负责人，否则返回 400 `invalid_request`。访问权限变更不重算排期。
+- **管理员例外：**admin 无需显式授权即可查看、操作与管理所有作业；管理员仍可能出现在授权名单中，但不影响其实际权限。
+- **自动运行：**调度器、webhook 与钩子触发不校验负责人/授权；停用或删除负责人不会停止自动触发。
 
 Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token` 有意设计为免认证：持有高熵 token 本身就是能力。它们不属于会话角色矩阵，仍会以 real 模式运行最新已发布的干净修订。
 
@@ -176,7 +188,6 @@ interface JobDraft {
   description: string
   group: string
   tags: string[]
-  owner: string
   /** 旧的单排期兼容别名；规范化后的草稿中始终等于 `schedules[0]`，输入时若提供了 `schedules` 则忽略它。 */
   schedule: ScheduleSpec
   /** 作业的全部排期（非空）。多组排期共用 `defaultParams`；相同触发时刻只运行一次。 */
@@ -197,7 +208,10 @@ interface JobSummary {
   description: string
   group: string
   tags: string[]
+  /** 负责人账号用户名；无有效负责人时为 ""。 */
   owner: string
+  /** 负责人账号 id；未指定时为 null（仅管理员可操作）。 */
+  ownerUserId: number | null
   enabled: boolean
   /** 旧的单排期兼容别名；始终等于 `schedules[0]`。 */
   schedule: ScheduleSpec
@@ -220,6 +234,24 @@ interface JobDetail extends JobSummary {
   draft: JobDraft
   webhookConfigured: boolean
   revision: JobRevision | null
+  authorizations: JobAuthorization[]
+}
+
+interface JobAuthorization {
+  userId: number
+  username: string
+  displayName: string
+  role: Role
+  active: boolean
+  grantedBy: string | null
+  createdAt: string
+}
+
+interface JobAssignableUser {
+  id: number
+  username: string
+  displayName: string
+  role: Role
 }
 
 interface JobRevision {
@@ -253,10 +285,12 @@ interface Issue {
 
 端点：
 
-- `GET /api/jobs?page=1&size=20&search=&group=&enabled=` → `{items: JobSummary[], total, page, size}`。
-- `POST /api/jobs` 请求体 `{code, name, description?, group?}` → `JobDetail`。新作业初始为禁用状态，带空图与一条 manual 排期。
-- `GET /api/jobs/:code` → `JobDetail`。
-- `PUT /api/jobs/:code` 请求体 `JobDraft` → `JobDetail`（仅保存草稿）。
+- `GET /api/jobs?page=1&size=20&search=&group=&enabled=` → `{items: JobSummary[], total, page, size}`。非管理员只返回存在有效负责人且自己负责或被授权的作业（无有效负责人的作业仅管理员可见）；过滤发生在分页之前。
+- `GET /api/jobs/assignable-users` → `{items: JobAssignableUser[]}`，返回按 id 排序的活跃账号（静态路由；任意已认证角色可读）。
+- `POST /api/jobs` 请求体 `{code, name, description?, group?}` → `JobDetail`。新作业初始为禁用状态，带空图与一条 manual 排期；创建人成为 `owner`/`ownerUserId`。
+- `GET /api/jobs/:code` → `JobDetail`（不可见或不存在返回 404）。
+- `PUT /api/jobs/:code` 请求体 `JobDraft` → `JobDetail`（仅保存草稿；不可见返回 404；草稿不含 `owner` 字段）。
+- `PUT /api/jobs/:code/access` 请求体 `{ownerUserId?: number, authorizedUserIds?: number[]}` → `JobDetail`。仅当前负责人或管理员可调用（路由 capability 为 `read`；被授权但非负责人的调用者返回 403 `forbidden`；不可见作业返回 404）。校验正整数且存在的用户 id，授权名单中会自动忽略/移除负责人，审计 `job.owner.update`（`{code, fromUserId, toUserId}`）与 `job.authorization.update`（`{code, userIds, added, removed}`）。至少提供一个字段；非法字段返回 400 `invalid_request`。处理器在每作业 FIFO 锁内复核可见性/负责人，因此排在并发转让或撤权之后执行的请求会失败（不可见返回 404，非负责人返回 403）；对无负责人的作业提交非空 `authorizedUserIds` 必须同时提供 `ownerUserId`，否则返回 400 `invalid_request`。访问权限变更不重算排期。
 - `DELETE /api/jobs/:code` → 204。已启用的作业必须先禁用；还要求没有活动运行；删除 DB 行前先归档作业草稿/修订资源（审计 `job.resource.archive` 与 `job.delete`）。
 - `POST /api/jobs/:code/validate` 请求体可选 `JobDraft`；校验传入的草稿或已保存的草稿 → `{ok: boolean, issues: Issue[]}`。
 - `POST /api/jobs/:code/publish` 请求体 `{message?: string}` → `JobRevision`。执行校验（包括 `job://` 引用），快照草稿作业资源并计算 `resourcesDigest`，原子创建下一个不可变修订与资源行，固定宿主机版本与图/hooks 实际使用的提供方，并清除 dirty 状态。作业资源缺失/非法返回 422 `job_resource_validation_failed`；发布期间草稿变化返回 409 `job_resource_conflict`。
@@ -267,7 +301,7 @@ interface Issue {
 - `POST /webhook/:token`、`POST /api/webhooks/:token` 以及旧版别名 `POST /api/hooks/:token` 会以最新已发布的干净修订启动一次 real 运行，并把请求 JSON 体作为运行参数。Webhook token 是高熵随机值，以哈希形式存储并使用常量时间比较。它们属于能力型秘密：请勿记录包含它们的 URL。enable/disable 调度开关不会禁用 webhook 或手动运行。
 - `GET /api/jobs/:code/export` → 默认仍为 `{format: "yaml", yaml, definition}`。`?include=resources` 返回自包含 bundle `{format: "eps-job-bundle", version: 1, definition, resources: [{path, sha256, bytes, content}]}`，其中 `definition` 不含 `code`；草稿 `job://` 引用缺失/非法返回 409 `job_resource_missing`。export 保持既有 `run` 权限。
 - `POST /api/transfer/import/preview` 接受 `{yaml, apply?: boolean}`、`{yaml, resources}`（数组或 bundle）、`{bundle}`，或直接 bundle 对象加可选 `code` 覆盖 → `{ok, issues, definition?}`。对于多作业旧版导出，省略 `definition`，并以 `{code, ok, issues, definition?}[]` 返回 `jobs`；仅当每个作业都有效、所有 `job://` 引用在提供的资源中可解析且预览不修改状态时 `ok` 才为 true。资源校验 issue 使用 `job_resource_missing` / `invalid_asset_path` / 资源错误码。
-- `POST /api/transfer/import/apply` 接受相同请求体 → 单作业文档返回 201 `JobDetail`，多作业旧版导出返回 `{jobs: JobDetail[]}`。提供资源时创建草稿资源与摘要匹配的导入修订 1 快照；新作业为停用状态，导入绝不覆盖已有作业（409 `conflict`）。`apply: false` 返回 200 并对旧版客户端等价于 preview。
+- `POST /api/transfer/import/apply` 接受相同请求体 → 单作业文档返回 201 `JobDetail`，多作业旧版导出返回 `{jobs: JobDetail[]}`。提供资源时创建草稿资源与摘要匹配的导入修订 1 快照；新作业为停用状态，导入绝不覆盖已有作业（409 `conflict`）。`apply: false` 返回 200 并对旧版客户端等价于 preview。导入的作业归导入人所有，YAML 中的 `owner` 字段被忽略；复制作业归复制人所有，不继承源作业授权。
 
 用于 `revisionDirty` 的草稿比较基于归一化后的定义：缺失的可选字段等于其默认值。新增可选字段不得使已发布修订变为 dirty。
 
@@ -275,7 +309,7 @@ interface Issue {
 
 作业资源在节点/hook 配置中使用显式 `job://<relative-path>` 引用（例如 `job://jobs/etl.py`、`job://scripts/task.py`、`job://files/config.json`）；无前缀路径仍是个人共享资源。`general.code`、`general.script`、`general.file_list` 与 `general.file_read` 接受 `job://`；`general.file_write` 拒绝它（`job_resource_read_only`）；`general.command` 的相对 `cwd` 继续使用共享 `ctx.assets`。测试运行读取草稿树；正式/调度器/webhook/重试/重跑/补数读取最新已发布修订快照；没有资源且没有 `job://` 引用的旧修订记录 `resourcesFrom: "none"`。正式运行引用的快照缺失/损坏返回 409 `job_resource_missing`，绝不回退草稿。`JobRevision.resourcesDigest`、`RunSummary.resourcesDigest` 与 `RunSummary.resourcesFrom` 暴露来源；重跑复用还要求 `resourcesDigest` 相同。存储、限制、生命周期、Web/CLI 与完整错误语义见 [job-resources.zh-CN.md](job-resources.zh-CN.md)。
 
-所有路由要求已认证会话，Cookie 写请求需 CSRF，并属于内置 `jobs` 插件。静态归档路由先于 `/api/jobs/:code` 匹配。
+所有路由要求已认证会话，Cookie 写请求需 CSRF，并属于内置 `jobs` 插件。静态归档路由（以及 `/api/jobs/assignable-users`）先于 `/api/jobs/:code` 匹配。每个作业相关路由同样应用上文的作业访问规则：不可见或不存在的作业返回 404。资源归档列表只返回调用者可见的已归档作业，恢复需要 `edit` 能力且归档作业对调用者可见。非管理员的归档可见性同样要求有效负责人：现代归档的 job 对象若 `owner_user_id` 为 null 或账号已删除则仅管理员可见；只有真正 pre-v5 的归档 manifest（job 对象没有 `owner_user_id` 属性）才回退按旧 `draft_json.owner` 用户名匹配。归档清单保存负责人与授权名单，恢复时为仍存在的账号保留；现代无负责人归档恢复后保持无负责人（授权行恢复但在无负责人期间不生效）。
 
 | 方法与路径 | 请求 / 响应 |
 |---|---|
@@ -335,6 +369,8 @@ type RunTriggerType =
   | "manual_test" | "manual_real" | "cron" | "webhook" | "retry" | "rerun" | "backfill" | "plugin"
 type RerunScope = "node" | "downstream"
 ```
+
+作业访问控制同样作用于运行：非管理员只能对可见作业（负责人、被授权人或管理员）启动、查看、停止、重试、重跑或读取日志，并且仍需满足 `run` 角色能力。不可见或不存在的作业在运行路由返回 404；`GET /api/runs` 只列出可见作业的运行。
 
 - `POST /api/jobs/:code/runs` 请求体 `{mode: "test" | "real", params?: object}` → 201 `RunDetail`。运行异步执行；请轮询或订阅 `/api/events`。
 - `GET /api/runs?jobCode=&status=&triggerType=&page=&size=` → `{items: RunSummary[], total, page, size}`。由
@@ -442,7 +478,7 @@ interface NodeArtifact {
 
 ## 批量运行
 
-批量运行（界面标签「批量运行」；路由仍为 `/api/backfills*`，插件/服务/触发标识仍为 `backfill`）由内置 `@epscheduler/plugin-backfill` 插件管理（`ctx.backfill`；`GET` 使用 `read`，plan/创建/取消使用 `run`）。记录与明细持久化到 SQLite 表 `backfill_records` 与 `backfill_items`（启动时幂等建表；backfill 本身不新增 migration 版本，migration v4 新增作业资源后 `schema_migrations` 包含 `[1, 2, 3, 4]`）。`params_json` 只保存 masked 公开参数快照（`secretRef`/敏感值为 `'***'` 或不存，不持久化明文密钥）。DB 在保留策略内保留全部记录（不因 50 条窗口删除），而 `Backfill.list()` / `GET /api/backfills` 仍返回最近 50 条、最新在前，`get(id)` / `GET /api/backfills/:id` 仍可回查更早记录。每次状态变化/终态在事务内 upsert 记录并重建 items；持久化失败只记日志不崩溃。该插件可独立停用（requires `jobs`、`runs`）；停用期间路由 404，管理器关闭后新建批次返回 503 `backfill_unavailable`。
+批量运行（界面标签「批量运行」；路由仍为 `/api/backfills*`，插件/服务/触发标识仍为 `backfill`）由内置 `@epscheduler/plugin-backfill` 插件管理（`ctx.backfill`；`GET` 使用 `read`，plan/创建/取消使用 `run`）。记录与明细持久化到 SQLite 表 `backfill_records` 与 `backfill_items`（启动时幂等建表；backfill 本身不新增 migration 版本，migration v4 新增作业资源、v5 新增作业负责人与授权后 `schema_migrations` 包含 `[1, 2, 3, 4, 5]`）。`params_json` 只保存 masked 公开参数快照（`secretRef`/敏感值为 `'***'` 或不存，不持久化明文密钥）。DB 在保留策略内保留全部记录（不因 50 条窗口删除），而 `Backfill.list()` / `GET /api/backfills` 仍返回最近 50 条、最新在前，`get(id)` / `GET /api/backfills/:id` 仍可回查更早记录。每次状态变化/终态在事务内 upsert 记录并重建 items；持久化失败只记日志不崩溃。该插件可独立停用（requires `jobs`、`runs`）；停用期间路由 404，管理器关闭后新建批次返回 503 `backfill_unavailable`。
 
 ```ts
 type BackfillStatus = "running" | "completed" | "failed" | "cancelled"
@@ -495,6 +531,7 @@ interface BackfillRecord {
 
 - 请求校验针对结构：`dates` 必须是 1–31 个字符串的数组，`slots` 为 1–12 个字符串的数组，`params` 为可 JSON 序列化的普通对象，`skipExisting` 为布尔值（默认 `true`）。不合法返回 400 `invalid_request`；作业不存在返回 404 `job_not_found`。
 - 计划按输入顺序展开：`dates` 在外层、`slots` 在内层（日期优先）。非法日历日期、晚于作业时区（草稿 `schedule.timezone`，否则 `UTC`）今天的日期、非法档位会逐项成为 `invalid`，`reason` 分别为 `invalid_date`、`future_date`、`invalid_slot`（日期错误优先）。`skipExisting` 为 true 且已有匹配成功 real 运行时有效项成为 `skipped` 并带 `existingRunSeq`，否则为 `pending`。已有档位只考虑 `mode: "real"`、`status: "success"`、`trigger_type IN ("cron", "backfill")`（取 `runSeq` 最大者）。匹配优先使用注入的 `params.batch.dateCompact` + `params.batch.slotCompact`（合法 `YYYYMMDD` / `HHMM`），否则把运行的 `createdAt` 转换到作业时区。不解析旧顶层 `params.date` / `params.run_hhmm`，忽略 `deploy`、`send_card` 等字段。
+- 批量运行路由遵循作业可见性：不可见的作业/记录返回 404，`GET /api/backfills` 只列出调用者可见作业的记录；plan、创建与取消仍需 `run` 能力。
 - `POST /api/jobs/:code/backfill/plan` 请求体 `BackfillRequest` → 200 `BackfillPlan`（`{items: BackfillPlanItem[]}`），不创建运行。
 - `POST /api/jobs/:code/backfill` 请求体 `BackfillRequest` → 201 `BackfillRecord`，初始 `status: "running"`。`pending` 项在后台串行执行；`skipped` 与 `invalid` 项不运行。每个开始项以 `mode: "real"`、`triggerType: "backfill"` 和调用者为 actor 启动运行。注入参数命名空间为 **`params.batch`**：`{date: "YYYY-MM-DD", dateCompact: "YYYYMMDD", slot: "HH:MM", slotCompact: "HHMM", runTs: "YYYYMMDDHHMM"}`；不再注入旧顶层 `date`、`run_hhmm`、`run_ts`、`run_date`。自定义参数在字符串、数组与对象中递归替换占位符 `{{date}}`、`{{date_compact}}`、`{{slot}}`、`{{slot_compact}}`、`{{run_ts}}`（最多 10 轮）；自定义顶层键覆盖注入顶层键（自定义 `batch` 对象整体替换注入的 `batch` 对象，浅合并）。单项失败不会阻止后续 `pending` 项；`error` 记录运行/启动错误，运行创建后写入 `runSeq`。自定义参数中的敏感变量在运行时以 `override_not_allowed` 拒绝，读取面把敏感值掩码为 `'***'`。
 - 记录在无失败项时成为 `completed`，任一项失败（或执行循环失败）为 `failed`，请求取消则为 `cancelled`。`GET /api/backfills` → `{items: BackfillRecord[]}`，最新在前，只返回最近 50 条；`GET /api/backfills/:id` → `BackfillRecord`，可回查任意已持久化记录（含 50 条列表窗口之外的旧记录），不存在返回 404 `backfill_not_found`。
@@ -564,7 +601,7 @@ interface AlertsResponse {
 }
 ```
 
-- `GET /api/alerts?provider=<id>` → `AlertsResponse`。不带 `provider` 时并行读取全部已注册 provider；抛出错误/不可用的 provider 贡献 `available: false`，不会导致聚合失败。只要至少一个目标 provider 可用，`available` 为 true；`active`/`history` 按 provider 顺序拼接可用 feed；`acked` 合并可用 feed（重复 key 以后者为准）；`lastTickAt` 取可用 feed 中最新时间戳；任一可用 feed 过期则 `stale` 为 true；`sources` 列出每个目标 provider 的 `{id, label, available, lastTickAt, stale}`；`source` 在单目标时为 provider id，多目标为 `aggregate`，零目标为 `none`。未知 `provider` 返回 404 `alert_provider_not_found`；空 `provider` 查询值视为未提供。
+- `GET /api/alerts?provider=<id>` → `AlertsResponse`。非管理员响应只包含 `job` 对其可见的 active/history 条目，`acked` 仅保留这些条目的 key。非管理员确认告警时，只有该 key 存在于其当前可见的 active/history feed 中才允许；隐藏 key 与未知 key 均返回 404 `alert_not_found`（管理员的未知 key 保持既有行为）。不带 `provider` 时并行读取全部已注册 provider；抛出错误/不可用的 provider 贡献 `available: false`，不会导致聚合失败。只要至少一个目标 provider 可用，`available` 为 true；`active`/`history` 按 provider 顺序拼接可用 feed；`acked` 合并可用 feed（重复 key 以后者为准）；`lastTickAt` 取可用 feed 中最新时间戳；任一可用 feed 过期则 `stale` 为 true；`sources` 列出每个目标 provider 的 `{id, label, available, lastTickAt, stale}`；`source` 在单目标时为 provider id，多目标为 `aggregate`，零目标为 `none`。未知 `provider` 返回 404 `alert_provider_not_found`；空 `provider` 查询值视为未提供。
 - 默认 `watchdogFile` provider（`label: "Watchdog 状态文件"`）在状态文件缺失、不可读、损坏或非对象时返回 `{available: false, active: [], history: [], acked: {}, lastTickAt: null, stale: false}`。否则 `active` 来自 `state.alerts`（数组原样，对象取值，否则空），`history` 在 `state.history` 为数组时原样，`acked` 来自同目录 `acks.json`（缺失/损坏/非对象 → `{}`）。状态条目（`kind` 与全部额外字段）原样透传；API 不限制 `kind` 取值。`lastTickAt` 依次读取 `lastTickAt`、`last_tick_at`、`lastRunAt`、`last_run_at`、`tickAt`、`tick_at`、`updatedAt`、`updated_at`、`generatedAt` 中首个有效时间戳。新鲜度：显式布尔 `state.stale` 优先；否则有 `lastTickAt` 时超过阈值即 stale；否则由状态文件 mtime 决定 `stale`，此时 `lastTickAt` 仍为 `null`。阈值默认 180 秒，可用插件 `staleAfterSeconds`/`staleAfterMs` 或环境变量 `EPS_ALERTS_STALE_SECONDS` / `EPS_ALERTS_STALE_AFTER_SECONDS` / `EPS_ALERTS_STALE_MS`（按此顺序，仅正有限值）覆盖。
 - `POST /api/alerts/:key/ack?provider=<id>` → 200 `{key, ack: {by, at}}`。`key` 必须非空（不能仅空白）且不超过 200 个字符（否则 400 `invalid_request`）；路径中需 URL 编码。指定 `provider` 时选中该 provider（不存在返回 404 `alert_provider_not_found`）；未指定时依次选择：首个 active/history 含该 key 的可用 provider → 首个提供 `ack()` 的 provider → `watchdogFile` → 首个已注册 provider。provider 有 `ack()` 时使用它（结果须为 `{by, at}`；失败转 500 `alert_ack_failed`，已有 `AppError` 原样抛出）；否则（或默认 watchdog provider 无 `ack`）把 `{by: 当前用户名, at: ISO-8601}` 合并写入默认 `acks.json`（同目录临时文件 + 原子重命名）。写入失败返回 500 `alert_ack_failed` 与通用错误信息（不暴露路径）。审计：动作 `alert.ack`，target 为 `key`，details `{key, by, at}`。
 
@@ -804,7 +841,7 @@ CLI 命令 `accounts` 与节点定义会生成 `web:accounts`、`api:accounts`�
   的节点组件在 `/api/nodetypes` 中隐藏、`/api/nodetypes/:code` 返回 404，图校验在
   validate、publish 与测试运行中报告 `node_type_unknown`。启用组件立即恢复对应接口面。
   组件停用是可用性门控而非沙箱：父插件保持加载。停用节点组件受上述占用检查保护，其他
-  组件在停用依赖方后可独立停用。migration v4 新增作业资源表/列；组件状态本身仍使用 v3。
+  组件在停用依赖方后可独立停用。migration v4 新增作业资源表/列，migration v5 新增作业负责人与授权；组件状态本身仍使用 v3。
 
 插件级启停同样遵守组件依赖。停用插件时，若存在活动插件依赖它（`dependents`）或其它活动
 插件的启用组件依赖其任一组件（`componentDependents: [{plugin, component}]`），返回 409
@@ -899,6 +936,8 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 
 ## 事件
 
+`GET /api/events` 推送 `run.updated`、`node.updated`、`log` 与 `plugin.updated`。每条事件都会重新认证会话并读取调用者的最新角色，降权、停用、删除或会话失效会立即作用于已建立的事件流（无效会话断开连接）。非管理员订阅者不会收到 `jobCode` 对其不可见的事件；`plugin.updated` 是全局事件。可见性按事件实时判断，因此授权或负责人变更会立即作用于已建立的事件流。
+
 - `GET /api/events`（已认证）→ `text/event-stream`。
 - 命名事件 `run.updated`、`node.updated`、`log`、`plugin.updated`。`data` 为 JSON。`log` 事件为 `{jobCode, runSeq, nodeKey, line}`；其它事件携带更新后的对象。
 - 浏览器 `EventSource` 使用同源会话 cookie；CLI/测试客户端可以使用 `Authorization: Bearer`。15 秒一次的心跳注释保持中间层连接打开。事件是尽力而为的实时通知，不支持回放：重连后客户端应重新获取运行（或列表）以恢复错过的状态。SSE 与 HTTP 采用相同的活跃用户检查。
@@ -908,7 +947,7 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 
 - `GET /api/health`（公开）→ `{status:"ok", version, uptimeSeconds}`。
 - `GET /api/system/info` → `{version, node, cordis, uptimeSeconds, plugins, nodes}`，其中 `plugins` 是活动插件数量（包含内置插件；默认 12 个，随内置或外部插件启停变化），`nodes` 是可用已注册节点类型数量，从内置 nodes 节点注册表惰性读取（不可用时为 0）。
-- `GET /api/system/stats` → `{jobs, enabledJobs, runs, plugins, users?}`；`plugins` 统计数据库中记录的已安装外部插件数量（不包含内置插件）；`users` 仅对 admin 出现。
+- `GET /api/system/stats` → `{jobs, enabledJobs, runs, plugins, users?}`；`plugins` 统计数据库中记录的已安装外部插件数量（不包含内置插件）；`users` 仅对 admin 出现。非管理员的 `jobs`/`enabledJobs`/`runs` 只统计对其可见的作业（管理员为全局计数）。
 
 以下用户与审计端点是由内置 `@epscheduler/plugin-admin` 拥有的宿主路由。它们要求 `admin`，保留原有的 RBAC、CSRF 与审计行为；admin 插件停用期间对任何调用者（包括未认证请求）返回 404 `not_found`，重新启用后恢复。
 
@@ -1060,7 +1099,7 @@ code/script 节点与代码资产 API，而不是所有资产消费者。资产�
 `.legacy-assets-migrated-v1` 与残留的 `.eps-asset-write-*.tmp` 临时文件；符号链接、非普通
 文件、不安全/不可读条目跳过；目标已存在的文件绝不覆盖。即使部分复制失败，尝试后仍会写入
 标记文件，后续启动不会重复复制或复活已删除的副本。旧文件保留在磁盘上，但个人 API 绝不从
-基础根目录提供文件；启动时记录汇总日志。这一旧文件复制步骤本身不新增数据库迁移（migration v4 用于作业资源）。
+基础根目录提供文件；启动时记录汇总日志。这一旧文件复制步骤本身不新增数据库迁移（migration v4 用于作业资源，migration v5 用于作业负责人与授权）。
 
 ### 在线代码编辑
 
@@ -1184,7 +1223,7 @@ Esc/取消不做任何修改，确认后以 `expectedSha256` 为当前摘要覆�
 - **出站 HTTP 按设计不受限。** `general.http_request` 与插件可以访问回环地址、私网与元数据端点，因为私有集成需要如此。只有受信任的 editor 才能编写此类节点；请在受控网络中运行本服务。v1 不提供 SSRF 允许/拒绝列表。`general.http_request` 支持通过 `ctx.secrets` 解析的 `auth`，并用 `max_response_bytes` 限制响应体（默认 10,000,000 字节，最大 500,000,000）；超限响应会中止读取而不是继续缓冲。插件安装本身仅限于规范的 GitHub HTTPS URL（或 admin 提供的本地 bundle）。
 - **秘密引用。** `secret://name`、`secret:name` 与裸 `name` 都解析到同一个逻辑键。解析顺序为内存覆盖（`ctx.secrets.set`）> 按注册顺序的已注册 `SecretProvider` > 环境变量 `EPS_SECRET_<NORMALIZED_NAME>`（大写，连续的非字母数字字符转为 `_`）；抛错的 provider 被跳过，后续 provider/环境变量仍可解析。值绝不会被持久化。节点的 `output` 与错误消息不会自动脱敏；节点日志会擦除解析后的 `secretRef` 字符串，读取面/审计按[作业变量](#作业变量)的说明掩码。不得把输出、日志或错误消息视作秘密存储。
 - **插件扩展。** 插件可以通过 `web/` 目录提供同源 Web 页面，以当前登录用户的会话加载在 iframe 中，并可注册扩展 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令、设置分区与 slots。内置插件还可以通过 `ctx.extensions.registerHostRoute` 注册完整宿主路由（`/api/*` 与公共 `/webhook/*`）；宿主强制认证、声明的 capability 或 `public` 访问，以及 Cookie 认证写请求的 CSRF 校验，并且只对活动插件提供资源、执行严格的路径与符号链接检查。插件 Web 页面、slots 与编译进控制台的内置页面都与其服务端代码处于同一信任级别；插件设置分区与带页面的 slot 是嵌入同一沙箱 iframe 的插件 Web 页面，遵循相同的信任规则。`GET /api/ext/slots` 列出 slot（匿名 401，所有已认证角色 `read`）；带页面的 slot 在 owner 非活动、引用页面/组件缺失或停用，或页面/槽位 `roles` 白名单排除调用者时隐藏（空数组=所有已认证角色；admin 不绕过）；owner 清理、停用或卸载、引用页面注销或 disposer 运行时会移除 slot。`GET /api/ext/settings` 向每个已认证角色（匿名 401）暴露活动插件中由启用 Web 页面组件承载的设置分区元数据；只应安装受信任的插件。
-- **作业资源。** 作业资源路由遵循作业 `read`/`edit` 权限而非个人文件所有权；admin 不能绕过作业作用域。已发布快照读取只读；`general.file_write` 拒绝 `job://`（`job_resource_read_only`），正式运行在引用快照缺失时绝不回退到当前草稿（`job_resource_missing`）。路径穿越、符号链接逃逸、文件/目录冲突、配额（2,000 文件、512 KiB/文件、32 MiB/作业、12 段、240 字符）与不安全文件名均失败关闭；审计记录/日志只含路径、哈希与数量，绝不含内容。归档/恢复后的作业停用且不恢复 webhook token；覆盖已有 code 的恢复被拒绝。
+- **作业资源。** 作业资源路由遵循作业 `read`/`edit` 权限而非个人文件所有权；admin 绕过负责人/授权检查，但作业资源仍只能经由作业路由访问（不能经个人资产 API）。已发布快照读取只读；`general.file_write` 拒绝 `job://`（`job_resource_read_only`），正式运行在引用快照缺失时绝不回退到当前草稿（`job_resource_missing`）。路径穿越、符号链接逃逸、文件/目录冲突、配额（2,000 文件、512 KiB/文件、32 MiB/作业、12 段、240 字符）与不安全文件名均失败关闭；审计记录/日志只含路径、哈希与数量，绝不含内容。归档/恢复后的作业停用且不恢复 webhook token；覆盖已有 code 的恢复被拒绝。
 - **插件目录可见性。** `GET /api/plugins` 对每个已认证角色可读，返回内容包含 `source`、`error`、权限、节点元数据以及 `components`（id、label 与状态）。不要把密钥或敏感配置写入插件元数据、组件 label、设置分区 title/description 或错误文本；只在受控部署中安装受信任的插件。
 - **插件组件门控。** 组件启停是仅 admin 可用的可用性控制（`POST /api/plugins/components/*`，有审计并持久化到 `plugin_component_state`），不是安全边界：插件代码保持加载，其他组件继续运行。停用节点组件时若被任何已发布修订或 `pending`/`running` 运行引用会被 `plugin.component_in_use` 阻止；停用被依赖的组件或插件会被 `plugin.component_required_by` / `plugin.required_by` 阻止；这些检查只保护引用，不会终止已有运行。
 - **Webhooks。** Token 具有至少 256 位熵，以哈希形式存储，在 v1 中既不限流也不幂等；请在前面放置反向代理做限流，不要盲目重放重复触发。429 响应用于被节流的登录尝试以及未来任何 webhook 限流器。旧的导入 token 即使更短也会为切流兼容而保留；preview 会发出 `legacy_webhook_token_weak` 警告，操作员必须在暴露该作业前轮换它们。只有 v1 签发或轮换的 token 才保证 256 位熵。

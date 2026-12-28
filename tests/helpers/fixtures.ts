@@ -48,7 +48,6 @@ export interface JobDraft {
   description: string
   group: string
   tags: string[]
-  owner: string
   schedule: ScheduleSpec
   /** Optional multi-schedule form; when present the server accepts it as authoritative. */
   schedules?: ScheduleSpec[]
@@ -66,7 +65,6 @@ export function makeDraft(overrides: Partial<JobDraft> = {}): JobDraft {
     description: '合成测试夹具',
     group: 'tests',
     tags: ['synthetic'],
-    owner: 'tester',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     concurrency: { policy: 'skip', queueLimit: 5, maxParallelNodes: -1 },
     defaultParams: {},

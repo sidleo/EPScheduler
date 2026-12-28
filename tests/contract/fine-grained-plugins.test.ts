@@ -335,7 +335,7 @@ describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', ()
         const db = new DatabaseSync(join(dir, 'eps.db'))
         try {
           const migrations = db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all() as any[]
-          expect(migrations.map((m: any) => Number(m.version))).toEqual([1, 2, 3, 4])
+          expect(migrations.map((m: any) => Number(m.version))).toEqual([1, 2, 3, 4, 5])
           expect(String(migrations[1].name)).toContain('builtin plugin state')
           const cols = (db.prepare("PRAGMA table_info('builtin_plugin_state')").all() as any[]).map((c: any) => String(c.name))
           expect(cols.sort()).toEqual(['enabled', 'name', 'updated_at'])
@@ -405,7 +405,7 @@ describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', ()
         const db = new DatabaseSync(join(dir, 'eps.db'))
         try {
           const migrations = db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all() as any[]
-          expect(migrations.map((m: any) => Number(m.version))).toEqual([1, 2, 3, 4])
+          expect(migrations.map((m: any) => Number(m.version))).toEqual([1, 2, 3, 4, 5])
           expect(String(migrations[1].name)).toBe('builtin plugin state')
           const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as any[]).map((r: any) => String(r.name))
           expect(tables).toContain('builtin_plugin_state')

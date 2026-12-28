@@ -81,7 +81,6 @@ function draftWithHooks(hooks: HookSpec[]): JobDraft {
     description: '',
     group: '',
     tags: [],
-    owner: 'admin',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
     schedules: [{ kind: 'manual', timezone: 'Asia/Shanghai' }],
     concurrency: { policy: 'allow', queueLimit: 1, maxParallelNodes: 2 },

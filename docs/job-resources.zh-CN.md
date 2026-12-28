@@ -51,7 +51,7 @@ SQLite migration 版本 4 新增：
   `relative_dir`）。
 - `job_revisions.resources_digest`；`runs.resources_digest` 与 `runs.resources_from`。
 
-Migration v4 在新库与旧库上都是幂等的 DDL/ALTER；`schema_migrations` 包含 `[1, 2, 3, 4]`。已有修订/运行的
+Migration v4 在新库与旧库上都是幂等的 DDL/ALTER；`schema_migrations` 包含 `[1, 2, 3, 4, 5]`（v4 新增作业资源表/列，v5 新增作业负责人与授权）。已有修订/运行的
 `resources_digest` 为 `''`、`resources_from` 为 `'none'`，直到产生新活动。
 
 `resourcesDigest` 是快照按路径排序后各行 `<path>\0<sha256>\n`（UTF-8）拼接的 SHA-256；空资源集的摘要等于
@@ -119,14 +119,19 @@ Migration v4 在新库与旧库上都是幂等的 DDL/ALTER；`schema_migrations
   `code` 由调用者指定，`name` 可选。副本处于停用状态，没有修订/历史与 webhook token；绝不复制修订或运行。
   目标 code 已存在返回 409 `job_exists`；失败清理部分副本。审计：`job.copy`。
 - **删除**：删除作业仍要求先停用且没有活动运行。在删除 DB 行之前，作业的草稿与修订树移动到
-  `archive/<jobCode>-<archiveId>/` 并写入 `manifest.json`（作业行、修订、修订资源、草稿行），同时插入
+  `archive/<jobCode>-<archiveId>/` 并写入 `manifest.json`（作业行、修订、修订资源、草稿行与作业授权名单），同时插入
   `job_resource_archives` 行。若删除作业行失败，归档回滚。成功审计 `job.resource.archive`（archive id/code/
   relative dir）与 `job.delete`；归档一直保留直到被恢复（不执行保留策略）。
-- **归档恢复**：`GET /api/jobs/resource-archives` 列出归档；`POST /api/jobs/resource-archives/:id/restore`
-  恢复作业、草稿资源与修订快照（返回
-  `{archiveId, jobCode, resourcesDigest, restoredFiles, restoredRevisions, job}`）。恢复后的作业固定为停用
-  状态、没有 webhook token，并拒绝覆盖已存在的作业 code（409 `job_resource_archive_exists`）。成功恢复会
-  消耗归档行/目录；审计：`job.resource.restore`。
+- **归档恢复**：`GET /api/jobs/resource-archives` 只列出调用者可见的归档（负责人、被授权人或管理员；其余过滤）；
+  `POST /api/jobs/resource-archives/:id/restore` 恢复作业、草稿资源与修订快照（返回
+  `{archiveId, jobCode, resourcesDigest, restoredFiles, restoredRevisions, job}`）。恢复需要 `edit` 能力且归档作业
+  对调用者可见。非管理员的归档可见性同样要求有效负责人：现代归档的 job 对象若 `owner_user_id` 为 null 或
+  账号已删除，则仅管理员可见；只有真正 pre-v5 的归档 manifest（job 对象没有 `owner_user_id` 属性）才回退
+  按旧 `draft_json.owner` 用户名匹配。恢复时会为仍存在的账号重建归档中的负责人与授权名单；现代无负责人
+  归档恢复后保持无负责人（授权行恢复但在无负责人期间不生效），直到重新指定有效负责人。隐藏归档返回
+  404 `job_resource_archive_not_found`。恢复后的作业固定为停用状态、没有 webhook token，并拒绝覆盖已存在
+  的作业 code（409 `job_resource_archive_exists`）。成功恢复会消耗归档行/目录；审计：
+  `job.resource.restore`。
 
 ## 5. 执行语义
 
@@ -152,7 +157,8 @@ Migration v4 在新库与旧库上都是幂等的 DDL/ALTER；`schema_migrations
 所有路由属于内置 `jobs` 插件（受 `api:jobs`/jobs 插件生命周期约束），要求已认证会话，Cookie 认证写请求
 遵循标准 CSRF 规则。静态归档路由先于 `/api/jobs/:code` 匹配。权限：`GET` 路由使用 `read`；资源
 `PUT`/`DELETE`、migrate、copy 与归档恢复使用 `edit`；export 保持既有 `run` 权限；import preview/apply
-使用 `edit`。
+使用 `edit`。每个作业相关路由同样执行作业访问规则（负责人、被授权人或管理员；仍需角色能力），
+不可见作业返回 404。复制作业归调用者所有且不继承源作业授权；导入的新作业归导入人所有。
 
 | 方法与路径 | 请求 / 响应 |
 |---|---|
@@ -226,7 +232,7 @@ true 时把草稿节点/hook 配置中匹配的无前缀 `module_path`/`path` �
 
 ## 8. 迁移、备份与兼容性
 
-- 升级新增 migration v4 与 `EPS_JOB_RESOURCES_DIR`；不重写任何已有个人文件或 DB 行。已有已发布修订的
+- 升级新增 migration v4（作业资源）与 migration v5（作业负责人与授权）以及 `EPS_JOB_RESOURCES_DIR`；不重写任何已有个人文件或 DB 行。已有已发布修订的
   `resources_digest` 为 `''`；已有运行的 `resources_from` 为 `'none'`。
 - 备份与部署时把 `EPS_JOB_RESOURCES_DIR` 与 `EPS_DATA_DIR` 一起处理；它位于被 git 忽略的数据目录下，
   绝不提交入库。
@@ -238,8 +244,9 @@ true 时把草稿节点/hook 配置中匹配的无前缀 `module_path`/`path` �
 
 ## 9. 安全与失败处理
 
-- 作业资源读取遵循作业 read 权限；写入需要作业 edit 权限并审计。作业作用域基于作业能力而非个人所有权；
-  admin 也不能绕过作业作用域，个人隔离不是针对受信任插件/服务端代码的沙箱。
+- 作业资源读取遵循作业 read 权限；写入需要作业 edit 权限并审计。作业作用域基于作业负责人/授权与作业能力，
+  而非个人所有权；admin 绕过负责人/授权检查，作业资源仍只能经由作业路由访问，个人隔离不是针对受信任插件/
+  服务端代码的沙箱。
 - 路径穿越、符号链接逃逸、文件/目录冲突、重复路径、配额溢出与并发草稿变更均失败关闭；publish 在作业锁内
   重查草稿并删除失败快照。
 - 已发布快照对节点只读；`general.file_write` 以 `job_resource_read_only` 拒绝 `job://`。正式运行遇到缺失/

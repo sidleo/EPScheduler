@@ -119,7 +119,7 @@ describe('旧版 YAML 导入对拍（合成夹具）', () => {
     expect(def, `preview 应返回 definition：${preview.text}`).toBeTruthy()
     expect(def.code).toBe('legacy-cron-demo')
     expect(def).toMatchObject(expected)
-    expect(typeof def.owner).toBe('string')
+    expect('owner' in def).toBe(false)
     // preview 不落库
     const notYet = await admin().get('/api/jobs/legacy-cron-demo')
     expect(notYet.status, `preview 不应创建作业：${describeResponse(notYet)}`).toBe(404)
@@ -133,6 +133,8 @@ describe('旧版 YAML 导入对拍（合成夹具）', () => {
     const job = apply.body
     expect(job.code).toBe('legacy-cron-demo')
     expect(job.name).toBe(expected.name)
+    expect(job.owner).toBe('admin')
+    expect(job.ownerUserId).toBeTypeOf('number')
     expect(job.description).toBe(expected.description)
     expect(job.group).toBe(expected.group)
     expect(job.tags).toEqual(expected.tags)

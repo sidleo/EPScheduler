@@ -3,6 +3,7 @@ import type { JobResourcesService } from './job-assets.js'
 import type {
   PluginComponentDeclaration,
   AuditRecord,
+  JobAssignableUser,
   JobDetail,
   JobDraft,
   JobRevision,
@@ -185,7 +186,8 @@ export interface ImportApplyMultiResult {
 
 /** Jobs, drafts, immutable revisions, publishing and version pins served as `ctx.jobs`. */
 export interface JobsService {
-  list(query?: JobListQuery): Paginated<JobSummary>
+  /** List jobs; when `viewer` is provided and is not an admin, only owned or authorized jobs are returned. */
+  list(query?: JobListQuery, viewer?: { userId: number; isAdmin: boolean }): Paginated<JobSummary>
   get(code: string): JobDetail | undefined
   create(input: CreateJobInput, actor: string): Promise<JobDetail>
   saveDraft(code: string, draft: JobDraft, actor?: string | null): Promise<JobDetail>
@@ -204,6 +206,21 @@ export interface JobsService {
   exportYaml(code: string): { format: 'yaml'; yaml: string; definition: JobDraft }
   previewImport(yaml: string, actor?: string | null, resourcesInput?: unknown): Promise<ImportPreviewResult>
   applyImport(yaml: string, actor: string, apply?: boolean, resourcesInput?: unknown): Promise<JobDetail | ImportApplyMultiResult | ImportPreviewResult>
+  /** Whether a non-admin user may read this job: owner or authorized grantee. Callers handle the admin bypass. */
+  isVisibleTo(code: string, userId: number): boolean
+  /** All job codes visible to a non-admin user (owned or authorized). */
+  visibleJobCodes(userId: number): string[]
+  /**
+   * Replace the job owner and/or authorization list. The built-in jobs route passes the caller so
+   * visibility/owner checks are repeated inside the per-job lock; unowned jobs reject non-empty grants.
+   */
+  setJobAccess(
+    code: string,
+    input: { ownerUserId?: number; authorizedUserIds?: number[] },
+    actor: string | null,
+  ): Promise<JobDetail>
+  /** Active accounts that may be selected as owner or authorization grantee. */
+  listAssignableUsers(): JobAssignableUser[]
 }
 
 export interface StartRunInput {
@@ -328,6 +345,8 @@ export interface BackfillService {
 
 export interface RunListQuery {
   jobCode?: string
+  /** Internal visibility filter: restrict to these job codes. Not exposed as an HTTP query parameter. */
+  jobCodes?: readonly string[]
   /** Filter by one or more run statuses (HTTP lists accept a single status). */
   status?: RunStatus | RunStatus[]
   /** Filter by trigger type (`plugin` is a valid value after the TriggerProvider SPI). */

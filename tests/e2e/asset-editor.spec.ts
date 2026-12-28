@@ -322,6 +322,12 @@ test.describe('在线代码编辑（真实隔离后端）', () => {
       data: { username, displayName: 'E2E 只读资产用户', password, role: 'viewer' },
     })
     expect(createUser.status(), await createUser.text()).toBe(201)
+    const viewerUser = await createUser.json()
+    const grant = await request.put(`/api/jobs/${code}/access`, {
+      headers: bearer(token),
+      data: { authorizedUserIds: [viewerUser.id] },
+    })
+    expect(grant.status(), await grant.text()).toBe(200)
 
     await uiLogin(page, username, password)
     await page.goto(`/jobs/${code}`)
