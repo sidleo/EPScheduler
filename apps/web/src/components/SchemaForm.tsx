@@ -12,9 +12,8 @@ import { VariablePicker } from './VariablePicker'
 import { insertTemplateAtCursor, type VariableGroup } from '../utils/variables'
 import { isPlainObject } from '../utils/format'
 import {
+  appendArrayItem,
   applySchemaFieldChange,
-  buildDefaultConfig,
-  cloneJson,
   enumOptions,
   fieldMatchesKey,
   getFieldKind,
@@ -851,14 +850,6 @@ interface ArrayFieldProps {
   ariaInvalid: boolean
 }
 
-function defaultItemValue(items: JsonSchema, kind: SchemaFieldKind): unknown {
-  if (Object.prototype.hasOwnProperty.call(items, 'default')) return cloneJson(items.default)
-  if (kind === 'number' || kind === 'integer') return 0
-  if (kind === 'boolean') return false
-  if (kind === 'enum' && Array.isArray(items.enum) && items.enum.length > 0) return items.enum[0]
-  return ''
-}
-
 function ArrayField({
   prop,
   value,
@@ -907,8 +898,7 @@ function ArrayField({
     onChange(copy)
   }
   const addItem = (): void => {
-    if (objectItems) onChange([...list, buildDefaultConfig(items)])
-    else onChange([...list, defaultItemValue(items, itemsKind)])
+    onChange(appendArrayItem(list, items))
   }
 
   return (

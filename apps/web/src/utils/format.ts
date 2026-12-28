@@ -271,6 +271,21 @@ export function scheduleDetail(schedule: ScheduleSpec | null | undefined): strin
   return tz
 }
 
+export function schedulesSummary(schedules: ScheduleSpec[] | null | undefined): string {
+  if (!schedules || schedules.length === 0) return '—'
+  return schedules.map((schedule) => scheduleSummary(schedule)).join('；')
+}
+
+export function schedulesDetail(schedules: ScheduleSpec[] | null | undefined): string {
+  if (!schedules || schedules.length === 0) return ''
+  return schedules
+    .map((schedule, index) => {
+      const detail = scheduleDetail(schedule)
+      return schedules.length > 1 ? `排期${index + 1}：${detail}` : detail
+    })
+    .join('；')
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes < 1024) return `${Math.round(bytes)} B`

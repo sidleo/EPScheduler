@@ -266,6 +266,53 @@ describe('draft normalization & dirty comparison', () => {
     expect(fields).toEqual(expect.arrayContaining(['name', 'tags', 'schedule.kind', 'concurrency.policy', 'graph.nodes']))
     expect(() => normalizeDraftStrict({ name: 'x', schedule: { kind: 'cron' } })).toThrow(/Invalid JobDraft/)
   })
+
+  it('normalizes multiple schedules, shares defaultParams and keeps the legacy schedule alias', () => {
+    const draft = normalizeDraftStrict({
+      name: 'multi',
+      defaultParams: { dry_run: false },
+      schedules: [
+        {
+          kind: 'cron',
+          cron: '10 10 1 * *',
+          timezone: 'Asia/Shanghai',
+          misfireGraceSeconds: 300,
+          coalesce: true,
+          params: { dry_run: true },
+        },
+        { kind: 'cron', cron: '10 10 * * 1', timezone: 'Asia/Shanghai' },
+      ],
+      graph: { nodes: [{ nodeKey: 'a', typeCode: 't.pure', config: { msg: 'x' } }], edges: [], hooks: [] },
+    })
+    expect(draft.schedules).toHaveLength(2)
+    expect(draft.schedule).toEqual(draft.schedules[0])
+    expect(draft.schedules[0]).toEqual({
+      kind: 'cron',
+      cron: '10 10 1 * *',
+      timezone: 'Asia/Shanghai',
+      misfireGraceSeconds: 300,
+      coalesce: true,
+    })
+    // Per-schedule params are not part of the contract and are dropped; defaultParams stay shared.
+    expect('params' in draft.schedules[0]!).toBe(false)
+    expect(draft.defaultParams).toEqual({ dry_run: false })
+    expect(draft.schedules[1]).toEqual({
+      kind: 'cron',
+      cron: '10 10 * * 1',
+      timezone: 'Asia/Shanghai',
+      misfireGraceSeconds: 86340,
+      coalesce: true,
+    })
+    // Legacy single-schedule input normalizes to the same canonical shape.
+    const legacy = normalizeDraftStrict({
+      name: 'legacy',
+      schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
+      graph: { nodes: [{ nodeKey: 'a', typeCode: 't.pure', config: {} }], edges: [], hooks: [] },
+    })
+    expect(legacy.schedules).toEqual([{ kind: 'manual', timezone: 'Asia/Shanghai' }])
+    expect(legacy.schedule).toEqual(legacy.schedules[0])
+    expect(() => normalizeDraftStrict({ name: 'x', schedules: [] })).toThrow(/Invalid JobDraft/)
+  })
 })
 
 describe('audit redaction', () => {
@@ -435,6 +482,76 @@ describe('assets path safety', () => {
 })
 
 describe('graph validation', () => {
+  it('enforces flow/hook placement scopes and exposes normalized scope metadata', async () => {
+    const nodes = makeRegistry()
+    const info = nodes.getInfo('t.pure')!
+    expect(info.scopes).toEqual(['flow', 'hook'])
+    expect(info.runInTestMode).toBe(false)
+
+    nodes.register({
+      code: 't.flowOnly',
+      category: 'unit',
+      displayName: 'Flow only',
+      configSchema: { type: 'object' },
+      sideEffects: false,
+      scopes: ['flow'],
+      execute: () => ({ ok: true }),
+    })
+    nodes.register({
+      code: 't.hookOnly',
+      category: 'unit',
+      displayName: 'Hook only',
+      configSchema: { type: 'object' },
+      sideEffects: true,
+      scopes: ['hook'],
+      runInTestMode: false,
+      execute: () => ({ ok: true }),
+    })
+    expect(() =>
+      nodes.register({
+        code: 't.badScope',
+        category: 'unit',
+        displayName: 'Bad scope',
+        configSchema: { type: 'object' },
+        sideEffects: false,
+        scopes: ['other' as never],
+        execute: () => ({ ok: true }),
+      }),
+    ).toThrow(/invalid scope/i)
+
+    const graph = new Graph(nodes)
+    const wrong = await graph.validate(
+      normalizeDraftStrict({
+        name: 'scope-wrong',
+        schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
+        graph: {
+          nodes: [
+            { nodeKey: 'flow', typeCode: 't.flowOnly', config: {} },
+            { nodeKey: 'hook-only-in-flow', typeCode: 't.hookOnly', config: {} },
+          ],
+          edges: [],
+          hooks: [{ event: 'on_failure', typeCode: 't.flowOnly', config: {} }],
+        },
+      }),
+    )
+    expect(wrong.ok).toBe(false)
+    expect(wrong.issues.some((i) => i.code === 'node_scope_invalid' && i.nodeKey === 'hook-only-in-flow')).toBe(true)
+    expect(wrong.issues.some((i) => i.code === 'hook_scope_invalid' && i.scope === 'hook')).toBe(true)
+
+    const right = await graph.validate(
+      normalizeDraftStrict({
+        name: 'scope-right',
+        schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
+        graph: {
+          nodes: [{ nodeKey: 'flow', typeCode: 't.flowOnly', config: {} }],
+          edges: [],
+          hooks: [{ event: 'on_failure', typeCode: 't.hookOnly', config: {} }],
+        },
+      }),
+    )
+    expect(right.ok).toBe(true)
+  })
+
   it('accepts a valid DAG and detects structural and semantic errors', async () => {
     const nodes = makeRegistry()
     const graph = new Graph(nodes)
@@ -581,6 +698,20 @@ describe('graph validation', () => {
     expect(graph.validateSchedule({ kind: 'interval', intervalSeconds: 0, timezone: 'UTC', misfireGraceSeconds: 0, coalesce: false }).some((i) => i.code === 'invalid_interval')).toBe(true)
     expect(graph.validateSchedule({ kind: 'date', runDate: 'garbage', timezone: 'UTC' }).some((i) => i.code === 'invalid_run_date')).toBe(true)
     expect(graph.validateSchedule({ kind: 'date', runDate: '2026-05-01', timezone: 'Asia/Shanghai' })).toEqual([])
+    const validCron = { kind: 'cron' as const, cron: '0 9 * * *', timezone: 'UTC', misfireGraceSeconds: 0, coalesce: true }
+    expect(graph.validateSchedules([validCron, { ...validCron, cron: '30 9 * * 1' }])).toEqual([])
+    expect(graph.validateSchedules([]).some((i) => i.code === 'invalid_schedule')).toBe(true)
+    expect(
+      graph.validateSchedules([{ kind: 'manual', timezone: 'UTC' }, validCron]).some(
+        (i) => i.code === 'manual_schedule_combination',
+      ),
+    ).toBe(true)
+    expect(
+      graph.validateSchedules([validCron, { ...validCron, timezone: 'Asia/Shanghai' }]).some(
+        (i) => i.code === 'schedule_timezone_mismatch',
+      ),
+    ).toBe(true)
+    expect(graph.validateSchedules([validCron, { ...validCron, cron: 'bad' }]).some((i) => i.code === 'invalid_cron')).toBe(true)
     // reserved & invalid node keys
     const badKeys = normalizeDraftStrict({
       name: 'keys',

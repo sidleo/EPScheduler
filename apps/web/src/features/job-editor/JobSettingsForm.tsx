@@ -5,7 +5,14 @@ import dayjs from 'dayjs'
 import type { HookEvent, HookSpec, JobDraft, JobVariableType, NodeTypeInfo, ScheduleKind, ScheduleSpec } from '../../api/types'
 import { InfoTip } from '../../components/InfoTip'
 import { JsonField } from '../../components/JsonField'
-import { isPlainObject, formatInterval, scheduleSummary } from '../../utils/format'
+import { SchemaForm } from '../../components/SchemaForm'
+import { formatInterval, schedulesSummary } from '../../utils/format'
+import {
+  changeHookType,
+  defaultHookTypeCode,
+  hookNodeTypes,
+  hookTypeOptions,
+} from '../../utils/nodeScopes'
 import {
   CRON_PRESETS,
   formatCronRunTime,
@@ -87,58 +94,80 @@ export function JobSettingsForm({
     onChangeRef.current((d) => ({ ...d, ...partial }))
   }
 
-  const schedule = draft.schedule
+  const schedules = draft.schedules.length > 0 ? draft.schedules : [draft.schedule]
   const concurrency = draft.concurrency
-  const timezone = schedule.timezone.trim()
+  const timezone = (schedules[0]?.timezone ?? DEFAULT_TIMEZONE).trim()
   const timezoneMissing = !timezone
   const timezoneInvalid = !timezoneMissing && !isValidTimezone(timezone)
-  const cronValidation = schedule.kind === 'cron' ? validateCronExpression(schedule.cron, timezone) : null
-  const cronError = cronValidation && !cronValidation.valid ? cronValidation.error : null
-  const cronInvalid = cronError !== null
-  const isPresetCron =
-    schedule.kind === 'cron' && CRON_PRESETS.some((preset) => preset.value === schedule.cron.trim())
-  const cronPreview =
-    schedule.kind === 'cron' && !cronInvalid && !timezoneMissing && !timezoneInvalid
-      ? previewCronRuns(schedule.cron, timezone, 3)
-      : []
-  const timezoneOptions = TIMEZONE_OPTIONS.some((o) => o.value === schedule.timezone)
+  const scheduleRowErrors = schedules.map((schedule) => {
+    const rowTz = schedule.timezone.trim()
+    const cronValidation =
+      schedule.kind === 'cron' ? validateCronExpression(schedule.cron, rowTz) : null
+    return { cronError: cronValidation && !cronValidation.valid ? cronValidation.error : null }
+  })
+  const anyCronInvalid = scheduleRowErrors.some((row) => row.cronError !== null)
+  const timezoneOptions = TIMEZONE_OPTIONS.some((o) => o.value === schedules[0]?.timezone)
     ? TIMEZONE_OPTIONS
     : [
         ...TIMEZONE_OPTIONS,
-        ...(schedule.timezone ? [{ value: schedule.timezone, label: schedule.timezone }] : []),
+        ...(schedules[0]?.timezone ? [{ value: schedules[0].timezone, label: schedules[0].timezone }] : []),
       ]
 
-  const updateSchedule = (next: ScheduleSpec): void => {
-    patch({ schedule: next })
+  const updateSchedules = (next: ScheduleSpec[]): void => {
+    const normalized = next.length > 0 ? next : [{ kind: 'manual' as const, timezone: DEFAULT_TIMEZONE }]
+    patch({ schedules: normalized, schedule: normalized[0]! })
+  }
+  const updateScheduleAt = (index: number, next: ScheduleSpec): void => {
+    updateSchedules(schedules.map((schedule, i) => (i === index ? next : schedule)))
+  }
+  const removeScheduleAt = (index: number): void => {
+    updateSchedules(schedules.filter((_, i) => i !== index))
+  }
+  const addSchedule = (): void => {
+    const rowTz = schedules[0]?.timezone || DEFAULT_TIMEZONE
+    if (schedules.length === 1 && schedules[0]?.kind === 'manual') {
+      updateSchedules([
+        { kind: 'cron', cron: '0 8 * * *', timezone: rowTz, misfireGraceSeconds: 300, coalesce: true },
+      ])
+      return
+    }
+    updateSchedules([
+      ...schedules,
+      { kind: 'cron', cron: '0 8 * * *', timezone: rowTz, misfireGraceSeconds: 300, coalesce: true },
+    ])
+  }
+  const updateTimezone = (value: string): void => {
+    updateSchedules(schedules.map((schedule) => ({ ...schedule, timezone: value })))
   }
 
   // Cron 表达式/时区不合法时阻止保存、检查、发布与运行（与 JSON 参数/动作的非法校验共用同一通道）
   useEffect(() => {
-    reportInvalid('schedule-cron', schedule.kind === 'cron' && cronInvalid)
+    reportInvalid('schedule-cron', anyCronInvalid)
     reportInvalid('schedule-timezone', timezoneMissing || timezoneInvalid)
-  }, [schedule, cronInvalid, timezoneMissing, timezoneInvalid, reportInvalid])
+  }, [anyCronInvalid, timezoneMissing, timezoneInvalid, reportInvalid])
 
   const hooks = draft.graph.hooks
+  const selectableHookTypes = hookNodeTypes(nodeTypes)
+  const selectableHookOptions = hookTypeOptions(nodeTypes)
   const updateHooks = (next: HookSpec[]): void => {
     onChange((d) => ({ ...d, graph: { ...d.graph, hooks: next } }))
   }
   const addHook = (): void => {
-    const firstType = nodeTypes[0]?.code ?? ''
+    const firstType = defaultHookTypeCode(nodeTypes)
+    if (!firstType) return
     updateHooks([...hooks, { event: 'on_failure', typeCode: firstType, config: {}, title: '' }])
   }
   const removeHook = (index: number): void => {
     const next = hooks.slice()
     next.splice(index, 1)
-    // 索引会前移，清空钩子校验状态后由仍挂载的 JsonField 重新上报
-    invalidKeysRef.current = new Set(
-      [...invalidKeysRef.current].filter((key) => !key.startsWith('hook-')),
-    )
-    onInvalidRef.current(invalidKeysRef.current.size > 0)
     updateHooks(next)
   }
   const updateHook = (index: number, partial: Partial<HookSpec>): void => {
     const next = hooks.map((hook, i) => (i === index ? { ...hook, ...partial } : hook))
     updateHooks(next)
+  }
+  const updateHookType = (index: number, typeCode: string): void => {
+    updateHooks(hooks.map((hook, i) => (i === index ? changeHookType(hook, typeCode) : hook)))
   }
 
   /* ------------------------------ 作业变量 ------------------------------ */
@@ -219,12 +248,6 @@ export function JobSettingsForm({
     onInvalidRef.current(invalidKeysRef.current.size > 0)
     commitVariableRows(variableRows.filter((_, i) => i !== index))
   }
-
-  const hookTypeOptions = nodeTypes.map((t) => ({
-    value: t.code,
-    label: `${t.displayName}${t.available ? '' : '（不可用）'}`,
-    disabled: !t.available,
-  }))
 
   return (
     <div className="settings-form">
@@ -321,153 +344,284 @@ export function JobSettingsForm({
           <InfoTip
             label="运行安排"
             testId="settings-schedule-help"
-            help={`当前运行安排：${scheduleSummary(schedule)}。启用作业后按此安排自动运行；停用只暂停自动运行，仍可手动运行或由外部触发。`}
+            help={`当前运行安排：${schedulesSummary(schedules)}。多个排期共用作业参数，同一触发时刻只运行一次。启用作业后按此安排自动运行；停用只暂停自动运行，仍可手动运行或由外部触发。`}
           />
+          {!readOnly && (
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={addSchedule}
+              data-testid="settings-schedule-add"
+            >
+              添加排期
+            </Button>
+          )}
         </div>
-        <div className="form-field" data-testid="settings-schedule-kind">
-          <span className="form-field__label" id="settings-schedule-kind-label">
-            运行方式
-          </span>
-          <Segmented<ScheduleKind>
-            options={SCHEDULE_OPTIONS}
-            value={schedule.kind}
-            onChange={(value) => updateSchedule(switchScheduleKind(schedule, value))}
-            disabled={readOnly}
-            aria-labelledby="settings-schedule-kind-label"
-            block
-          />
-        </div>
-
-        {schedule.kind === 'cron' && (
-          <>
-            <div className="form-field">
-              <label className="form-field__label" htmlFor="settings-cron-preset">
-                快捷填写
-              </label>
-              <Select
-                id="settings-cron-preset"
-                className="full-width"
-                value={isPresetCron ? schedule.cron.trim() : undefined}
-                placeholder="选择常用时间"
-                onChange={(value: string) => {
-                  if (typeof value === 'string' && value) updateSchedule({ ...schedule, cron: value })
-                }}
-                disabled={readOnly}
-                options={CRON_PRESETS}
-                data-testid="settings-cron-preset"
-              />
-            </div>
-            <div className="form-field">
-              <div className="form-field__label-row">
-                <label className="form-field__label" htmlFor="settings-cron">
-                  Cron 表达式 <span className="required-mark" aria-hidden>*</span>
-                </label>
-                <InfoTip
-                  label="Cron 表达式"
-                  testId="settings-cron-help"
-                  help="常用 5 段：分 时 日 月 周，例如 0 8 * * * 表示每天 08:00；也支持 6 段（含秒）。按所选时区计算。"
-                />
-              </div>
-              <Input
-                id="settings-cron"
-                value={schedule.cron}
-                onChange={(e) => updateSchedule({ ...schedule, cron: e.target.value })}
-                disabled={readOnly}
-                placeholder="例如 0 8 * * *"
-                spellCheck={false}
-                className="mono-input"
-                status={cronInvalid ? 'error' : undefined}
-                aria-invalid={cronInvalid || undefined}
-                aria-describedby={cronInvalid ? 'settings-cron-error' : undefined}
-                data-testid="settings-cron"
-              />
-              {cronError && (
-                <p className="field-error" id="settings-cron-error" role="alert" data-testid="settings-cron-error">
-                  {cronError}
-                </p>
-              )}
-              {cronPreview.length > 0 && (
-                <div className="cron-preview" data-testid="settings-cron-preview">
-                  <span className="cron-preview__label">
-                    接下来 {cronPreview.length} 次运行（{schedule.timezone}）：
-                  </span>
-                  <ul className="cron-preview__list">
-                    {cronPreview.map((date) => (
-                      <li key={date.toISOString()}>{formatCronRunTime(date, schedule.timezone)}</li>
-                    ))}
-                  </ul>
+        {schedules.length === 1 && schedules[0]?.kind === 'manual' ? (
+          <div className="form-field" data-testid="settings-schedule-kind">
+            <span className="form-field__label" id="settings-schedule-kind-label">
+              运行方式
+            </span>
+            <Segmented<ScheduleKind>
+              options={SCHEDULE_OPTIONS}
+              value="manual"
+              onChange={(value) => updateScheduleAt(0, switchScheduleKind(schedules[0]!, value))}
+              disabled={readOnly}
+              aria-labelledby="settings-schedule-kind-label"
+              block
+            />
+            <p className="hint-text">当前仅手动运行或外部触发；如需定时自动运行，可切换运行方式或点击「添加排期」。</p>
+          </div>
+        ) : (
+          <div className="hook-list">
+            {schedules.map((schedule, index) => {
+              const rowTz = schedule.timezone.trim()
+              const rowTzMissing = !rowTz
+              const rowTzInvalid = !rowTzMissing && !isValidTimezone(rowTz)
+              const rowCronError = scheduleRowErrors[index]?.cronError ?? null
+              const rowCronInvalid = rowCronError !== null
+              const isPresetCron =
+                schedule.kind === 'cron' &&
+                CRON_PRESETS.some((preset) => preset.value === schedule.cron.trim())
+              const rowCronPreview =
+                schedule.kind === 'cron' && !rowCronInvalid && !rowTzMissing && !rowTzInvalid
+                  ? previewCronRuns(schedule.cron, rowTz, 3)
+                  : []
+              const idSuffix = index === 0 ? '' : `-${index}`
+              const kindOptions =
+                schedules.length > 1
+                  ? SCHEDULE_OPTIONS.filter((option) => option.value !== 'manual')
+                  : SCHEDULE_OPTIONS
+              return (
+                <div className="hook-card" key={index} data-testid={`settings-schedule-${index}`}>
+                  <div className="hook-card__head">
+                    <h3 className="hook-card__title">排期 {index + 1}</h3>
+                    {!readOnly && schedules.length > 1 && (
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        onClick={() => removeScheduleAt(index)}
+                        aria-label={`移除排期 ${index + 1}`}
+                        data-testid={`settings-schedule-remove-${index}`}
+                      >
+                        移除
+                      </Button>
+                    )}
+                  </div>
+                  <div className="form-field" data-testid={`settings-schedule-kind-${index}`}>
+                    <span className="form-field__label" id={`settings-schedule-kind-label-${index}`}>
+                      运行方式
+                    </span>
+                    <Segmented<ScheduleKind>
+                      options={kindOptions}
+                      value={schedule.kind === 'manual' ? 'cron' : schedule.kind}
+                      onChange={(value) => updateScheduleAt(index, switchScheduleKind(schedule, value))}
+                      disabled={readOnly}
+                      aria-labelledby={`settings-schedule-kind-label-${index}`}
+                      block
+                    />
+                  </div>
+                  {schedule.kind === 'cron' && (
+                    <>
+                      <div className="form-field">
+                        <label className="form-field__label" htmlFor={`settings-cron-preset${idSuffix}`}>
+                          快捷填写
+                        </label>
+                        <Select
+                          id={`settings-cron-preset${idSuffix}`}
+                          className="full-width"
+                          value={isPresetCron ? schedule.cron.trim() : undefined}
+                          placeholder="选择常用时间"
+                          onChange={(value: string) => {
+                            if (typeof value === 'string' && value) updateScheduleAt(index, { ...schedule, cron: value })
+                          }}
+                          disabled={readOnly}
+                          options={CRON_PRESETS}
+                          data-testid={`settings-cron-preset${idSuffix}`}
+                        />
+                      </div>
+                      <div className="form-field">
+                        <div className="form-field__label-row">
+                          <label className="form-field__label" htmlFor={`settings-cron${idSuffix}`}>
+                            Cron 表达式 <span className="required-mark" aria-hidden>*</span>
+                          </label>
+                          <InfoTip
+                            label="Cron 表达式"
+                            testId={`settings-cron-help${idSuffix}`}
+                            help="常用 5 段：分 时 日 月 周，例如 0 8 * * * 表示每天 08:00；也支持 6 段（含秒）。按所选时区计算。"
+                          />
+                        </div>
+                        <Input
+                          id={`settings-cron${idSuffix}`}
+                          value={schedule.cron}
+                          onChange={(e) => updateScheduleAt(index, { ...schedule, cron: e.target.value })}
+                          disabled={readOnly}
+                          placeholder="例如 0 8 * * *"
+                          spellCheck={false}
+                          className="mono-input"
+                          status={rowCronInvalid ? 'error' : undefined}
+                          aria-invalid={rowCronInvalid || undefined}
+                          aria-describedby={rowCronInvalid ? `settings-cron-error${idSuffix}` : undefined}
+                          data-testid={`settings-cron${idSuffix}`}
+                        />
+                        {rowCronError && (
+                          <p
+                            className="field-error"
+                            id={`settings-cron-error${idSuffix}`}
+                            role="alert"
+                            data-testid={`settings-cron-error${idSuffix}`}
+                          >
+                            {rowCronError}
+                          </p>
+                        )}
+                        {rowCronPreview.length > 0 && (
+                          <div className="cron-preview" data-testid={`settings-cron-preview${idSuffix}`}>
+                            <span className="cron-preview__label">
+                              接下来 {rowCronPreview.length} 次运行（{schedule.timezone}）：
+                            </span>
+                            <ul className="cron-preview__list">
+                              {rowCronPreview.map((date) => (
+                                <li key={date.toISOString()}>{formatCronRunTime(date, schedule.timezone)}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  {schedule.kind === 'interval' && (
+                    <div className="form-field">
+                      <div className="form-field__label-row">
+                        <label className="form-field__label" htmlFor={`settings-interval${idSuffix}`}>
+                          运行间隔 <span className="required-mark" aria-hidden>*</span>
+                        </label>
+                        <InfoTip
+                          label="运行间隔"
+                          testId={`settings-interval-help${idSuffix}`}
+                          help={`约每 ${formatInterval(schedule.intervalSeconds)} 运行一次；间隔需大于 0 秒。`}
+                        />
+                      </div>
+                      <InputNumber
+                        id={`settings-interval${idSuffix}`}
+                        className="full-width"
+                        min={1}
+                        step={60}
+                        value={schedule.intervalSeconds}
+                        onChange={(value) =>
+                          updateScheduleAt(index, {
+                            ...schedule,
+                            intervalSeconds: typeof value === 'number' ? value : 0,
+                          })
+                        }
+                        disabled={readOnly}
+                        suffix="秒"
+                        status={schedule.intervalSeconds <= 0 ? 'error' : undefined}
+                        data-testid={`settings-interval${idSuffix}`}
+                      />
+                      {schedule.intervalSeconds <= 0 && (
+                        <p className="field-error" role="alert">
+                          间隔需大于 0 秒。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {schedule.kind === 'date' && (
+                    <div className="form-field">
+                      <div className="form-field__label-row">
+                        <label className="form-field__label" htmlFor={`settings-run-date${idSuffix}`}>
+                          运行日期 <span className="required-mark" aria-hidden>*</span>
+                        </label>
+                        <InfoTip
+                          label="运行日期"
+                          testId={`settings-run-date-help${idSuffix}`}
+                          help="当天 09:00（按所选时区）运行一次。"
+                        />
+                      </div>
+                      <DatePicker
+                        id={`settings-run-date${idSuffix}`}
+                        className="full-width"
+                        value={dayjs(schedule.runDate).isValid() ? dayjs(schedule.runDate) : null}
+                        onChange={(date) =>
+                          updateScheduleAt(index, { ...schedule, runDate: date ? date.format('YYYY-MM-DD') : '' })
+                        }
+                        disabled={readOnly}
+                        format="YYYY-MM-DD"
+                        placeholder="请选择运行日期"
+                        allowClear={false}
+                        data-testid={`settings-run-date${idSuffix}`}
+                      />
+                    </div>
+                  )}
+                  {(schedule.kind === 'cron' || schedule.kind === 'interval') && (
+                    <div className="form-grid">
+                      <div className="form-field">
+                        <div className="form-field__label-row">
+                          <label className="form-field__label" htmlFor={`settings-misfire${idSuffix}`}>
+                            补跑时限
+                          </label>
+                          <InfoTip
+                            label="补跑时限"
+                            testId={`settings-misfire-help${idSuffix}`}
+                            help="服务不可用期间错过的运行，恢复后多久内会补跑。"
+                          />
+                        </div>
+                        <InputNumber
+                          id={`settings-misfire${idSuffix}`}
+                          className="full-width"
+                          min={0}
+                          step={60}
+                          value={schedule.misfireGraceSeconds}
+                          onChange={(value) =>
+                            updateScheduleAt(index, {
+                              ...schedule,
+                              misfireGraceSeconds: typeof value === 'number' ? value : 0,
+                            })
+                          }
+                          disabled={readOnly}
+                          suffix="秒"
+                          data-testid={`settings-misfire${idSuffix}`}
+                        />
+                      </div>
+                      <div className="form-field">
+                        <span className="form-field__label">错过多次</span>
+                        <label className="switch-field" htmlFor={`settings-coalesce${idSuffix}`}>
+                          <Switch
+                            id={`settings-coalesce${idSuffix}`}
+                            checked={schedule.coalesce}
+                            onChange={(checked) => updateScheduleAt(index, { ...schedule, coalesce: checked })}
+                            disabled={readOnly}
+                            data-testid={`settings-coalesce${idSuffix}`}
+                          />
+                          <span>服务恢复后，多次错过只补跑一次</span>
+                        </label>
+                        <InfoTip
+                          label="错过多次只补跑一次"
+                          testId={`settings-coalesce-help${idSuffix}`}
+                          help="开启后，服务恢复时如果已经错过多次运行，只补跑一次；关闭则按同时运行规则逐次补上。"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </>
-        )}
-        {schedule.kind === 'interval' && (
-          <div className="form-field">
-            <div className="form-field__label-row">
-              <label className="form-field__label" htmlFor="settings-interval">
-                运行间隔 <span className="required-mark" aria-hidden>*</span>
-              </label>
-              <InfoTip
-                label="运行间隔"
-                help={`约每 ${formatInterval(schedule.intervalSeconds)} 运行一次；间隔需大于 0 秒。`}
-              />
-            </div>
-            <InputNumber
-              id="settings-interval"
-              className="full-width"
-              min={1}
-              step={60}
-              value={schedule.intervalSeconds}
-              onChange={(value) =>
-                updateSchedule({ ...schedule, intervalSeconds: typeof value === 'number' ? value : 0 })
-              }
-              disabled={readOnly}
-              suffix="秒"
-              status={schedule.intervalSeconds <= 0 ? 'error' : undefined}
-              data-testid="settings-interval"
-            />
-            {schedule.intervalSeconds <= 0 && (
-              <p className="field-error" role="alert">
-                间隔需大于 0 秒。
-              </p>
-            )}
+              )
+            })}
           </div>
         )}
-        {schedule.kind === 'date' && (
-          <div className="form-field">
-            <div className="form-field__label-row">
-              <label className="form-field__label" htmlFor="settings-run-date">
-                运行日期 <span className="required-mark" aria-hidden>*</span>
-              </label>
-              <InfoTip label="运行日期" help="当天 09:00（按所选时区）运行一次。" />
-            </div>
-            <DatePicker
-              id="settings-run-date"
-              className="full-width"
-              value={dayjs(schedule.runDate).isValid() ? dayjs(schedule.runDate) : null}
-              onChange={(date) => updateSchedule({ ...schedule, runDate: date ? date.format('YYYY-MM-DD') : '' })}
-              disabled={readOnly}
-              format="YYYY-MM-DD"
-              placeholder="请选择运行日期"
-              allowClear={false}
-              data-testid="settings-run-date"
-            />
-          </div>
-        )}
-
         <div className="form-grid">
           <div className="form-field">
             <div className="form-field__label-row">
               <label className="form-field__label" htmlFor="settings-timezone">
                 时区 <span className="required-mark" aria-hidden>*</span>
               </label>
-              <InfoTip label="时区" help="通常选北京时间即可；也可以输入其他时区名称，如 America/New_York。" />
+              <InfoTip label="时区" help="通常选北京时间即可；也可以输入其他时区名称，如 America/New_York。多组排期共用同一时区。" />
             </div>
             <AutoComplete
               id="settings-timezone"
               className="full-width"
-              value={schedule.timezone}
-              onChange={(value: string) => updateSchedule({ ...schedule, timezone: value })}
+              value={schedules[0]?.timezone ?? ''}
+              onChange={(value: string) => updateTimezone(value)}
               disabled={readOnly}
               options={timezoneOptions}
               placeholder="请选择时区"
@@ -485,50 +639,10 @@ export function JobSettingsForm({
               </p>
             )}
           </div>
-          {(schedule.kind === 'cron' || schedule.kind === 'interval') && (
-            <div className="form-field">
-              <div className="form-field__label-row">
-                <label className="form-field__label" htmlFor="settings-misfire">
-                  补跑时限
-                </label>
-                <InfoTip label="补跑时限" help="服务不可用期间错过的运行，恢复后多久内会补跑。" />
-              </div>
-              <InputNumber
-                id="settings-misfire"
-                className="full-width"
-                min={0}
-                step={60}
-                value={schedule.misfireGraceSeconds}
-                onChange={(value) =>
-                  updateSchedule({ ...schedule, misfireGraceSeconds: typeof value === 'number' ? value : 0 })
-                }
-                disabled={readOnly}
-                suffix="秒"
-                data-testid="settings-misfire"
-              />
-            </div>
-          )}
         </div>
-        {(schedule.kind === 'cron' || schedule.kind === 'interval') && (
-          <div className="form-field">
-            <div className="form-field__label-row">
-              <label className="switch-field" htmlFor="settings-coalesce">
-                <Switch
-                  id="settings-coalesce"
-                  checked={schedule.coalesce}
-                  onChange={(checked) => updateSchedule({ ...schedule, coalesce: checked })}
-                  disabled={readOnly}
-                  data-testid="settings-coalesce"
-                />
-                <span>服务恢复后，多次错过只补跑一次</span>
-              </label>
-              <InfoTip
-                label="错过多次只补跑一次"
-                help="开启后，服务恢复时如果已经错过多次运行，只补跑一次；关闭则按同时运行规则逐次补上。"
-              />
-            </div>
-          </div>
-        )}
+        <p className="hint-text" data-testid="settings-schedule-shared-note">
+          多组排期共用本作业的参数与运行配置；多个排期在同一时刻触发时只运行一次。
+        </p>
       </section>
 
       <section className="settings-section" aria-label="并发与超时">
@@ -949,14 +1063,14 @@ export function JobSettingsForm({
           <h2 className="settings-section__title">完成后动作</h2>
           <InfoTip
             label="完成后动作"
-            help="运行成功或失败后自动执行的动作，例如发送通知。动作配置使用键值对 JSON。"
+            help="运行成功或失败后自动执行的动作，例如发送通知。按所选动作节点的表单填写配置。"
           />
           {!readOnly && (
             <Button
               size="small"
               icon={<PlusOutlined />}
               onClick={addHook}
-              disabled={nodeTypes.length === 0}
+              disabled={selectableHookTypes.length === 0}
               data-testid="settings-add-hook"
             >
               添加动作
@@ -1023,9 +1137,9 @@ export function JobSettingsForm({
                     id={`hook-type-${index}`}
                     className="full-width"
                     value={hook.typeCode || undefined}
-                    onChange={(value: string) => updateHook(index, { typeCode: value })}
+                    onChange={(value: string) => updateHookType(index, value)}
                     disabled={readOnly}
-                    options={hookTypeOptions}
+                    options={selectableHookOptions}
                     placeholder="请选择要执行的节点"
                     showSearch
                     optionFilterProp="label"
@@ -1034,22 +1148,19 @@ export function JobSettingsForm({
                 </div>
                 <div className="form-field">
                   <div className="form-field__label-row">
-                    <label className="form-field__label" htmlFor={`hook-config-${index}`}>
-                      动作配置（高级）
-                    </label>
-                    <InfoTip label="动作配置" help="键值对 JSON，用于配置该动作的参数。" />
+                    <span className="form-field__label">动作配置</span>
+                    <InfoTip label="动作配置" help="按所选动作节点的表单填写配置；切换动作节点会清空原有配置。" />
                   </div>
-                  <JsonField
-                    id={`hook-config-${index}`}
-                    value={hook.config}
-                    onChange={(value) => updateHook(index, { config: isPlainObject(value) ? value : {} })}
-                    onInvalidChange={(invalid) => reportInvalid(`hook-${index}`, invalid)}
-                    requireObject
-                    rows={3}
-                    disabled={readOnly}
-                    testId={`settings-hook-config-${index}`}
-                    ariaLabel={`动作 ${index + 1} 的配置（高级）`}
-                  />
+                  <div data-testid={`settings-hook-config-${index}`}>
+                    <SchemaForm
+                      schema={nodeTypes.find((type) => type.code === hook.typeCode)?.configSchema ?? {}}
+                      value={hook.config ?? {}}
+                      onChange={(next) => updateHook(index, { config: next })}
+                      idPrefix={`hook-config-${index}`}
+                      disabled={readOnly}
+                      testIdPrefix={`settings-hook-config-${index}`}
+                    />
+                  </div>
                 </div>
               </div>
             ))}

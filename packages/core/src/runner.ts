@@ -11,6 +11,8 @@ import type {
   NodeDefinition,
   NodeExecutionContext,
   NodeLogger,
+  NodeRunInfo,
+  NodeRunOutcome,
   NodeRun,
   NodeSpec,
   NodeStatus,
@@ -1255,7 +1257,8 @@ export class Runner implements RunnerService {
   }
 
   private buildBuiltins(run: RunRow, definition: ReturnType<typeof normalizeForComparison>, now: Date): Record<string, unknown> {
-    const tz = isValidTimezone(definition.schedule.timezone) ? definition.schedule.timezone : 'UTC'
+    const scheduleTz = definition.schedules[0]?.timezone ?? definition.schedule?.timezone
+    const tz = isValidTimezone(scheduleTz) ? scheduleTz : 'UTC'
     return {
       ...builtinDateVars(now, tz),
       now: now.toISOString(),
@@ -1308,6 +1311,15 @@ export class Runner implements RunnerService {
     }
     const ancestors = computeAncestors(definition.graph.nodes, definition.graph.edges)
     const builtins = this.buildBuiltins(runRow, definition, new Date(startedMs))
+    const buildRunInfo = (source: NodeRunInfo['source'], outcome?: NodeRunOutcome): NodeRunInfo => ({
+      jobCode,
+      jobName: definition.name,
+      runSeq,
+      mode,
+      triggerType: runRow.trigger_type,
+      source,
+      ...(outcome ? { outcome } : {}),
+    })
     const runAbort = abort.signal
     let runTimeoutFired = false
     let jobTimer: NodeJS.Timeout | undefined
@@ -1453,6 +1465,7 @@ export class Runner implements RunnerService {
       attemptActive: { active: boolean },
     ): NodeExecutionContext => {
       const variables = makeFlatVariables(scope)
+      const info = this.deps.nodes.getInfo(spec.typeCode)
       const resolveVariable = (ref: string): unknown => {
         const r = getVariable(scope, ref)
         if (!r.found) throw new Error(`Unresolved variable "${ref}"`)
@@ -1485,6 +1498,12 @@ export class Runner implements RunnerService {
         ...(runJobAssets ? { jobAssets: runJobAssets } : {}),
         userId: effectiveUserId,
         upstream: scope.nodes,
+        runInfo: buildRunInfo({
+          kind: 'node',
+          nodeKey: spec.nodeKey,
+          title: spec.title || info?.displayName || spec.nodeKey,
+          typeCode: spec.typeCode,
+        }),
         subjobs: {
           call: (subInput: SubjobCallInput): Promise<SubjobCallResult> => this.callSubjob(subInput, {
             parentKey: this.key(jobCode, runSeq),
@@ -1512,6 +1531,13 @@ export class Runner implements RunnerService {
       if (!def) {
         appendLog(state, `[runner] node type "${spec.typeCode}" is not registered`)
         finishNode(state, 'failed', { error: `Node type "${spec.typeCode}" is not registered` })
+        return
+      }
+      const typeInfo = this.deps.nodes.getInfo(spec.typeCode)
+      if (!typeInfo || !typeInfo.scopes.includes('flow')) {
+        const message = `Node type "${spec.typeCode}" is not allowed in the flow`
+        appendLog(state, `[runner] ${message}`)
+        finishNode(state, 'failed', { error: message })
         return
       }
       if (def.displayName && (!spec.title || spec.title === spec.typeCode)) state.title = spec.title || def.displayName
@@ -1578,7 +1604,7 @@ export class Runner implements RunnerService {
             mode,
           }
           let output: unknown
-          if (mode === 'test' && def.sideEffects) {
+          if (mode === 'test' && def.sideEffects && def.runInTestMode !== true) {
             if (typeof def.dryRun === 'function') {
               const result = (await raceWithAbort(
                 Promise.resolve().then(() => def.dryRun!(config, ctx)),
@@ -1800,9 +1826,9 @@ export class Runner implements RunnerService {
         }
       }
 
-      // Hooks run only in real mode; test mode never triggers job-level hooks.
+      // Real runs trigger all hooks. Test runs only trigger hooks whose node opts into test execution.
       const hookErrors: string[] = []
-      if (mode === 'real' && !(runAbort.aborted && ((runAbort.reason as AbortReason)?.kind === 'cancel' || (runAbort.reason as AbortReason)?.kind === 'shutdown'))) {
+      if (!(runAbort.aborted && ((runAbort.reason as AbortReason)?.kind === 'cancel' || (runAbort.reason as AbortReason)?.kind === 'shutdown'))) {
         const event = finalStatus === 'success' ? 'on_success' : finalStatus === 'failed' ? 'on_failure' : null
         if (event) {
           const hooks = definition.graph.hooks.filter((h) => h.event === event)
@@ -1810,13 +1836,31 @@ export class Runner implements RunnerService {
             const hook = hooks[i]!
             const hookKey = `hook:${i}`
             const hookDef = this.deps.nodes.get(hook.typeCode)
+            if (mode === 'test' && hookDef?.runInTestMode !== true) continue
+            const hookInfo = hookDef ? this.deps.nodes.getInfo(hook.typeCode) : undefined
             if (!hookDef || typeof hookDef.execute !== 'function') {
               hookErrors.push(`Hook ${event} "${hook.typeCode}" failed: node type is not available`)
+              continue
+            }
+            if (!hookInfo || !hookInfo.scopes.includes('hook')) {
+              hookErrors.push(`Hook ${event} "${hook.typeCode}" failed: node type is not allowed in hooks`)
               continue
             }
             const allOutputs: Record<string, unknown> = {}
             for (const [k, st] of states) if (st.status === 'success') allOutputs[k] = st.output
             const hookScope: VariableScope = { params, builtins, nodes: allOutputs, nodeKeys, runtime: true }
+            const outcome: NodeRunOutcome = {
+              status: finalStatus === 'success' ? 'success' : 'failed',
+              failedNodes: [...states.values()]
+                .filter((st) => st.status === 'failed')
+                .map((st) => ({ nodeKey: st.nodeKey, title: st.title })),
+            }
+            const hookSource: NodeRunInfo['source'] = {
+              kind: 'hook',
+              event,
+              title: hook.title || hookDef.displayName || hook.typeCode,
+              typeCode: hook.typeCode,
+            }
             const hookState: NodeState = {
               nodeKey: hookKey,
               typeCode: hook.typeCode,
@@ -1890,6 +1934,7 @@ export class Runner implements RunnerService {
                 ...(runJobAssets ? { jobAssets: runJobAssets } : {}),
                 userId: effectiveUserId,
                 upstream: allOutputs,
+                runInfo: buildRunInfo(hookSource, outcome),
                 subjobs: {
                   call: (subInput: SubjobCallInput): Promise<SubjobCallResult> => this.callSubjob(subInput, {
                     parentKey: key,

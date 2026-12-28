@@ -248,7 +248,9 @@ describe('mock 插件数据：12 个细分内置插件 + 4 个外部插件（16 
     expect(general.nodes.find((n) => n.code === 'general.glue')?.displayName).toBe('字段映射')
     expect(general.nodes.find((n) => n.code === 'general.rows_transform')?.displayName).toBe('表格行变换')
     expect(general.permissions).toEqual(['subprocess', 'network'])
-    for (const plugin of builtins.slice(1)) {
+    const alerts = builtins.find((plugin) => plugin.name === '@epscheduler/plugin-alerts')
+    expect(alerts?.nodes).toEqual([{ code: 'alerts.notify', displayName: '告警' }])
+    for (const plugin of builtins.slice(1).filter((item) => item.name !== '@epscheduler/plugin-alerts')) {
       expect(plugin).toMatchObject({
         builtin: true,
         enabled: true,
@@ -713,6 +715,7 @@ describe('mock 组件模型与组件级启停 API（对齐 core task-71）', () 
       'api:backfill:api:API backfill:',
     ])
     expect(components('@epscheduler/plugin-alerts').map((c) => `${c.id}:${c.type}:${c.label}:${c.requires.join(',')}`)).toEqual([
+      'node:alerts.notify:node:告警:api:alerts',
       'web:alerts:web:告警中心:api:alerts',
       'api:alerts:api:API alerts:',
     ])
@@ -1195,7 +1198,7 @@ describe('第二波独立内置插件：backfill/alerts/settings/admin 启停与
     }
   })
 
-  it('alerts 组件依赖：停 api:alerts 被 web:alerts 阻止；先停 web:alerts 后可停 api:alerts；恢复后可重新启用 web:alerts', () => {
+  it('alerts 组件依赖：停 api:alerts 被告警节点和 web:alerts 阻止；先停两者后可停 api:alerts；恢复后可重新启用', () => {
     const name = '@epscheduler/plugin-alerts'
     const setComp = (component: string, enabled: boolean) =>
       setMockPluginComponentEnabledForTesting(name, component, enabled)
@@ -1205,19 +1208,25 @@ describe('第二波独立内置插件：backfill/alerts/settings/admin 启停与
       expect(blockApi.details).toMatchObject({
         name,
         component: 'api:alerts',
-        dependents: [{ plugin: name, component: 'web:alerts' }],
+        dependents: expect.arrayContaining([
+          { plugin: name, component: 'node:alerts.notify' },
+          { plugin: name, component: 'web:alerts' },
+        ]),
       })
+      expect(setComp('node:alerts.notify', false).components.find((c) => c.id === 'node:alerts.notify')?.enabled).toBe(false)
       expect(setComp('web:alerts', false).components.find((c) => c.id === 'web:alerts')?.enabled).toBe(false)
       expect(setComp('api:alerts', false).components.find((c) => c.id === 'api:alerts')?.enabled).toBe(false)
       const failWeb = errorOf(() => setComp('web:alerts', true))
       expect(failWeb).toMatchObject({ status: 409, code: 'plugin.component_dependency_unavailable' })
       expect(setComp('api:alerts', true).components.find((c) => c.id === 'api:alerts')?.enabled).toBe(true)
       expect(setComp('web:alerts', true).components.find((c) => c.id === 'web:alerts')?.enabled).toBe(true)
+      expect(setComp('node:alerts.notify', true).components.find((c) => c.id === 'node:alerts.notify')?.enabled).toBe(true)
       expect(plugin('alerts')).toMatchObject({ enabled: true, status: 'active' })
     } finally {
       try {
         setMockPluginComponentEnabledForTesting(name, 'api:alerts', true)
         setMockPluginComponentEnabledForTesting(name, 'web:alerts', true)
+        setMockPluginComponentEnabledForTesting(name, 'node:alerts.notify', true)
       } catch {
         /* ignore */
       }

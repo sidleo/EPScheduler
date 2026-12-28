@@ -312,7 +312,10 @@ Default built-ins:
 - `@epscheduler/plugin-alerts` (id `alerts`, "告警中心", order 47,
   `canDisable: true`, `requires: []`) — `alertsFeaturePlugin` with `dataDir`;
   provides `ctx.alerts` (provider registry/aggregation/freshness/ack) and
-  `/api/alerts*`; components `web:alerts` and `api:alerts`.
+  `/api/alerts*`, plus the built-in `alerts.notify` alert node (multi-channel
+  fixed-copy sending, `scopes: ["flow","hook"]`, `runInTestMode: true`);
+  components `node:alerts.notify` (requires `api:alerts`), `web:alerts` and
+  `api:alerts`.
 - `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
   `canDisable: true`, `requires: ['jobs', 'runs']`) — the `schedulerPlugin`
   component; provides `ctx.scheduler`, self-starts its ticker while active
@@ -558,6 +561,12 @@ malformed/never-firing expression, `invalid_timezone` for an unknown timezone)
 without enabling or setting `nextRunAt` when invalid. The scheduler claims due
 cron occurrences transactionally, starts a real run with `triggerType: "cron"`,
 advances `nextRunAt`, and prevents duplicate firing of the same occurrence.
+A job may declare multiple schedules in `schedules` (legacy `schedule` mirrors
+the first entry); all schedules share `defaultParams` and the same timezone.
+The scheduler persists each schedule's next occurrence in
+`jobs.schedule_states_json`, exposes the earliest pending instant as
+`nextRunAt`, and merges schedules that fall on the exact same instant into a
+single run.
 
 v1 has no custom `ScheduleProvider` SPI. `ScheduleSpec` is fixed to the four
 built-in kinds `manual`, `cron`, `interval` and `date`; adding another kind

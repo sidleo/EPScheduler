@@ -155,6 +155,22 @@ export function applySchemaFieldChange(
   return copy
 }
 
+export function defaultArrayItemValue(items: JsonSchema, kind: SchemaFieldKind): unknown {
+  if (Object.prototype.hasOwnProperty.call(items, 'default')) return cloneJson(items.default)
+  if (kind === 'number' || kind === 'integer') return 0
+  if (kind === 'boolean') return false
+  if (kind === 'enum' && Array.isArray(items.enum) && items.enum.length > 0) return items.enum[0]
+  return ''
+}
+
+/** 数组字段「添加一项」：对象项按字段默认值生成，基础项取类型默认值。 */
+export function appendArrayItem(list: readonly unknown[], itemsSchema: unknown): unknown[] {
+  const items = getSchemaObject(itemsSchema)
+  const kind = getFieldKind(items)
+  if (kind === 'object') return [...list, buildDefaultConfig(items)]
+  return [...list, defaultArrayItemValue(items, kind)]
+}
+
 /** JSON Schema 扩展：x-hidden: true 的兼容字段不渲染，但其值保留在配置中、校验错误仍会上报。 */
 export function isHiddenSchemaField(prop: JsonSchema): boolean {
   return prop['x-hidden'] === true

@@ -675,8 +675,13 @@ returns 422 `validation_failed` with `details.issues` (`invalid_cron` for a
 malformed/never-firing expression, `invalid_timezone` for an unknown timezone)
 and leaves the job disabled with no `nextRunAt`. The scheduler claims due cron
 occurrences transactionally, starts a real run, advances `nextRunAt`, and
-prevents duplicate firing for the same occurrence. In the job editor, the
-schedule selector shows an explicit **Cron 定时** option; selecting it always
+prevents duplicate firing for the same occurrence. A job may declare multiple
+schedules in `schedules` (the legacy `schedule` field mirrors the first entry);
+all schedules share the job's `defaultParams` (no per-schedule parameter
+override) and timezone. `nextRunAt` is the earliest pending occurrence across
+schedules, and schedules falling on the exact same instant fire only once.
+In the job editor, each schedule can be added or removed and its schedule
+selector shows an explicit **Cron 定时** option; selecting it always
 shows the Cron expression field (with quick-fill presets and a preview of the
 next three runs in the selected timezone). Invalid cron expressions or
 timezones block saving, validation, publishing and running in the Web client.

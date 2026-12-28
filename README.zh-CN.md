@@ -176,7 +176,7 @@ Web **插件** 页面仅管理员可访问（其他角色直达时显示无权�
 
 ## Cron 调度与节点提示
 
-调度器的 `cron` 调度类型使用 croner：支持标准 5 段（分 时 日 月 周）与 croner 可选的 6 段（含秒），表达式按作业时区运行；7 段或非法表达式会以 `invalid_cron` issue 拒绝。启用作业现在会校验当前草稿的调度：Cron 非法或时区未知时返回 422 `validation_failed`（`details.issues` 分别为 `invalid_cron` / `invalid_timezone`），作业保持禁用且不产生 `nextRunAt`。调度器以事务方式认领到期的 cron 运行，启动真实运行、推进 `nextRunAt`，并避免同一发生的重复触发。作业编辑器中的运行方式明确提供 **Cron 定时** 选项；选中后始终显示 Cron 表达式输入（含快捷预设与所选时区下未来三次运行预览）。非法 Cron 表达式或时区会在 Web 端阻止保存、检查、发布与运行。
+调度器的 `cron` 调度类型使用 croner：支持标准 5 段（分 时 日 月 周）与 croner 可选的 6 段（含秒），表达式按作业时区运行；7 段或非法表达式会以 `invalid_cron` issue 拒绝。启用作业现在会校验当前草稿的调度：Cron 非法或时区未知时返回 422 `validation_failed`（`details.issues` 分别为 `invalid_cron` / `invalid_timezone`），作业保持禁用且不产生 `nextRunAt`。调度器以事务方式认领到期的 cron 运行，启动真实运行、推进 `nextRunAt`，并避免同一发生的重复触发。一个作业可在 `schedules` 中配置多组排期（旧的 `schedule` 字段始终等于第一组）；多组排期共用作业的 `defaultParams`（不支持按排期覆盖参数）与时区，`nextRunAt` 为各组排期中最早的下一次触发，完全相同时刻的多组排期只运行一次。作业编辑器可添加或移除多组排期，每组都明确提供 **Cron 定时** 选项；选中后始终显示 Cron 表达式输入（含快捷预设与所选时区下未来三次运行预览）。非法 Cron 表达式或时区会在 Web 端阻止保存、检查、发布与运行。
 
 节点配置 Schema 的 `description` 是面向智能体/API/CLI 的完整技术文档，Web 表单与 Tooltip 都不渲染它；可选字符串扩展 `x-help` 承载可操作的简洁 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明；在字段 label 旁以信息图标和 hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填星号、校验错误与 loading 状态仍就地展示。general 的 13 个节点共提供 99 处运行时 `x-help`（97 个定义处，code/script 共享的 language/runtime 提示各计一次）；完整 `description` 保留给智能体。账号设置类插件在帮助文案与空态链接中指向「设置 → 账号设置」，并用 `/settings?tab=plugin:<pluginId>:<id>` 深链到对应分区。外部插件若希望 Web 显示提示需自行添加 `x-help`。Web 文案面向人工操作者，使用简洁的简体中文，统一术语为作业/节点/运行/修订/连线/插件/设置（画布节点称「节点」而非「步骤」）；CLI 文案面向智能体，使用英文。具体约定见 [docs/architecture.md](docs/architecture.zh-CN.md#web-与-cli-承载壳)。
 

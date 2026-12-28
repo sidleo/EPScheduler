@@ -170,6 +170,30 @@ when invalid. The scheduler claims each due cron occurrence transactionally,
 starts a real run with `triggerType: "cron"`, advances `nextRunAt` and prevents
 duplicate firing of the same occurrence.
 
+A job may define multiple schedules in the non-empty `schedules` array. `schedule`
+is the legacy single-schedule alias: on input it is used only when `schedules` is
+absent; canonical drafts and responses always include both fields, with `schedule`
+mirroring `schedules[0]`. Legacy drafts and revisions that only contain `schedule`
+normalize to `schedules: [schedule]`, so introducing the field never marks a
+published revision dirty. New jobs start with a single `manual` schedule. All
+schedules of a job share `defaultParams` and the other job-level settings; there
+is no per-schedule parameter override (unknown fields inside a schedule entry are
+dropped by normalization). A `manual` schedule cannot be combined with other
+schedules (`manual_schedule_combination`), and all schedules of a job must use
+the same timezone (`schedule_timezone_mismatch`); repeated identical schedules are
+allowed. `nextRunAt` is the earliest pending occurrence across all schedules.
+
+The scheduler keeps each schedule's next occurrence internally (`jobs.schedule_states_json`,
+exposed only through behavior). When several schedules fall on exactly the same
+instant, the transactional claim advances them together and starts a single real
+run for that instant (deduplicated trigger). When merged schedules at that instant
+have different misfire settings, the occurrence fires if any due schedule is
+eligible (within its grace window or coalescing); it is skipped only if every due
+schedule skips it. `schedule.fire` and `schedule.skipped` audit details include
+`scheduleIndexes`. Validation of a job with multiple schedules reports issue
+fields as `schedules[i].<field>`; single-schedule jobs keep the historical field
+names (`cron`, `timezone`, ...).
+
 v1 has no custom `ScheduleProvider` SPI: `ScheduleSpec` is fixed to the four
 built-in kinds above (`manual`, `cron`, `interval`, `date`); adding another
 kind requires modifying the built-in scheduler and schema.
@@ -224,7 +248,10 @@ interface JobDraft {
   group: string
   tags: string[]
   owner: string
+  /** Legacy single-schedule alias; mirrors `schedules[0]` in canonical drafts and is ignored on input when `schedules` is present. */
   schedule: ScheduleSpec
+  /** All schedules of the job (non-empty). Multiple schedules share `defaultParams`; identical trigger instants fire once. */
+  schedules: ScheduleSpec[]
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
   /** Optional job-level variable metadata; values remain in defaultParams / run params. */
@@ -243,7 +270,10 @@ interface JobSummary {
   tags: string[]
   owner: string
   enabled: boolean
+  /** Legacy single-schedule alias; mirrors `schedules[0]`. */
   schedule: ScheduleSpec
+  /** All schedules of the job. */
+  schedules: ScheduleSpec[]
   revisionNo: number | null
   revisionDirty: boolean
   nextRunAt: string | null
@@ -297,7 +327,7 @@ Endpoints:
 - `GET /api/jobs?page=1&size=20&search=&group=&enabled=` →
   `{items: JobSummary[], total, page, size}`.
 - `POST /api/jobs` body `{code, name, description?, group?}` → `JobDetail`.
-  New jobs start disabled with an empty graph and manual schedule.
+  New jobs start disabled with an empty graph and a single manual schedule.
 - `GET /api/jobs/:code` → `JobDetail`.
 - `PUT /api/jobs/:code` body `JobDraft` → `JobDetail` (saves draft only).
 - `DELETE /api/jobs/:code` → 204. Enabled jobs must be disabled first. Requires no active run; the job draft/revision resources are archived before the DB delete (`job.resource.archive` plus `job.delete` audits).
@@ -597,9 +627,10 @@ type RerunScope = "node" | "downstream"
 Run definition rules:
 
 - `mode: "test"` always executes the current draft and does not require a
-  published revision. Its `revisionNo` is `null`; it never triggers job-level
-  success/failure hooks with external side effects beyond the nodes' own test
-  channel semantics.
+  published revision. Its `revisionNo` is `null`; job-level hooks are skipped
+  in test mode unless the hook node declares `runInTestMode: true`, in which
+  case the node's `execute` path runs instead of dry-run/skip. Cancellation and
+  shutdown abort hooks and never trigger them.
 - `mode: "real"`, cron, webhook and batch-run items execute the latest
   published revision. They return 409 `revision_missing` when no revision
   exists and 409 `revision_dirty` when the current draft differs from it.
@@ -862,6 +893,33 @@ writes or modifies that state file. State file resolution: non-empty
 `EPS_DATA_DIR` or `./data`). Default acknowledgements live in sibling
 `acks.json`, created on first ack.
 
+The same built-in plugin registers node `alerts.notify` (`告警`, version `1.0.0`,
+`sideEffects: true`, `scopes: ["flow","hook"]`, `runInTestMode: true`). It is a
+fixed-copy multi-channel alert node: the only config is `channels`, a non-empty
+array (1–20) of `{type: "feishu_group"|"feishu_user"|"webhook", target}`.
+Feishu groups take a `chat_id` (`oc_...`), personal targets take an email or
+`open_id` (`ou_...`), and webhooks take an http(s) URL. There is no message
+body, card, template, header or secret field. Targets are supplied per task by
+design (there is no central destination registry).
+
+Feishu channels use `EPS_FEISHU_APP_ID`, `EPS_FEISHU_APP_SECRET` and optional
+`EPS_FEISHU_BASE_URL`; the node obtains a tenant token per execution and calls
+`POST /open-apis/im/v1/messages` with `receive_id_type` `chat_id`, `email` or
+`open_id` and a fixed `text` message. Webhook channels receive a fixed JSON
+payload (`schemaVersion: 1`, `event: "epscheduler.alert"`, `text`, `job`,
+`run`, `source`, `outcome`). The full node-generated text and webhook payload
+are documented by the node's `docs` field. When `EPS_PUBLIC_WEB_URL` is set,
+the fixed text includes
+`[查看运行详情](<base>/runs/<jobCode>/<runSeq>)` and the webhook `run.url`
+contains that URL; otherwise the link line is omitted and `run.url` is null.
+
+Every selected channel is attempted; one failure does not block the rest. The
+node output is `{ok, sent, failed, results}` with `results[].index` zero-based.
+A partial failure returns normally with `ok: false`; if all channels fail the
+node throws an aggregate error. The node is registered atomically with the
+alerts plugin (provider pin `@epscheduler/plugin-alerts@1.0.0`) and uses the
+standard node/hook execution context plus `runInfo` described below.
+
 The service is a provider registry: `ctx.alerts.registerProvider(provider)`
 accepts `{id, label?, read(), ack?(key, by)}`, returns an idempotent disposer,
 rejects invalid arguments with 400 `invalid_request` and duplicate ids with
@@ -977,11 +1035,20 @@ interface NodeTypeInfo {
   outputs: string[]
   docs: string
   sideEffects: boolean
+  scopes: ("flow" | "hook")[]
+  runInTestMode: boolean
   available: boolean
   error: string | null
   plugin: { name: string; version: string } | null
 }
 ```
+
+`scopes` states where a node type may be placed. A normal flow node requires
+`"flow"`; a hook requires `"hook"`. Invalid placements fail validation with
+`node_scope_invalid` / `hook_scope_invalid`, and the runner enforces the same
+gate. Definitions that omit `scopes` default to both for compatibility.
+`runInTestMode: true` means test runs execute the node for real (including as a
+hook); ordinary side-effecting nodes retain dry-run/skip semantics.
 
 Node `configSchema` may carry non-validating Web form hints: `x-hidden: true`
 keeps a legacy field stored without rendering it (server validation errors are
@@ -1030,8 +1097,9 @@ return 401). All other plugin management endpoints require `admin`.
   requires `nodes`, `assets`, `jobs`), `@epscheduler/plugin-backfill`
   (order 45, `canDisable: true`, requires `jobs`, `runs`, components
   `web:batch-runs` and `api:backfill`), `@epscheduler/plugin-alerts`
-  (order 47, `canDisable: true`, requires `[]`, components `web:alerts`
-  and `api:alerts`), `@epscheduler/plugin-scheduler` (order 50,
+  (order 47, `canDisable: true`, requires `[]`, components
+  `node:alerts.notify`, `web:alerts` and `api:alerts`),
+  `@epscheduler/plugin-scheduler` (order 50,
   `canDisable: true`, requires `jobs`, `runs`),
   `@epscheduler/plugin-catalog` (order 60, `canDisable: true`, requires
   `nodes`), `@epscheduler/plugin-plugins` (order 70, `canDisable: false`),
@@ -1274,8 +1342,8 @@ The default built-ins expose:
   `['api:runs']`; `api:runs` has `requires: []`;
 - backfill: `web:batch-runs` ("批量运行") requires `['api:backfill']`;
   `api:backfill` has `requires: []`;
-- alerts: `web:alerts` ("告警中心") requires `['api:alerts']`;
-  `api:alerts` has `requires: []`;
+- alerts: `node:alerts.notify` ("告警") and `web:alerts` ("告警中心")
+  require `['api:alerts']`; `api:alerts` has `requires: []`;
 - catalog: `web:catalog` ("节点目录") requires `['api:catalog']`;
   `api:catalog` has `requires: []`;
 - plugins: `web:plugins` ("插件管理", `canDisable: false`, `requires: []`);

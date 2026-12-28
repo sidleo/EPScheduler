@@ -30,6 +30,7 @@ interface Ctx {
   runner: Runner
   counters: Record<string, number>
   hookCalls: string[]
+  alertCalls: Array<{ mode: string; nodeKey: string; label: string; info: any }>
   resourceEvents: Array<{ key: string; phase: 'start' | 'end'; at: number }>
   dispose: () => void
 }
@@ -61,6 +62,7 @@ function setup(): Ctx {
   const assets = new Assets(tmp)
   const counters: Record<string, number> = {}
   const hookCalls: string[] = []
+  const alertCalls: Ctx['alertCalls'] = []
   const resourceEvents: Ctx['resourceEvents'] = []
   const runner = new Runner({
     db,
@@ -193,6 +195,27 @@ function setup(): Ctx {
         return { ok: true }
       },
     },
+    {
+      code: 'r.alerttest',
+      category: 'unit',
+      displayName: 'Alert test',
+      configSchema: { type: 'object' },
+      sideEffects: true,
+      scopes: ['flow', 'hook'],
+      runInTestMode: true,
+      dryRun: () => {
+        throw new Error('runInTestMode node must execute instead of dryRun in test mode')
+      },
+      execute: (input: any, ctx: NodeExecutionContext) => {
+        alertCalls.push({
+          mode: ctx.mode,
+          nodeKey: ctx.nodeKey,
+          label: String(input.config.label ?? ''),
+          info: ctx.runInfo,
+        })
+        return { ok: true }
+      },
+    },
   ]
   for (const d of defs) nodes.register(d, { plugin: { name: PROVIDER, version: '1.0.0' } })
 
@@ -205,6 +228,7 @@ function setup(): Ctx {
     runner,
     counters,
     hookCalls,
+    alertCalls,
     resourceEvents,
     dispose: () => {
       db.close()
@@ -559,6 +583,96 @@ describe('runner: DAG execution semantics', () => {
       const s2 = await c.runner.startRun({ jobCode: 'hooks-fail', mode: 'real', triggerType: 'manual_real' })
       expect((await waitTerminal(c, 'hooks-fail', s2.runSeq)).status).toBe('failed')
       expect(c.hookCalls).toEqual(['success-hook', 'failure-hook'])
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('runs opt-in alert nodes in test flow and test/real failure hooks with run summary', async () => {
+    const c = setup()
+    try {
+      const flow = draft({
+        graph: {
+          nodes: [{ nodeKey: 'alert', typeCode: 'r.alerttest', title: '发送告警', config: { label: 'flow' } }],
+          edges: [],
+          hooks: [],
+        },
+      })
+      storeJob(c, 'alert-flow', flow)
+      expect((await waitTerminal(c, 'alert-flow', (await c.runner.startRun({ jobCode: 'alert-flow', mode: 'test', triggerType: 'manual_test' })).runSeq)).status).toBe('success')
+      expect(c.alertCalls).toHaveLength(1)
+      expect(c.alertCalls[0]).toMatchObject({
+        mode: 'test',
+        nodeKey: 'alert',
+        label: 'flow',
+        info: {
+          jobCode: 'alert-flow',
+          jobName: 'runner test',
+          mode: 'test',
+          triggerType: 'manual_test',
+          source: { kind: 'node', nodeKey: 'alert', title: '发送告警', typeCode: 'r.alerttest' },
+        },
+      })
+      expect(c.alertCalls[0]!.info.outcome).toBeUndefined()
+
+      const failing = draft({
+        graph: {
+          nodes: [{ nodeKey: 'bad', typeCode: 'r.fail', config: {} }],
+          edges: [],
+          hooks: [{ event: 'on_failure', typeCode: 'r.alerttest', title: '发送失败告警', config: { label: 'hook' } }],
+        },
+      })
+      storeJob(c, 'alert-hook', failing)
+      const testRun = await c.runner.startRun({ jobCode: 'alert-hook', mode: 'test', triggerType: 'manual_test' })
+      expect((await waitTerminal(c, 'alert-hook', testRun.runSeq)).status).toBe('failed')
+      expect(c.alertCalls).toHaveLength(2)
+      expect(c.alertCalls[1]).toMatchObject({
+        mode: 'test',
+        label: 'hook',
+        info: {
+          jobCode: 'alert-hook',
+          mode: 'test',
+          triggerType: 'manual_test',
+          source: { kind: 'hook', event: 'on_failure', title: '发送失败告警', typeCode: 'r.alerttest' },
+          outcome: { status: 'failed', failedNodes: [{ nodeKey: 'bad', title: 'Fail' }] },
+        },
+      })
+      const realRun = await c.runner.startRun({ jobCode: 'alert-hook', mode: 'real', triggerType: 'manual_real' })
+      expect((await waitTerminal(c, 'alert-hook', realRun.runSeq)).status).toBe('failed')
+      expect(c.alertCalls).toHaveLength(3)
+      expect(c.alertCalls[2]).toMatchObject({
+        mode: 'real',
+        label: 'hook',
+        info: {
+          triggerType: 'manual_real',
+          outcome: { status: 'failed', failedNodes: [{ nodeKey: 'bad', title: 'Fail' }] },
+        },
+      })
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('enforces flow scope at execution time for a hook-only node', async () => {
+    const c = setup()
+    try {
+      c.nodes.register(
+        {
+          code: 'r.hookonly',
+          category: 'unit',
+          displayName: 'Hook only',
+          configSchema: { type: 'object' },
+          sideEffects: false,
+          scopes: ['hook'],
+          execute: () => ({ ok: true }),
+        },
+        { plugin: { name: PROVIDER, version: '1.0.0' } },
+      )
+      storeJob(c, 'scope-runtime', draft({ graph: { nodes: [{ nodeKey: 'h', typeCode: 'r.hookonly', config: {} }], edges: [], hooks: [] } }))
+      const s = await c.runner.startRun({ jobCode: 'scope-runtime', mode: 'real', triggerType: 'manual_real' })
+      const run = await waitTerminal(c, 'scope-runtime', s.runSeq)
+      expect(run.status).toBe('failed')
+      expect(run.error).toContain('not allowed in the flow')
     } finally {
       c.dispose()
     }

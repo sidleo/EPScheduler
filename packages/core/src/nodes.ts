@@ -3,6 +3,7 @@ import type {
   NodeRegistryListener,
   NodeRegistryService,
   NodeRegistrationOptions,
+  NodeScope,
   NodeTypeInfo,
 } from '@epscheduler/sdk'
 
@@ -17,6 +18,25 @@ interface RegisteredNode {
   provider: NodeProvider | null
   available: boolean
   error: string | null
+  scopes: NodeScope[]
+  runInTestMode: boolean
+}
+
+const DEFAULT_SCOPES: readonly NodeScope[] = ['flow', 'hook']
+
+function normalizeScopes(code: string, raw: unknown): NodeScope[] {
+  if (raw === undefined) return [...DEFAULT_SCOPES]
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`Node "${code}" scopes must be a non-empty array of "flow" and/or "hook"`)
+  }
+  const scopes: NodeScope[] = []
+  for (const value of raw) {
+    if (value !== 'flow' && value !== 'hook') {
+      throw new Error(`Node "${code}" has invalid scope: ${String(value)}`)
+    }
+    if (!scopes.includes(value)) scopes.push(value)
+  }
+  return scopes
 }
 
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -44,7 +64,17 @@ export class NodeRegistry implements NodeRegistryService {
     if (typeof definition.execute !== 'function' && typeof definition.dryRun !== 'function') {
       error = 'Node definition has no execute() function'
     }
-    const entry: RegisteredNode = { definition, provider, available: error === null, error }
+    if (definition.runInTestMode !== undefined && typeof definition.runInTestMode !== 'boolean') {
+      throw new Error(`Node "${definition.code}" runInTestMode must be a boolean`)
+    }
+    const entry: RegisteredNode = {
+      definition,
+      provider,
+      available: error === null,
+      error,
+      scopes: normalizeScopes(definition.code, definition.scopes),
+      runInTestMode: definition.runInTestMode === true,
+    }
     this.entries.set(definition.code, entry)
     this.notify(definition.code)
     let disposed = false
@@ -160,6 +190,8 @@ export class NodeRegistry implements NodeRegistryService {
       outputs,
       docs: typeof def.docs === 'string' ? def.docs : '',
       sideEffects: Boolean(def.sideEffects),
+      scopes: entry.scopes,
+      runInTestMode: entry.runInTestMode,
       available: entry.available,
       error: entry.error,
       plugin: entry.provider ? { name: entry.provider.name, version: entry.provider.version } : null,

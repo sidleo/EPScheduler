@@ -30,6 +30,63 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v)
 }
 
+function defaultManualSchedule(): ScheduleSpec {
+  return { kind: 'manual', timezone: DEFAULT_TIMEZONE }
+}
+
+/** Parse one schedule object; `prefix` is `schedule` for legacy input or `schedules[i]` for the list form. */
+function parseScheduleInput(
+  s: Record<string, unknown>,
+  prefix: string,
+  err: (field: string, message: string) => void,
+): ScheduleSpec {
+  const timezone = s.timezone === undefined ? DEFAULT_TIMEZONE : s.timezone
+  if (typeof timezone !== 'string' || timezone.trim() === '') err(`${prefix}.timezone`, 'timezone must be a non-empty string')
+  const tz = typeof timezone === 'string' && timezone.trim() !== '' ? timezone : DEFAULT_TIMEZONE
+  const kind = s.kind
+  if (kind === 'manual') {
+    return { kind: 'manual', timezone: tz }
+  }
+  if (kind === 'cron') {
+    const cron = typeof s.cron === 'string' ? s.cron : ''
+    if (typeof s.cron !== 'string' || s.cron.trim() === '') err(`${prefix}.cron`, 'cron expression is required')
+    let misfireGraceSeconds = 86340
+    if (s.misfireGraceSeconds !== undefined) {
+      if (!isFiniteNumber(s.misfireGraceSeconds)) err(`${prefix}.misfireGraceSeconds`, 'misfireGraceSeconds must be a number')
+      else misfireGraceSeconds = s.misfireGraceSeconds
+    }
+    let coalesce = true
+    if (s.coalesce !== undefined) {
+      if (typeof s.coalesce !== 'boolean') err(`${prefix}.coalesce`, 'coalesce must be a boolean')
+      else coalesce = s.coalesce
+    }
+    return { kind: 'cron', cron, timezone: tz, misfireGraceSeconds, coalesce }
+  }
+  if (kind === 'interval') {
+    let intervalSeconds = 0
+    if (!isFiniteNumber(s.intervalSeconds)) err(`${prefix}.intervalSeconds`, 'intervalSeconds must be a number')
+    else intervalSeconds = s.intervalSeconds
+    let misfireGraceSeconds = 86340
+    if (s.misfireGraceSeconds !== undefined) {
+      if (!isFiniteNumber(s.misfireGraceSeconds)) err(`${prefix}.misfireGraceSeconds`, 'misfireGraceSeconds must be a number')
+      else misfireGraceSeconds = s.misfireGraceSeconds
+    }
+    let coalesce = true
+    if (s.coalesce !== undefined) {
+      if (typeof s.coalesce !== 'boolean') err(`${prefix}.coalesce`, 'coalesce must be a boolean')
+      else coalesce = s.coalesce
+    }
+    return { kind: 'interval', intervalSeconds, timezone: tz, misfireGraceSeconds, coalesce }
+  }
+  if (kind === 'date') {
+    const runDate = typeof s.runDate === 'string' ? s.runDate : ''
+    if (typeof s.runDate !== 'string' || s.runDate.trim() === '') err(`${prefix}.runDate`, 'runDate is required')
+    return { kind: 'date', runDate, timezone: tz }
+  }
+  err(`${prefix}.kind`, 'schedule.kind must be one of manual, cron, interval, date')
+  return { kind: 'manual', timezone: tz }
+}
+
 /**
  * Normalize a JobDraft: fill defaults for missing optional fields, drop unknown
  * fields and validate structural types. Graph semantics (schedule syntax, node
@@ -67,57 +124,35 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
     owner = opts.ownerFallback ?? ''
   } else owner = src.owner
 
-  // --- schedule ------------------------------------------------------------
-  let schedule: ScheduleSpec = { kind: 'manual', timezone: DEFAULT_TIMEZONE }
-  if (src.schedule === undefined) {
-    // Old drafts/revisions may predate the schedule field: default to manual instead of failing.
-  } else if (!isPlainObject(src.schedule)) {
-    err('schedule', 'schedule must be an object')
-  } else {
-    const s = src.schedule
-    const timezone = s.timezone === undefined ? DEFAULT_TIMEZONE : s.timezone
-    if (typeof timezone !== 'string' || timezone.trim() === '') err('schedule.timezone', 'timezone must be a non-empty string')
-    const tz = typeof timezone === 'string' && timezone.trim() !== '' ? timezone : DEFAULT_TIMEZONE
-    const kind = s.kind
-    if (kind === 'manual') {
-      schedule = { kind: 'manual', timezone: tz }
-    } else if (kind === 'cron') {
-      const cron = typeof s.cron === 'string' ? s.cron : ''
-      if (typeof s.cron !== 'string' || s.cron.trim() === '') err('schedule.cron', 'cron expression is required')
-      let misfireGraceSeconds = 86340
-      if (s.misfireGraceSeconds !== undefined) {
-        if (!isFiniteNumber(s.misfireGraceSeconds)) err('schedule.misfireGraceSeconds', 'misfireGraceSeconds must be a number')
-        else misfireGraceSeconds = s.misfireGraceSeconds
-      }
-      let coalesce = true
-      if (s.coalesce !== undefined) {
-        if (typeof s.coalesce !== 'boolean') err('schedule.coalesce', 'coalesce must be a boolean')
-        else coalesce = s.coalesce
-      }
-      schedule = { kind: 'cron', cron, timezone: tz, misfireGraceSeconds, coalesce }
-    } else if (kind === 'interval') {
-      let intervalSeconds = 0
-      if (!isFiniteNumber(s.intervalSeconds)) err('schedule.intervalSeconds', 'intervalSeconds must be a number')
-      else intervalSeconds = s.intervalSeconds
-      let misfireGraceSeconds = 86340
-      if (s.misfireGraceSeconds !== undefined) {
-        if (!isFiniteNumber(s.misfireGraceSeconds)) err('schedule.misfireGraceSeconds', 'misfireGraceSeconds must be a number')
-        else misfireGraceSeconds = s.misfireGraceSeconds
-      }
-      let coalesce = true
-      if (s.coalesce !== undefined) {
-        if (typeof s.coalesce !== 'boolean') err('schedule.coalesce', 'coalesce must be a boolean')
-        else coalesce = s.coalesce
-      }
-      schedule = { kind: 'interval', intervalSeconds, timezone: tz, misfireGraceSeconds, coalesce }
-    } else if (kind === 'date') {
-      const runDate = typeof s.runDate === 'string' ? s.runDate : ''
-      if (typeof s.runDate !== 'string' || s.runDate.trim() === '') err('schedule.runDate', 'runDate is required')
-      schedule = { kind: 'date', runDate, timezone: tz }
+  // --- schedules -----------------------------------------------------------
+  // Canonical drafts always carry `schedules` (non-empty) and `schedule` mirroring its first entry.
+  // Legacy drafts/revisions only have `schedule`; `schedules` wins when both are present.
+  let schedules: ScheduleSpec[] = []
+  if (src.schedules !== undefined) {
+    if (!Array.isArray(src.schedules)) {
+      err('schedules', 'schedules must be an array')
+    } else if (src.schedules.length === 0) {
+      err('schedules', 'schedules must contain at least one schedule')
     } else {
-      err('schedule.kind', 'schedule.kind must be one of manual, cron, interval, date')
+      src.schedules.forEach((raw, index) => {
+        if (!isPlainObject(raw)) {
+          err(`schedules[${index}]`, 'schedule must be an object')
+          schedules.push(defaultManualSchedule())
+        } else {
+          schedules.push(parseScheduleInput(raw, `schedules[${index}]`, err))
+        }
+      })
+    }
+  } else if (src.schedule !== undefined) {
+    // Old drafts/revisions may predate the schedules field: accept the single legacy schedule.
+    if (!isPlainObject(src.schedule)) {
+      err('schedule', 'schedule must be an object')
+    } else {
+      schedules.push(parseScheduleInput(src.schedule, 'schedule', err))
     }
   }
+  if (schedules.length === 0) schedules = [defaultManualSchedule()]
+  const schedule = schedules[0]!
 
   // --- concurrency ---------------------------------------------------------
   let concurrency: ConcurrencySpec = { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 }
@@ -323,6 +358,7 @@ export function sanitizeDraft(input: unknown, opts: SanitizeOptions = {}): Sanit
       tags,
       owner,
       schedule,
+      schedules,
       concurrency,
       defaultParams,
       variableDefs,

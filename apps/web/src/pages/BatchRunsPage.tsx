@@ -150,9 +150,10 @@ export function BatchRunsPage() {
       setJobCode(code)
       const job = jobs.find((item) => item.code === code)
       if (job) {
-        const inferred = inferSlotsFromSchedule(job.schedule)
+        const schedule = (job.schedules ?? []).find((item) => item.kind === 'cron') ?? job.schedule
+        const inferred = inferSlotsFromSchedule(schedule)
         setSlots(inferred)
-        setSlotsHint(describeScheduleSlots(job.schedule))
+        setSlotsHint(describeScheduleSlots(schedule))
       } else {
         setSlots([])
         setSlotsHint('请先选择作业以推断默认档位。')

@@ -53,6 +53,7 @@ CREATE TABLE jobs (
   enabled INTEGER NOT NULL DEFAULT 0,
   webhook_token_hash TEXT UNIQUE,
   next_run_at TEXT,
+  schedule_states_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -219,6 +220,20 @@ export function ensureJobResourceColumns(db: DatabaseSync): void {
 }
 
 /**
+ * Idempotent per-schedule state for multi-schedule jobs: JSON array parallel to
+ * `JobDraft.schedules`, each `{nextRunAt}`. `jobs.next_run_at` remains the earliest pending
+ * occurrence across all schedules.
+ */
+export function ensureScheduleStateColumns(db: DatabaseSync): void {
+  const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").get()
+  if (!table) return
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>).map((c) => String(c.name)),
+  )
+  if (!columns.has('schedule_states_json')) db.exec('ALTER TABLE jobs ADD COLUMN schedule_states_json TEXT')
+}
+
+/**
  * Idempotent ALTER for subjob parent provenance on `runs`. Applied on every open (outside the
  * versioned migration list) so existing databases and legacy fixtures gain the nullable columns
  * without rewriting rows; old runs keep NULL parents. Each column/index is added only if missing.
@@ -327,6 +342,7 @@ export function runMigrations(db: DatabaseSync): void {
   ensureRunParentColumns(db)
   ensureRunProvenanceColumns(db)
   ensureJobResourceColumns(db)
+  ensureScheduleStateColumns(db)
   ensureBackfillTables(db)
 }
 

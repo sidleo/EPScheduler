@@ -96,7 +96,10 @@ export interface JobDraft {
   group: string
   tags: string[]
   owner: string
+  /** Legacy single-schedule alias: always mirrors `schedules[0]` in canonical drafts; ignored on input when `schedules` is present. */
   schedule: ScheduleSpec
+  /** All schedules for the job. Multiple schedules share `defaultParams`; identical trigger instants fire once. */
+  schedules: ScheduleSpec[]
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
   /** Optional job-level variable metadata describing entries in defaultParams / runtime params. */
@@ -139,7 +142,10 @@ export interface JobSummary {
   tags: string[]
   owner: string
   enabled: boolean
+  /** Legacy single-schedule alias: always mirrors `schedules[0]`. */
   schedule: ScheduleSpec
+  /** All schedules for the job. */
+  schedules: ScheduleSpec[]
   revisionNo: number | null
   revisionDirty: boolean
   nextRunAt: string | null
@@ -205,6 +211,9 @@ export type NodeStatus =
   | 'cancelled'
 
 export type RunMode = 'test' | 'real'
+
+/** Where a node type may be placed. Omitted scopes on a node definition default to both for compatibility. */
+export type NodeScope = 'flow' | 'hook'
 
 export type RunTriggerType =
   | 'manual_test'
@@ -353,6 +362,10 @@ export interface NodeTypeInfo {
   outputs: string[]
   docs: string
   sideEffects: boolean
+  /** Placement scopes allowed for this node type. */
+  scopes: NodeScope[]
+  /** Whether test-mode runs execute this node for real instead of dry-run/skip. */
+  runInTestMode: boolean
   available: boolean
   error: string | null
   plugin: { name: string; version: string } | null

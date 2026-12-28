@@ -39,6 +39,8 @@ describe('uniqueNodeKey / createNodeFromType', () => {
       outputs: [],
       docs: '',
       sideEffects: false,
+      scopes: ['flow', 'hook'],
+      runInTestMode: false,
       available: true,
       error: null,
       plugin: null,

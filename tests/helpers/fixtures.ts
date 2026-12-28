@@ -50,6 +50,8 @@ export interface JobDraft {
   tags: string[]
   owner: string
   schedule: ScheduleSpec
+  /** Optional multi-schedule form; when present the server accepts it as authoritative. */
+  schedules?: ScheduleSpec[]
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
   retryNum: number

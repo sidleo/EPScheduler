@@ -108,6 +108,23 @@ type ScheduleSpec =
 不启用作业也不设置 `nextRunAt`。调度器以事务方式认领每个到期的 cron 发生，以
 `triggerType: "cron"` 启动真实运行、推进 `nextRunAt`，并防止同一发生的重复触发。
 
+一个作业可在非空的 `schedules` 数组中定义多组排期。`schedule` 是旧的单排期兼容别名：
+输入时仅当缺少 `schedules` 才使用；规范化后的草稿与响应始终同时包含两者，且 `schedule`
+始终等于 `schedules[0]`。只含 `schedule` 的旧草稿与旧修订会归一化为
+`schedules: [schedule]`，因此新增该字段不会让已发布修订变为 dirty。新建作业默认包含一条
+`manual` 排期。同一作业的多组排期共用 `defaultParams` 及其他作业级配置，不支持按排期覆盖
+参数（规范化会丢弃排期对象中的未知字段）。`manual` 排期不能与其他排期组合
+（`manual_schedule_combination`），多组排期必须使用同一时区
+（`schedule_timezone_mismatch`）；允许重复的相同排期。`nextRunAt` 是所有排期中最早的下一
+次触发时刻。
+
+调度器在内部为每组排期维护下一次触发（`jobs.schedule_states_json`，仅通过调度行为体现）。
+当多个排期落在完全相同的时刻时，事务认领会把它们一起推进，并为该时刻只启动一次真实运行
+（去重触发）。同一时刻合并的多组排期若补跑配置不同，只要任一到点排期可触发（在宽限窗口
+内或 coalesce）就触发一次，全部到点排期都跳过时才跳过。`schedule.fire` 与
+`schedule.skipped` 审计的 details 带 `scheduleIndexes`。多组排期校验的 issue `field` 为
+`schedules[i].<field>`；单排期作业保留原有字段名（`cron`、`timezone` 等）。
+
 v1 不提供自定义 `ScheduleProvider` SPI：`ScheduleSpec` 固定为上文的四种内置 kind（`manual`、`cron`、`interval`、`date`）；新增 kind 需要修改内置 scheduler 与 schema。
 
 ```ts
@@ -160,7 +177,10 @@ interface JobDraft {
   group: string
   tags: string[]
   owner: string
+  /** 旧的单排期兼容别名；规范化后的草稿中始终等于 `schedules[0]`，输入时若提供了 `schedules` 则忽略它。 */
   schedule: ScheduleSpec
+  /** 作业的全部排期（非空）。多组排期共用 `defaultParams`；相同触发时刻只运行一次。 */
+  schedules: ScheduleSpec[]
   concurrency: ConcurrencySpec
   defaultParams: Record<string, unknown>
   /** 可选的作业级变量元数据；值仍保存在 defaultParams / 运行参数中。 */
@@ -179,7 +199,10 @@ interface JobSummary {
   tags: string[]
   owner: string
   enabled: boolean
+  /** 旧的单排期兼容别名；始终等于 `schedules[0]`。 */
   schedule: ScheduleSpec
+  /** 作业的全部排期。 */
+  schedules: ScheduleSpec[]
   revisionNo: number | null
   revisionDirty: boolean
   nextRunAt: string | null
@@ -231,7 +254,7 @@ interface Issue {
 端点：
 
 - `GET /api/jobs?page=1&size=20&search=&group=&enabled=` → `{items: JobSummary[], total, page, size}`。
-- `POST /api/jobs` 请求体 `{code, name, description?, group?}` → `JobDetail`。新作业初始为禁用状态，带空图与 manual 调度。
+- `POST /api/jobs` 请求体 `{code, name, description?, group?}` → `JobDetail`。新作业初始为禁用状态，带空图与一条 manual 排期。
 - `GET /api/jobs/:code` → `JobDetail`。
 - `PUT /api/jobs/:code` 请求体 `JobDraft` → `JobDetail`（仅保存草稿）。
 - `DELETE /api/jobs/:code` → 204。已启用的作业必须先禁用；还要求没有活动运行；删除 DB 行前先归档作业草稿/修订资源（审计 `job.resource.archive` 与 `job.delete`）。
@@ -339,7 +362,7 @@ type RerunScope = "node" | "downstream"
 
 运行规则：
 
-- `mode: "test"` 始终执行当前草稿，不要求已发布修订。其 `revisionNo` 为 `null`；除节点自身测试通道语义外，它绝不会触发带有外部副作用的作业级成功/失败 hooks。
+- `mode: "test"` 始终执行当前草稿，不要求已发布修订。其 `revisionNo` 为 `null`；只有声明 `runInTestMode: true` 的钩子节点会在测试运行中执行，并走真实 `execute`（而非 dry-run/跳过），普通节点仍沿用测试通道语义。用户取消或服务关闭会中止钩子且不触发它们。
 - `mode: "real"`、cron、webhook 与批量运行项执行最新已发布修订。不存在修订时返回 409 `revision_missing`，当前草稿与修订不一致时返回 409 `revision_dirty`。
 - 启动前，修订实际使用的每个提供方（节点与 hooks）都必须匹配其固定的 version/SHA-256。否则启动返回 409 `plugin_version_mismatch` 或 `plugin_unavailable`；已安装但未使用的插件不受影响。
 - real 运行还会检查记录的 `hostVersion` 主版本。不同的主版本会以 `host_version_mismatch` 拒绝；minor/patch 差异允许，仅为可追溯性记录。
@@ -484,6 +507,12 @@ interface BackfillRecord {
 
 告警由内置 `@epscheduler/plugin-alerts` 插件提供（id `alerts`，requires 无，`canDisable: true`，config `dataDir`）：提供 `ctx.alerts`（`AlertsService`）与 `/api/alerts*` 路由（插件停用期间 404；`GET` 使用 `read`，`POST` 确认使用 `run`）。默认 provider `watchdogFile` 读取外部 watchdog 状态文件；API 绝不写入或修改该状态文件。状态文件解析顺序：非空 `EPS_WATCHDOG_STATE_FILE`，否则 `<dataDir>/../watchdog/state.json`（`dataDir` 为配置的服务数据目录，否则依次回退 `EPS_DATA_DIR` 或 `./data`）。默认确认记录位于同目录 `acks.json`，首次确认时创建。
 
+同一内置插件还注册节点 `alerts.notify`（「告警」，版本 `1.0.0`，`sideEffects: true`，`scopes: ["flow","hook"]`，`runInTestMode: true`）。它是固定文案的多渠道告警节点：唯一配置为 `channels`，包含 1–20 个 `{type: "feishu_group"|"feishu_user"|"webhook", target}`。飞书群填 `chat_id`（`oc_...`），飞书个人填邮箱或 `open_id`（`ou_...`），Webhook 填 http(s) URL；不提供正文、卡片、模板、请求头或密钥字段。目标由每个任务自行填写，没有集中渠道目录。
+
+飞书渠道使用 `EPS_FEISHU_APP_ID`、`EPS_FEISHU_APP_SECRET` 与可选的 `EPS_FEISHU_BASE_URL`；每次执行获取 tenant token，调用 `POST /open-apis/im/v1/messages`，`receive_id_type` 为 `chat_id`、`email` 或 `open_id`，发送固定 `text` 消息。Webhook 渠道接收固定 JSON 载荷（`schemaVersion: 1`、`event: "epscheduler.alert"`、`text`、`job`、`run`、`source`、`outcome`）。完整固定文案与 Webhook 载荷由节点 `docs` 字段说明。设置 `EPS_PUBLIC_WEB_URL` 时，文案包含 `[查看运行详情](<base>/runs/<jobCode>/<runSeq>)`，Webhook 的 `run.url` 为该地址；未设置时省略链接行且 `run.url` 为 null。
+
+所有选中渠道都会被尝试，单个失败不影响其他渠道。节点输出 `{ok, sent, failed, results}`，`results[].index` 从 0 开始。部分失败时正常返回且 `ok: false`；全部失败时抛出聚合错误。节点随 alerts 插件原子注册（提供方钉住 `@epscheduler/plugin-alerts@1.0.0`），使用标准节点/Hook 上下文及下文的 `runInfo`。
+
 服务是 provider 注册表：`ctx.alerts.registerProvider(provider)` 接受 `{id, label?, read(), ack?(key, by)}`，返回幂等 disposer；参数非法返回 400 `invalid_request`，重复 id 返回 409 `alert_provider_conflict`；provider 的 `read` 可为异步。`read({provider?})` 聚合全部已注册 provider（或按 id 查询单个）；`ack(key, by, {provider?})` 把确认路由到匹配 provider（见下）。
 
 ```ts
@@ -555,11 +584,16 @@ interface NodeTypeInfo {
   outputs: string[]
   docs: string
   sideEffects: boolean
+  scopes: ("flow" | "hook")[]
+  runInTestMode: boolean
   available: boolean
   error: string | null
   plugin: { name: string; version: string } | null
 }
 ```
+
+`scopes` 声明节点可用的位置：正常流程节点需要 `"flow"`，钩子需要 `"hook"`。不匹配时校验以 `node_scope_invalid` / `hook_scope_invalid` 拒绝，Runner 执行时也做相同检查。定义省略 `scopes` 时默认两者都允许，以兼容既有插件。
+`runInTestMode: true` 表示测试运行会真实执行该节点（含作为钩子）；普通有副作用节点仍使用 dry-run/跳过语义。
 
 节点 `configSchema` 可以携带不参与校验的 Web 表单提示：`x-hidden: true` 保留旧
 字段的存储但不渲染（服务端校验错误仍会显示）；`x-widget: "remote-select"` 配合
@@ -581,7 +615,7 @@ JSON Schema 校验。节点校验与执行上下文接收 `userId`（校验与�
 
 `GET /api/plugins` 要求 `read`（任意活跃会话可读；匿名请求返回 401）。其余插件管理端点都要求 `admin`。
 
-- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。内置清单定义 11 个条目，`general` 在启动时动态加载并追加为第 12 个内置插件，因此默认 12 个内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-backfill`（order 45、`canDisable: true`，requires `jobs`、`runs`，组件 `web:batch-runs`+`api:backfill`）、`@epscheduler/plugin-alerts`（order 47、`canDisable: true`，requires `[]`，组件 `web:alerts`+`api:alerts`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）、`@epscheduler/plugin-settings`（order 75、`canDisable: false`，metadata-only，组件 `web:settings`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`，仅 `api:users`/`api:audits`，无 `web:system`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
+- `GET /api/plugins` → `{items: PluginInfo[]}`。列表先是按 `order` 升序排列的内存态内置插件（默认 1000；相同 order 按注册顺序），再是按包名排序的已安装外部插件。内置条目具有 `builtin: true`、`source: null`、`activeVersion: version` 与 `installedVersions: [version]`，不写入 `plugins` 表或 `plugin_versions`。内置清单定义 11 个条目，`general` 在启动时动态加载并追加为第 12 个内置插件，因此默认 12 个内置插件依次为 `@epscheduler/plugin-general`（order 0、`canDisable: false`、13 个 `general.*` 节点）、`@epscheduler/plugin-nodes`（order 10、`canDisable: false`）、`@epscheduler/plugin-assets`（order 20、`canDisable: true`）、`@epscheduler/plugin-jobs`（order 30、`canDisable: true`，requires `nodes`、`assets`）、`@epscheduler/plugin-runs`（order 40、`canDisable: true`，requires `nodes`、`assets`、`jobs`）、`@epscheduler/plugin-backfill`（order 45、`canDisable: true`，requires `jobs`、`runs`，组件 `web:batch-runs`+`api:backfill`）、`@epscheduler/plugin-alerts`（order 47、`canDisable: true`，requires `[]`，组件 `node:alerts.notify`+`web:alerts`+`api:alerts`）、`@epscheduler/plugin-scheduler`（order 50、`canDisable: true`，requires `jobs`、`runs`）、`@epscheduler/plugin-catalog`（order 60、`canDisable: true`，requires `nodes`）、`@epscheduler/plugin-plugins`（order 70、`canDisable: false`）、`@epscheduler/plugin-settings`（order 75、`canDisable: false`，metadata-only，组件 `web:settings`）与 `@epscheduler/plugin-admin`（order 80、`canDisable: true`，仅 `api:users`/`api:audits`，无 `web:system`）。每个条目包含 `requires: string[]`（外部插件暴露可选的 manifest `epscheduler.requires`，默认 `[]`）与 `components: PluginComponentInfo[]`（见[插件组件](#插件组件)）；每个条目共 17 个字段。可停用内置插件的启停状态持久化到 `builtin_plugin_state`，重启后恢复。
 - `POST /api/plugins/resolve` 请求体 `{url, ref?}` → `PluginResolveResult`：`{release: {tag, commit, url}, plugins: PluginCandidate[]}`。`release.commit` 是作为 `expected.commit` 使用的权威完整 commit。
 - `POST /api/plugins/install` 请求体 `{url, ref?, package, confirm: true, expected: {commit, sha256}}` → `PluginInfo`。`expected` 将安装绑定到 resolve 展示的精确发布与 tarball；发布、commit、摘要或清单发生变化都会被拒绝。若安装会激活该包，激活后校验插件级 `requires` 与启用组件的 `requires`；失败会停用并返回 409 `plugin.dependency_unavailable`（见[插件组件](#插件组件)）。`install-bundle` 与 `install-upload` 使用相同的激活路径与校验。
 - `POST /api/plugins/resolve-bundle` 请求体 `{path}` → 针对服务端本地离线 bundle 的 `PluginResolveResult`。bundle 索引中的 commit 作为 `release.commit` 上报（`tag` 为其发布序列名）。
@@ -721,7 +755,7 @@ true；`canDisable: false` 的组件只读且始终启用。每个组件固定�
 - runs：`web:runs`（「运行历史」）与 `web:run-detail`（「运行详情」）requires
   `['api:runs']`；`api:runs` 为 `[]`；
 - backfill：`web:batch-runs`（「批量运行」）requires `['api:backfill']`；`api:backfill` 为 `[]`；
-- alerts：`web:alerts`（「告警中心」）requires `['api:alerts']`；`api:alerts` 为 `[]`；
+- alerts：`node:alerts.notify`（「告警」）与 `web:alerts`（「告警中心」）requires `['api:alerts']`；`api:alerts` 为 `[]`；
 - catalog：`web:catalog`（「节点目录」）requires `['api:catalog']`；`api:catalog` 为 `[]`；
 - plugins：`web:plugins`（「插件管理」，`canDisable: false`，`requires: []`）；
 - settings：`web:settings`（「设置」，`canDisable: false`，`requires: []`）；

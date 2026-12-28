@@ -120,6 +120,7 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
     ])
     expect(byName.get(ALERTS)).toMatchObject({ builtin: true, enabled: true, status: 'active', canDisable: true, displayName: '告警中心', requires: [] })
     expect(byName.get(ALERTS).components.map((c: any) => [c.id, c.type, c.label, c.requires])).toEqual([
+      ['node:alerts.notify', 'node', '告警', ['api:alerts']],
       ['web:alerts', 'web', '告警中心', ['api:alerts']],
       ['api:alerts', 'api', 'API alerts', []],
     ])
@@ -267,8 +268,10 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
     expect((await api(admin.token, 'POST', '/api/plugins/components/enable', { name: BACKFILL, component: 'web:batch-runs' })).status).toBe(200)
     expect((await api(viewer.token, 'GET', '/api/backfills')).status).toBe(200)
 
-    // Alerts components: web:alerts requires api:alerts; gating api:alerts removes /api/alerts only.
+    // Alerts components: node:alerts.notify and web:alerts require api:alerts; gate the node, then web, then api.
     expect((await api(admin.token, 'POST', '/api/plugins/components/disable', { name: ALERTS, component: 'api:alerts' })).status).toBe(409)
+    expect((await api(admin.token, 'POST', '/api/plugins/components/disable', { name: ALERTS, component: 'node:alerts.notify' })).status).toBe(200)
+    expect((await api(admin.token, 'GET', '/api/nodetypes')).body.items.some((n: any) => n.code === 'alerts.notify')).toBe(false)
     expect((await api(admin.token, 'POST', '/api/plugins/components/disable', { name: ALERTS, component: 'web:alerts' })).status).toBe(200)
     expect((await api(admin.token, 'POST', '/api/plugins/components/disable', { name: ALERTS, component: 'api:alerts' })).status).toBe(200)
     expect((await api(admin.token, 'GET', '/api/alerts')).status).toBe(404)
@@ -276,7 +279,9 @@ describe('second wave: alert provider/API, independent backfill/alerts, settings
     expect((await api(viewer.token, 'GET', '/api/jobs')).status).toBe(200)
     expect((await api(viewer.token, 'GET', '/api/backfills')).status).toBe(200)
     expect((await api(admin.token, 'POST', '/api/plugins/components/enable', { name: ALERTS, component: 'api:alerts' })).status).toBe(200)
+    expect((await api(admin.token, 'POST', '/api/plugins/components/enable', { name: ALERTS, component: 'node:alerts.notify' })).status).toBe(200)
     expect((await api(admin.token, 'POST', '/api/plugins/components/enable', { name: ALERTS, component: 'web:alerts' })).status).toBe(200)
+    expect((await api(admin.token, 'GET', '/api/nodetypes')).body.items.some((n: any) => n.code === 'alerts.notify')).toBe(true)
     expect((await api(viewer.token, 'GET', '/api/alerts')).status).toBe(200)
 
     // Alerts plugin off removes ctx.alerts; runs/backfill still work; re-enable restores it.

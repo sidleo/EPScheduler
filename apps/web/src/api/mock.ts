@@ -68,6 +68,7 @@ import {
   validateJobResourceBundleEntries,
 } from './mockJobResources'
 import { jobResourceLogicalPath } from '../utils/jobResources'
+import { nodeScopePlacementLabel, nodeScopes, nodeSupportsScope } from '../utils/nodeScopes'
 import { extensionRolesAllowed, invalidateUiExtensionPagesCache } from '../utils/extensionPages'
 import { invalidateUiExtensionSlotsCache, sortUiExtensionSlots } from '../utils/extensionSlots'
 import { BACKFILL_MAX_DATES, BACKFILL_MAX_SLOTS, buildBackfillRunParams, isValidBackfillDate, isValidBackfillSlot, todayInTimezone } from '../utils/batchRuns'
@@ -144,6 +145,7 @@ const objectSchema = (properties: Record<string, Schema>, required: string[] = [
 })
 
 const ADMIN_PLUGIN = '@epscheduler/plugin-admin'
+const ALERTS_PLUGIN = '@epscheduler/plugin-alerts'
 const NOTIFY_PLUGIN = '@acme/eps-plugin-notify'
 const METRICS_PLUGIN = '@acme/eps-plugin-metrics'
 const EXPORT_PLUGIN = '@acme/eps-plugin-export'
@@ -163,8 +165,20 @@ const SHA_TARBALL_WAREHOUSE = '3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b
 const SHA_TARBALL_QUALITY = '4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c'
 const SHA_TARBALL_METRICS_V13 = '5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d'
 
+type MockNodeTypeSeed = Omit<NodeTypeInfo, 'scopes' | 'runInTestMode'> &
+  Partial<Pick<NodeTypeInfo, 'scopes' | 'runInTestMode'>>
+
+/** 演示节点默认声明流程与钩子均可、测试通道按副作用走预览；新增节点只需写差异。 */
+function mockNodeType(seed: MockNodeTypeSeed): NodeTypeInfo {
+  return {
+    ...seed,
+    scopes: seed.scopes ?? ['flow', 'hook'],
+    runInTestMode: seed.runInTestMode ?? false,
+  }
+}
+
 function buildNodeTypes(): NodeTypeInfo[] {
-  return [
+  const nodes: MockNodeTypeSeed[] = [
     {
       code: 'general.noop',
       category: '通用',
@@ -1025,6 +1039,71 @@ function buildNodeTypes(): NodeTypeInfo[] {
       plugin: null,
     },
     {
+      code: 'alerts.notify',
+      category: '告警',
+      displayName: '告警',
+      description: '按固定平台文案向飞书群聊、飞书个人或 Webhook 发送多通道运行告警；支持流程节点与 Hook，测试运行也会真实发送',
+      version: '1.0.0',
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        title: '告警配置',
+        required: ['channels'],
+        properties: {
+          channels: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            title: '通知渠道',
+            description: '1–20 个告警接收渠道；按配置顺序全部尝试。消息文案由平台固定生成，不提供正文、卡片、模板或密钥配置',
+            'x-help': '告警发到哪些渠道（1–20 个）；每个渠道填类型和目标，消息内容由平台固定生成。',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              title: '渠道',
+              required: ['type', 'target'],
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['feishu_group', 'feishu_user', 'webhook'],
+                  title: '渠道类型',
+                  description: 'feishu_group=飞书群聊（chat_id）；feishu_user=飞书个人（邮箱或 open_id）；webhook=HTTP(S) 回调',
+                  'x-help': '选择接收方式：飞书群聊、飞书个人或 Webhook。',
+                  'x-enum-labels': {
+                    feishu_group: '飞书群聊',
+                    feishu_user: '飞书个人',
+                    webhook: 'Webhook',
+                  },
+                },
+                target: {
+                  type: 'string',
+                  title: '接收目标',
+                  description: 'feishu_group：群 chat_id（oc_ 开头）；feishu_user：邮箱或 open_id（ou_ 开头）；webhook：http(s) URL。不要填写密钥或令牌',
+                  'x-help': '飞书群填群 chat_id（oc_...）；飞书个人填邮箱或 open_id（ou_...）；Webhook 填 http(s) 地址。',
+                  placeholder: 'oc_... / name@example.com / ou_... / https://example.com/hook',
+                },
+              },
+            },
+          },
+        },
+      },
+      outputs: ['ok', 'sent', 'failed', 'results'],
+      docs: `# 告警
+
+按平台固定文案向一个或多个渠道发送运行告警。可用于流程节点和作业级 Hook。
+
+- \`channels\`（必填）：1–20 个渠道对象，每项 \`{ type, target }\`；消息文案由平台固定生成，不提供正文、卡片、模板或密钥配置。
+- 渠道类型：\`feishu_group\`（群 chat_id）、\`feishu_user\`（邮箱或 open_id）、\`webhook\`（http/https 地址）。
+- 有副作用，但测试运行也会真实发送告警（固定文案标记「测试运行」）；启用前请确认测试渠道不会打扰无关人员。
+- 输出 \`{ ok, sent, failed, results }\`。`,
+      sideEffects: true,
+      scopes: ['flow', 'hook'],
+      runInTestMode: true,
+      available: true,
+      error: null,
+      plugin: { name: ALERTS_PLUGIN, version: '1.0.0' },
+    },
+    {
       code: 'general.webhook_notify',
       category: '通知',
       displayName: 'Webhook 通知',
@@ -1207,6 +1286,7 @@ function buildNodeTypes(): NodeTypeInfo[] {
       plugin: { name: WAREHOUSE_PLUGIN, version: '0.9.0' },
     },
   ]
+  return nodes.map(mockNodeType)
 }
 
 /* ------------------------------- 状态与种子 ------------------------------- */
@@ -1354,13 +1434,18 @@ function baseSchedule(kind: ScheduleSpec['kind'] = 'manual'): ScheduleSpec {
 }
 
 function baseDraft(partial: Partial<JobDraft> & { name: string }): JobDraft {
+  const schedules =
+    partial.schedules && partial.schedules.length > 0
+      ? partial.schedules
+      : [partial.schedule ?? baseSchedule('manual')]
   return {
     name: partial.name,
     description: partial.description ?? '',
     group: partial.group ?? '',
     tags: partial.tags ?? [],
     owner: partial.owner ?? 'admin',
-    schedule: partial.schedule ?? baseSchedule('manual'),
+    schedule: schedules[0]!,
+    schedules,
     concurrency: partial.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams: partial.defaultParams ?? {},
     variableDefs: normalizeJobVariableDefs(partial.variableDefs),
@@ -2016,9 +2101,10 @@ function seedPluginsAndNodes(state: MockState): void {
     {
       name: '@epscheduler/plugin-alerts',
       displayName: '告警中心',
-      description: '聚合告警源、告警确认与数据新鲜度',
+      description: '多渠道告警节点、告警源聚合、确认与数据新鲜度',
       canDisable: true,
       requires: [],
+      nodes: [{ code: 'alerts.notify', displayName: '告警' }],
     },
     {
       name: '@epscheduler/plugin-scheduler',
@@ -2094,6 +2180,7 @@ function seedPluginsAndNodes(state: MockState): void {
       { id: 'api:backfill', type: 'api', label: 'API backfill', enabled: true, canDisable: true, requires: [] },
     ],
     alerts: [
+      { id: 'node:alerts.notify', type: 'node', label: '告警', enabled: true, canDisable: true, requires: ['api:alerts'] },
       { id: 'web:alerts', type: 'web', label: '告警中心', enabled: true, canDisable: true, requires: ['api:alerts'] },
       { id: 'api:alerts', type: 'api', label: 'API alerts', enabled: true, canDisable: true, requires: [] },
     ],
@@ -2638,6 +2725,22 @@ function computeNextRunAt(schedule: ScheduleSpec): string | null {
   }
 }
 
+function computeNextRunAtForSchedules(schedules: ScheduleSpec[]): string | null {
+  let best: number | null = null
+  for (const schedule of schedules) {
+    const next = computeNextRunAt(schedule)
+    if (!next) continue
+    const ms = Date.parse(next)
+    if (Number.isFinite(ms) && (best === null || ms < best)) best = ms
+  }
+  return best === null ? null : iso(best)
+}
+
+function jobTimezone(draft: JobDraft): string {
+  const tz = draft.schedules?.[0]?.timezone ?? draft.schedule?.timezone
+  return typeof tz === 'string' && tz.trim() ? tz : 'Asia/Shanghai'
+}
+
 function latestRevision(job: MockJobRecord): JobRevision | null {
   if (job.revisions.length === 0) return null
   return job.revisions[job.revisions.length - 1]
@@ -2733,6 +2836,7 @@ function jobSummary(state: MockState, job: MockJobRecord): JobSummary {
   const rev = latestRevision(job)
   const runs = state.runs.filter((r) => r.jobCode === job.code)
   const last = runs.length > 0 ? runs.reduce((a, b) => (b.runSeq > a.runSeq ? b : a)) : null
+  const schedules = clone(job.draft.schedules ?? [job.draft.schedule])
   return {
     code: job.code,
     name: job.draft.name,
@@ -2741,10 +2845,11 @@ function jobSummary(state: MockState, job: MockJobRecord): JobSummary {
     tags: [...job.draft.tags],
     owner: job.draft.owner,
     enabled: job.enabled,
-    schedule: clone(job.draft.schedule),
+    schedule: schedules[0]!,
+    schedules,
     revisionNo: rev?.revNo ?? null,
     revisionDirty: isDirty(job),
-    nextRunAt: job.enabled ? computeNextRunAt(job.draft.schedule) : null,
+    nextRunAt: job.enabled ? computeNextRunAtForSchedules(schedules) : null,
     lastRun: last
       ? {
           runSeq: last.runSeq,
@@ -3071,6 +3176,17 @@ function validateDraft(state: MockState, draft: JobDraft): Issue[] {
     if (!type.available) {
       issues.push({ level: 'error', code: 'node_type_unavailable', message: `节点类型「${type.displayName}」当前不可用：${type.error ?? '插件不可用'}`, nodeKey: key, field: 'typeCode', scope: 'node' })
     }
+    if (!nodeSupportsScope(type, 'flow')) {
+      issues.push({
+        level: 'error',
+        code: 'node_scope_invalid',
+        message: `节点类型「${type.displayName}」不能放在流程中（允许的位置：${nodeScopePlacementLabel(nodeScopes(type))}）`,
+        nodeKey: key,
+        field: 'typeCode',
+        scope: 'node',
+      })
+      continue
+    }
     const config = node.config && typeof node.config === 'object' ? node.config : {}
     const required = getRequiredFields(type.configSchema)
     for (const [propKey, prop] of getSchemaProperties(type.configSchema)) {
@@ -3139,30 +3255,58 @@ function validateDraft(state: MockState, draft: JobDraft): Issue[] {
     }
   }
   // 调度
-  const schedule = draft.schedule
-  if (!schedule || !schedule.kind) {
+  const schedules =
+    Array.isArray(draft.schedules) && draft.schedules.length > 0
+      ? draft.schedules
+      : draft.schedule
+        ? [draft.schedule]
+        : []
+  if (schedules.length === 0) {
     issues.push({ level: 'error', code: 'schedule_missing', message: '缺少调度配置', field: 'schedule', scope: 'schedule' })
   } else {
-    if (!schedule.timezone || !schedule.timezone.trim()) {
-      issues.push({ level: 'error', code: 'schedule_timezone_required', message: '时区不能为空，例如 Asia/Shanghai', field: 'schedule.timezone', scope: 'schedule' })
-    }
-    if (schedule.kind === 'cron') {
-      const parts = (schedule.cron ?? '').trim().split(/\s+/).filter(Boolean)
-      if (parts.length !== 5) {
-        issues.push({ level: 'error', code: 'schedule_cron_invalid', message: '定时规则需要 5 段（分 时 日 月 周），例如 0 8 * * *', field: 'schedule.cron', scope: 'schedule' })
+    const multi = schedules.length > 1
+    const timezone = schedules[0]?.timezone ?? ''
+    schedules.forEach((schedule, index) => {
+      const prefix = multi ? `schedules[${index}].` : 'schedule.'
+      if (multi && schedule.kind === 'manual') {
+        issues.push({
+          level: 'error',
+          code: 'schedule_manual_combined',
+          message: '手动运行不能与其他排期组合',
+          field: `schedules[${index}].kind`,
+          scope: 'schedule',
+        })
       }
-      if (typeof schedule.misfireGraceSeconds !== 'number' || schedule.misfireGraceSeconds < 0) {
-        issues.push({ level: 'error', code: 'schedule_misfire_invalid', message: '错过触发宽限秒数不能小于 0', field: 'schedule.misfireGraceSeconds', scope: 'schedule' })
+      if (multi && schedule.timezone !== timezone) {
+        issues.push({
+          level: 'error',
+          code: 'schedule_timezone_mismatch',
+          message: '多组排期必须使用同一时区',
+          field: `schedules[${index}].timezone`,
+          scope: 'schedule',
+        })
       }
-    }
-    if (schedule.kind === 'interval') {
-      if (typeof schedule.intervalSeconds !== 'number' || schedule.intervalSeconds <= 0) {
-        issues.push({ level: 'error', code: 'schedule_interval_invalid', message: '间隔秒数必须大于 0', field: 'schedule.intervalSeconds', scope: 'schedule' })
+      if (!schedule.timezone || !schedule.timezone.trim()) {
+        issues.push({ level: 'error', code: 'schedule_timezone_required', message: '时区不能为空，例如 Asia/Shanghai', field: `${prefix}timezone`, scope: 'schedule' })
       }
-    }
-    if (schedule.kind === 'date' && (!schedule.runDate || !/^\d{4}-\d{2}-\d{2}$/.test(schedule.runDate))) {
-      issues.push({ level: 'error', code: 'schedule_date_invalid', message: '请选择有效的运行日期（YYYY-MM-DD）', field: 'schedule.runDate', scope: 'schedule' })
-    }
+      if (schedule.kind === 'cron') {
+        const parts = (schedule.cron ?? '').trim().split(/\s+/).filter(Boolean)
+        if (parts.length !== 5) {
+          issues.push({ level: 'error', code: 'schedule_cron_invalid', message: '定时规则需要 5 段（分 时 日 月 周），例如 0 8 * * *', field: `${prefix}cron`, scope: 'schedule' })
+        }
+        if (typeof schedule.misfireGraceSeconds !== 'number' || schedule.misfireGraceSeconds < 0) {
+          issues.push({ level: 'error', code: 'schedule_misfire_invalid', message: '错过触发宽限秒数不能小于 0', field: `${prefix}misfireGraceSeconds`, scope: 'schedule' })
+        }
+      }
+      if (schedule.kind === 'interval') {
+        if (typeof schedule.intervalSeconds !== 'number' || schedule.intervalSeconds <= 0) {
+          issues.push({ level: 'error', code: 'schedule_interval_invalid', message: '间隔秒数必须大于 0', field: `${prefix}intervalSeconds`, scope: 'schedule' })
+        }
+      }
+      if (schedule.kind === 'date' && (!schedule.runDate || !/^\d{4}-\d{2}-\d{2}$/.test(schedule.runDate))) {
+        issues.push({ level: 'error', code: 'schedule_date_invalid', message: '请选择有效的运行日期（YYYY-MM-DD）', field: `${prefix}runDate`, scope: 'schedule' })
+      }
+    })
   }
   // 并发与超时
   const conc = draft.concurrency
@@ -3188,6 +3332,14 @@ function validateDraft(state: MockState, draft: JobDraft): Issue[] {
     const type = state.nodeTypes.find((t) => t.code === hook.typeCode)
     if (!type) {
       issues.push({ level: 'error', code: 'hook_type_unknown', message: `完成后动作的类型「${hook.typeCode}」不存在`, field: 'graph.hooks', scope: 'hook' })
+    } else if (!nodeSupportsScope(type, 'hook')) {
+      issues.push({
+        level: 'error',
+        code: 'hook_scope_invalid',
+        message: `完成后动作的类型「${type.displayName}」不能用于钩子（允许的位置：${nodeScopePlacementLabel(nodeScopes(type))}）`,
+        field: 'graph.hooks',
+        scope: 'hook',
+      })
     }
   }
   issues.push(...validateDraftVariables(draft))
@@ -3202,13 +3354,18 @@ function validateDraft(state: MockState, draft: JobDraft): Issue[] {
 }
 
 function ensureValidDraft(body: Partial<JobDraft>): JobDraft {
+  const schedules =
+    Array.isArray(body.schedules) && body.schedules.length > 0
+      ? clone(body.schedules)
+      : [body.schedule ? clone(body.schedule) : baseSchedule('manual')]
   return baseDraft({
     name: typeof body.name === 'string' ? body.name : '',
     description: typeof body.description === 'string' ? body.description : '',
     group: typeof body.group === 'string' ? body.group : '',
     tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
     owner: typeof body.owner === 'string' ? body.owner : '',
-    schedule: body.schedule ?? baseSchedule('manual'),
+    schedule: schedules[0]!,
+    schedules,
     concurrency: body.concurrency ?? { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams:
       body.defaultParams && typeof body.defaultParams === 'object' && !Array.isArray(body.defaultParams)
@@ -3261,7 +3418,7 @@ function specFor(rec: MockRunRecord, nodeKey: string): NodeSpec | undefined {
 function simulateOutput(rec: MockRunRecord, node: NodeRun, spec: NodeSpec | undefined): unknown {
   const type = stateRef.nodeTypes.find((t) => t.code === node.typeCode)
   const base = { nodeKey: node.nodeKey, typeCode: node.typeCode, simulated: true }
-  if (rec.mode === 'test' && type?.sideEffects) {
+  if (rec.mode === 'test' && type?.sideEffects && type.runInTestMode !== true) {
     return { ...base, preview: true, dryRun: true, sideEffectSkipped: true, note: '试运行：已跳过对外部的影响，仅返回预览' }
   }
   switch (node.typeCode) {
@@ -3281,6 +3438,8 @@ function simulateOutput(rec: MockRunRecord, node: NodeRun, spec: NodeSpec | unde
       return { ...base, sent: true, messageId: 'mock-message-0001' }
     case 'general.webhook_notify':
       return { ...base, delivered: true, statusCode: 200 }
+    case 'alerts.notify':
+      return { ...base, ok: true, sent: Array.isArray(spec?.config?.channels) ? spec.config.channels.length : 0, failed: 0, results: [] }
     case 'general.command':
       return { ...base, exitCode: 0, stdout: 'ok', stderr: '' }
     case 'general.code':
@@ -3309,7 +3468,18 @@ function startNode(rec: MockRunRecord, node: NodeRun, now: number, forceSuccess:
   rec.sim[node.nodeKey] = { remaining: ticks, total: ticks, forceSuccess }
   pushNodeLog(rec, node, logLine(now, `开始执行节点「${node.title}」（${node.typeCode}）`))
   pushNodeLog(rec, node, logLine(now, `运行参数：${JSON.stringify(rec.params)}`))
-  if (rec.mode === 'test') pushNodeLog(rec, node, logLine(now, '当前为试运行：会产生外部影响的节点只返回预览，不会真正执行'))
+  if (rec.mode === 'test') {
+    pushNodeLog(
+      rec,
+      node,
+      logLine(
+        now,
+        rec.def?.graph.nodes.find((n) => n.nodeKey === node.nodeKey)?.typeCode === 'alerts.notify'
+          ? '当前为试运行：告警节点仍会真实发送（固定文案标记「测试运行」）'
+          : '当前为试运行：会产生外部影响的节点只返回预览，不会真正执行',
+      ),
+    )
+  }
   emitNodeUpdated(rec, node)
 }
 
@@ -3653,7 +3823,7 @@ function findExistingBackfillRun(
       if (nd === targetDate && ns === targetSlot && (!best || run.runSeq > best.runSeq)) best = run
       continue
     }
-    const zoned = zonedDateSlot(run.createdAt, job.draft.schedule.timezone)
+    const zoned = zonedDateSlot(run.createdAt, jobTimezone(job.draft))
     if (zoned && zoned.date === date && zoned.time === slot && (!best || run.runSeq > best.runSeq)) best = run
   }
   return best
@@ -3700,7 +3870,7 @@ function buildBackfillPlanItems(
   req: { dates: string[]; slots: string[]; skipExisting: boolean },
   now: Date = new Date(),
 ): BackfillItem[] {
-  const today = todayInTimezone(job.draft.schedule.timezone, now)
+  const today = todayInTimezone(jobTimezone(job.draft), now)
   const items: BackfillItem[] = []
   for (const date of req.dates) {
     for (const slot of req.slots) {
@@ -4000,7 +4170,7 @@ function resolveMock(state: MockState, urlInput: string, refInput?: string): Res
 }
 
 function qualityNodeType(pluginVersion: string): NodeTypeInfo {
-  return {
+  return mockNodeType({
     code: 'acme.quality.check',
     category: '数据',
     displayName: '数据质量校验',
@@ -4032,7 +4202,7 @@ function qualityNodeType(pluginVersion: string): NodeTypeInfo {
     available: true,
     error: null,
     plugin: { name: QUALITY_PLUGIN, version: pluginVersion },
-  }
+  })
 }
 
 /* ------------------------------- 请求处理 ------------------------------- */
@@ -4594,6 +4764,7 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
         `name: ${JSON.stringify(job.draft.name)}`,
         `group: ${JSON.stringify(job.draft.group)}`,
         `schedule: ${JSON.stringify(job.draft.schedule)}`,
+        `schedules: ${JSON.stringify(job.draft.schedules ?? [job.draft.schedule])}`,
         'graph:',
         ...job.draft.graph.nodes.map((n) => `  - nodeKey: ${n.nodeKey}\n    typeCode: ${n.typeCode}`),
       ].join('\n')
@@ -5230,13 +5401,31 @@ export function getMockNodeCatalogForTesting(): Array<{
   displayName: string
   configSchema: Record<string, unknown>
   docs: string
+  scopes: NodeTypeInfo['scopes']
+  runInTestMode: boolean
+  available: boolean
 }> {
   return stateRef.nodeTypes.map((node) => ({
     code: node.code,
     displayName: node.displayName,
     configSchema: node.configSchema,
     docs: node.docs,
+    scopes: [...node.scopes],
+    runInTestMode: node.runInTestMode,
+    available: node.available,
   }))
+}
+
+/** 仅供单元测试：临时覆盖演示节点的可用位置，返回覆盖前的值供调用方恢复。 */
+export function setMockNodeScopesForTesting(
+  code: string,
+  scopes: NodeTypeInfo['scopes'],
+): NodeTypeInfo['scopes'] {
+  const node = stateRef.nodeTypes.find((item) => item.code === code)
+  if (!node) throw new Error(`缺少演示节点 ${code}`)
+  const previous = [...node.scopes]
+  node.scopes = [...scopes]
+  return previous
 }
 
 /** 仅供单元测试：与 GET /api/runs 同语义读取 mock 运行列表（默认按创建时间倒序）。 */

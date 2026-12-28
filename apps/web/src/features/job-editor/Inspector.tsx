@@ -649,7 +649,11 @@ function NodeConfigPanel({
           </div>
           {nodeType?.sideEffects && (
             <Tooltip
-              title="正式运行会修改外部数据或调用外部系统；试运行只预览结果。"
+              title={
+                nodeType.runInTestMode === true
+                  ? '正式运行会修改外部数据或调用外部系统；测试运行也会实际执行。'
+                  : '正式运行会修改外部数据或调用外部系统；试运行只预览结果。'
+              }
               trigger={['hover', 'focus']}
             >
               <span className="node-side-effects-tag" tabIndex={0} aria-label="副作用说明">

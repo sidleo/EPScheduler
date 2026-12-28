@@ -18,6 +18,7 @@ import { EmptyState, ErrorState, LoadingBlock } from '../components/StateBlocks'
 import { ToneTag } from '../components/StatusTag'
 import { useResource } from '../hooks/useResource'
 import { formatJson } from '../utils/format'
+import { nodeScopePlacementLabel, nodeScopes, nodeTestModeLabel } from '../utils/nodeScopes'
 
 export function CatalogPage() {
   const auth = useAuth()
@@ -182,7 +183,11 @@ export function CatalogPage() {
                   </h2>
                   <div className="catalog-card__tags">
                     {node.sideEffects && (
-                      <Tooltip title="正式运行会修改外部数据或触发外部操作；试运行只预览结果。">
+                      <Tooltip
+                        title={`正式运行会修改外部数据或触发外部操作；${
+                          node.runInTestMode === true ? '测试运行也会实际执行。' : '试运行只预览结果。'
+                        }`}
+                      >
                         <ToneTag tone="warning" icon={<WarningFilled aria-hidden />}>
                           会影响外部
                         </ToneTag>
@@ -302,9 +307,19 @@ export function CatalogPage() {
                 <dt>是否影响外部</dt>
                 <dd>
                   {selected.sideEffects
-                    ? '会写入文件、发送通知或调用外部系统；试运行只预览。'
+                    ? `会写入文件、发送通知或调用外部系统；${
+                        selected.runInTestMode === true ? '测试运行也会实际执行。' : '试运行只预览。'
+                      }`
                     : '不会修改外部数据。'}
                 </dd>
+              </div>
+              <div className="summary-list__row">
+                <dt>可用位置</dt>
+                <dd data-testid="catalog-detail-scopes">{nodeScopePlacementLabel(nodeScopes(selected))}</dd>
+              </div>
+              <div className="summary-list__row">
+                <dt>测试运行</dt>
+                <dd data-testid="catalog-detail-test-mode">{nodeTestModeLabel(selected)}</dd>
               </div>
             </dl>
 

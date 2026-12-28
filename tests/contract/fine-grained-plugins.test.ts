@@ -117,7 +117,7 @@ describe('细粒度内置插件（12 个）与依赖启停/持久化/替换', ()
           expect(typeof entry.description).toBe('string')
         } else {
           expect(entry.permissions).toEqual([])
-          expect(entry.nodes).toEqual([])
+          expect(entry.nodes).toEqual(spec.nodes ?? [])
           expect(typeof entry.description).toBe('string')
         }
       }

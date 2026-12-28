@@ -209,6 +209,7 @@ describe('plugin component metadata, toggles, gates and persistence', () => {
         { id: 'api:backfill', type: 'api', label: 'API backfill', enabled: true, canDisable: true, requires: [] },
       ])
       expect(compsOf(byName.get('@epscheduler/plugin-alerts')!)).toEqual([
+        { id: 'node:alerts.notify', type: 'node', label: '告警', enabled: true, canDisable: true, requires: ['api:alerts'] },
         { id: 'web:alerts', type: 'web', label: '告警中心', enabled: true, canDisable: true, requires: ['api:alerts'] },
         { id: 'api:alerts', type: 'api', label: 'API alerts', enabled: true, canDisable: true, requires: [] },
       ])

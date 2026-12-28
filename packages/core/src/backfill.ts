@@ -445,7 +445,8 @@ export class Backfill implements BackfillService {
   private requireJob(jobCode: string): { tz: string; variableDefs: unknown } {
     const job = this.deps.jobs.get(jobCode)
     if (!job) throw ERR.notFound(`Job "${jobCode}" not found`, 'job_not_found')
-    const tz = isValidTimezone(job.draft.schedule?.timezone) ? job.draft.schedule.timezone : 'UTC'
+    const scheduleTz = job.draft.schedules?.[0]?.timezone ?? job.draft.schedule?.timezone
+    const tz = isValidTimezone(scheduleTz) ? scheduleTz : 'UTC'
     return { tz, variableDefs: job.draft.variableDefs }
   }
 

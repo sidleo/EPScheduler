@@ -107,61 +107,104 @@ function issue(level: Issue['level'], code: string, message: string, extra: Issu
 export class Graph implements GraphService {
   constructor(private readonly nodes: NodeRegistryService) {}
 
-  validateSchedule(schedule: ScheduleSpec): Issue[] {
+  private validateScheduleWithPrefix(schedule: ScheduleSpec, prefix: string): Issue[] {
     const issues: Issue[] = []
+    const field = (name: string): string => `${prefix}${name}`
     if (!schedule || typeof schedule !== 'object') {
-      issues.push(issue('error', 'invalid_schedule', 'schedule is missing', { scope: 'schedule', field: 'schedule' }))
+      issues.push(issue('error', 'invalid_schedule', 'schedule is missing', { scope: 'schedule', field: prefix || 'schedule' }))
       return issues
     }
     const tzOk = isValidTimezone(schedule.timezone)
     if (!tzOk) {
-      issues.push(issue('error', 'invalid_timezone', `Unknown timezone "${String(schedule.timezone)}"`, { scope: 'schedule', field: 'timezone' }))
+      issues.push(issue('error', 'invalid_timezone', `Unknown timezone "${String(schedule.timezone)}"`, { scope: 'schedule', field: field('timezone') }))
     }
     const tz = tzOk ? schedule.timezone : 'UTC'
     if (schedule.kind === 'cron') {
       const expr = schedule.cron
       if (typeof expr !== 'string' || expr.trim() === '') {
-        issues.push(issue('error', 'invalid_cron', 'Cron expression is required', { scope: 'schedule', field: 'cron' }))
+        issues.push(issue('error', 'invalid_cron', 'Cron expression is required', { scope: 'schedule', field: field('cron') }))
       } else {
         try {
           const c = new Cron(expr, { timezone: tz, paused: true })
           if (!c.nextRun(new Date())) {
             // Valid but never fires (e.g. impossible date): treat as an error.
-            issues.push(issue('error', 'invalid_cron', `Cron expression "${expr}" never fires`, { scope: 'schedule', field: 'cron' }))
+            issues.push(issue('error', 'invalid_cron', `Cron expression "${expr}" never fires`, { scope: 'schedule', field: field('cron') }))
           }
         } catch (err) {
           issues.push(
             issue('error', 'invalid_cron', `Invalid cron expression "${expr}": ${err instanceof Error ? err.message : String(err)}`, {
               scope: 'schedule',
-              field: 'cron',
+              field: field('cron'),
             }),
           )
         }
       }
       if (typeof schedule.misfireGraceSeconds !== 'number' || !Number.isFinite(schedule.misfireGraceSeconds) || schedule.misfireGraceSeconds < 0) {
-        issues.push(issue('error', 'invalid_misfire_grace', 'misfireGraceSeconds must be >= 0', { scope: 'schedule', field: 'misfireGraceSeconds' }))
+        issues.push(issue('error', 'invalid_misfire_grace', 'misfireGraceSeconds must be >= 0', { scope: 'schedule', field: field('misfireGraceSeconds') }))
       }
       if (typeof schedule.coalesce !== 'boolean') {
-        issues.push(issue('error', 'invalid_coalesce', 'coalesce must be a boolean', { scope: 'schedule', field: 'coalesce' }))
+        issues.push(issue('error', 'invalid_coalesce', 'coalesce must be a boolean', { scope: 'schedule', field: field('coalesce') }))
       }
     } else if (schedule.kind === 'interval') {
       if (typeof schedule.intervalSeconds !== 'number' || !Number.isFinite(schedule.intervalSeconds) || schedule.intervalSeconds <= 0) {
-        issues.push(issue('error', 'invalid_interval', 'intervalSeconds must be > 0', { scope: 'schedule', field: 'intervalSeconds' }))
+        issues.push(issue('error', 'invalid_interval', 'intervalSeconds must be > 0', { scope: 'schedule', field: field('intervalSeconds') }))
       }
       if (typeof schedule.misfireGraceSeconds !== 'number' || !Number.isFinite(schedule.misfireGraceSeconds) || schedule.misfireGraceSeconds < 0) {
-        issues.push(issue('error', 'invalid_misfire_grace', 'misfireGraceSeconds must be >= 0', { scope: 'schedule', field: 'misfireGraceSeconds' }))
+        issues.push(issue('error', 'invalid_misfire_grace', 'misfireGraceSeconds must be >= 0', { scope: 'schedule', field: field('misfireGraceSeconds') }))
       }
       if (typeof schedule.coalesce !== 'boolean') {
-        issues.push(issue('error', 'invalid_coalesce', 'coalesce must be a boolean', { scope: 'schedule', field: 'coalesce' }))
+        issues.push(issue('error', 'invalid_coalesce', 'coalesce must be a boolean', { scope: 'schedule', field: field('coalesce') }))
       }
     } else if (schedule.kind === 'date') {
       if (typeof schedule.runDate !== 'string' || schedule.runDate.trim() === '') {
-        issues.push(issue('error', 'invalid_run_date', 'runDate is required', { scope: 'schedule', field: 'runDate' }))
+        issues.push(issue('error', 'invalid_run_date', 'runDate is required', { scope: 'schedule', field: field('runDate') }))
       } else if (!parseScheduleDate(schedule.runDate, tz)) {
-        issues.push(issue('error', 'invalid_run_date', `Invalid runDate "${schedule.runDate}"`, { scope: 'schedule', field: 'runDate' }))
+        issues.push(issue('error', 'invalid_run_date', `Invalid runDate "${schedule.runDate}"`, { scope: 'schedule', field: field('runDate') }))
       }
     } else if (schedule.kind !== 'manual') {
-      issues.push(issue('error', 'invalid_schedule', `Unknown schedule kind "${String((schedule as { kind?: unknown }).kind)}"`, { scope: 'schedule', field: 'kind' }))
+      issues.push(issue('error', 'invalid_schedule', `Unknown schedule kind "${String((schedule as { kind?: unknown }).kind)}"`, { scope: 'schedule', field: field('kind') }))
+    }
+    return issues
+  }
+
+  validateSchedule(schedule: ScheduleSpec): Issue[] {
+    return this.validateScheduleWithPrefix(schedule, '')
+  }
+
+  validateSchedules(schedules: ScheduleSpec[]): Issue[] {
+    if (!Array.isArray(schedules) || schedules.length === 0) {
+      return [issue('error', 'invalid_schedule', 'schedules must contain at least one schedule', { scope: 'schedule', field: 'schedules' })]
+    }
+    const issues: Issue[] = []
+    // Single-schedule jobs keep the historical unprefixed field names (`cron`, `timezone`, ...).
+    const useIndexedFields = schedules.length > 1
+    schedules.forEach((schedule, index) => {
+      const prefix = useIndexedFields ? `schedules[${index}].` : ''
+      for (const item of this.validateScheduleWithPrefix(schedule, prefix)) issues.push(item)
+    })
+    if (schedules.length > 1) {
+      schedules.forEach((schedule, index) => {
+        if (schedule && schedule.kind === 'manual') {
+          issues.push(
+            issue('error', 'manual_schedule_combination', 'A manual schedule cannot be combined with other schedules', {
+              scope: 'schedule',
+              field: `schedules[${index}].kind`,
+            }),
+          )
+        }
+      })
+      const firstTz = schedules[0]?.timezone
+      schedules.forEach((schedule, index) => {
+        if (index === 0 || !schedule) return
+        if (schedule.timezone !== firstTz) {
+          issues.push(
+            issue('error', 'schedule_timezone_mismatch', 'All schedules of a job must use the same timezone', {
+              scope: 'schedule',
+              field: `schedules[${index}].timezone`,
+            }),
+          )
+        }
+      })
     }
     return issues
   }
@@ -177,7 +220,7 @@ export class Graph implements GraphService {
     if (!draft.name || typeof draft.name !== 'string' || draft.name.trim() === '') {
       add('error', 'name_required', 'Job name is required', { scope: 'graph', field: 'name' })
     }
-    for (const s of this.validateSchedule(draft.schedule)) issues.push(s)
+    for (const s of this.validateSchedules(draft.schedules)) issues.push(s)
 
     const c = draft.concurrency
     if (!c || (c.policy !== 'allow' && c.policy !== 'skip' && c.policy !== 'queue')) {
@@ -376,6 +419,14 @@ export class Graph implements GraphService {
       const info = this.nodes.getInfo(n.typeCode)
       if (info && !info.available) {
         add('error', 'node_type_unavailable', `Node type "${n.typeCode}" is unavailable: ${info.error ?? 'unknown error'}`, {
+          nodeKey: n.nodeKey,
+          scope: 'node',
+          field: 'typeCode',
+        })
+        continue
+      }
+      if (info && !info.scopes.includes('flow')) {
+        add('error', 'node_scope_invalid', `Node type "${n.typeCode}" is not allowed in the flow (scopes: ${info.scopes.join(', ')})`, {
           nodeKey: n.nodeKey,
           scope: 'node',
           field: 'typeCode',
@@ -585,6 +636,13 @@ export class Graph implements GraphService {
           scope: 'hook',
           field: `${field}.typeCode`,
         })
+      }
+      if (info && !info.scopes.includes('hook')) {
+        add('error', 'hook_scope_invalid', `Hook type "${h.typeCode}" is not allowed in hooks (scopes: ${info.scopes.join(', ')})`, {
+          scope: 'hook',
+          field: `${field}.typeCode`,
+        })
+        continue
       }
       if (typeof def.execute !== 'function') {
         add('error', 'hook_type_not_executable', `Hook type "${h.typeCode}" does not implement execute()`, { scope: 'hook', field: `${field}.typeCode` })

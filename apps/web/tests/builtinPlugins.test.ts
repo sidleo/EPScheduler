@@ -250,6 +250,7 @@ describe('内置 Web 插件注册表：第二波独立插件页（实际注册�
       'api:backfill:api:API backfill:',
     ])
     expect(components('alerts')).toEqual([
+      'node:alerts.notify:node:告警:api:alerts',
       'web:alerts:web:告警中心:api:alerts',
       'api:alerts:api:API alerts:',
     ])

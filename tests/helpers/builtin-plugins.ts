@@ -10,6 +10,7 @@ export interface BuiltinPluginSpec {
   requires: string[]
   /** Plugin package version when it differs from the 1.0.0 built-in kernel plugins. */
   version?: string
+  nodes?: { code: string; displayName: string }[]
 }
 
 export const BUILTIN_SPECS: BuiltinPluginSpec[] = [
@@ -19,7 +20,7 @@ export const BUILTIN_SPECS: BuiltinPluginSpec[] = [
   { name: '@epscheduler/plugin-jobs', id: 'jobs', displayName: '作业管理', canDisable: true, requires: ['nodes', 'assets'] },
   { name: '@epscheduler/plugin-runs', id: 'runs', displayName: '运行与历史', canDisable: true, requires: ['nodes', 'assets', 'jobs'] },
   { name: '@epscheduler/plugin-backfill', id: 'backfill', displayName: '批量运行', canDisable: true, requires: ['jobs', 'runs'] },
-  { name: '@epscheduler/plugin-alerts', id: 'alerts', displayName: '告警中心', canDisable: true, requires: [] },
+  { name: '@epscheduler/plugin-alerts', id: 'alerts', displayName: '告警中心', canDisable: true, requires: [], nodes: [{ code: 'alerts.notify', displayName: '告警' }] },
   { name: '@epscheduler/plugin-scheduler', id: 'scheduler', displayName: '调度器', canDisable: true, requires: ['jobs', 'runs'] },
   { name: '@epscheduler/plugin-catalog', id: 'catalog', displayName: '节点目录', canDisable: true, requires: ['nodes'] },
   { name: '@epscheduler/plugin-plugins', id: 'plugins', displayName: '插件管理', canDisable: false, requires: [] },
@@ -83,7 +84,7 @@ export const BUILTIN_COMPONENTS: Record<string, ExpectedComponent[]> = {
   ],
   '@epscheduler/plugin-runs': [web('run-detail', '运行详情', { requires: ['api:runs'] }), web('runs', '运行历史', { requires: ['api:runs'] }), api('runs')],
   '@epscheduler/plugin-backfill': [web('batch-runs', '批量运行', { requires: ['api:backfill'] }), api('backfill')],
-  '@epscheduler/plugin-alerts': [web('alerts', '告警中心', { requires: ['api:alerts'] }), api('alerts')],
+  '@epscheduler/plugin-alerts': [node('alerts.notify', '告警', ['api:alerts']), web('alerts', '告警中心', { requires: ['api:alerts'] }), api('alerts')],
   '@epscheduler/plugin-scheduler': [],
   '@epscheduler/plugin-catalog': [web('catalog', '节点目录', { requires: ['api:catalog'] }), api('catalog')],
   '@epscheduler/plugin-plugins': [web('plugins', '插件管理', { canDisable: false })],

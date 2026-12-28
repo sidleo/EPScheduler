@@ -4,6 +4,7 @@ import { ApartmentOutlined, SearchOutlined } from '@ant-design/icons'
 import type { NodeTypeInfo } from '../../api/types'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/StateBlocks'
 import { errorMessage } from '../../api/client'
+import { filterNodeTypesByScope } from '../../utils/nodeScopes'
 
 export interface NodePaletteProps {
   nodeTypes: NodeTypeInfo[]
@@ -19,7 +20,8 @@ export function NodePalette({ nodeTypes, loading, error, onRetry, onAdd }: NodeP
 
   const groups = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
-    const filtered = nodeTypes.filter((type) => {
+    const scoped = filterNodeTypesByScope(nodeTypes, 'flow')
+    const filtered = scoped.filter((type) => {
       if (!kw) return true
       return (
         type.displayName.toLowerCase().includes(kw) ||

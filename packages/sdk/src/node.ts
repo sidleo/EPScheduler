@@ -1,4 +1,4 @@
-import type { Issue, NodeResourceMap, NodeTypeInfo } from './contract.js'
+import type { Issue, NodeResourceMap, NodeScope, NodeTypeInfo } from './contract.js'
 import type { JobAssetsService } from './job-assets.js'
 
 export type MaybePromise<T> = T | Promise<T>
@@ -98,6 +98,28 @@ export interface ProcessService {
 }
 
 export type NodeMode = 'test' | 'real'
+
+/** Source of a node invocation: inside the normal flow, or a job-level hook. */
+export type NodeRunSource =
+  | { kind: 'node'; nodeKey: string; title: string; typeCode: string }
+  | { kind: 'hook'; event: 'on_success' | 'on_failure'; title: string; typeCode: string }
+
+export interface NodeRunOutcome {
+  status: 'success' | 'failed'
+  failedNodes: Array<{ nodeKey: string; title: string }>
+}
+
+/** Read-only snapshot of the run that the runner supplies to every node execution. */
+export interface NodeRunInfo {
+  jobCode: string
+  jobName: string
+  runSeq: number
+  mode: NodeMode
+  triggerType: string
+  source: NodeRunSource
+  /** Present for hooks (the final run outcome); absent while a normal flow node is executing. */
+  outcome?: NodeRunOutcome
+}
 
 /**
  * Template scope shared by execute() input and runtime context.
@@ -203,6 +225,8 @@ export interface NodeExecutionContext<C = Record<string, unknown>> extends NodeT
   userId?: number
   /** Ancestor outputs keyed by node key: `{ data?, value?, branch? }`. */
   upstream: Record<string, unknown>
+  /** Current run metadata and invocation source supplied by the runner. */
+  runInfo?: NodeRunInfo
   /** Optional host subjob capability; provided by the core runner. */
   subjobs?: SubjobService
 }
@@ -238,6 +262,10 @@ export interface NodeDefinition<C = any, O = any> {
   outputsFromConfig?: (config: C) => string[]
   /** Whether a real run changes external state. Side-effecting nodes use dryRun/skip in the test channel. */
   sideEffects: boolean
+  /** Contexts where this node may be used. Omitted defaults to both for compatibility. */
+  scopes?: NodeScope[]
+  /** When true, test runs execute the node for real (and may run it as a hook). */
+  runInTestMode?: boolean
   docs?: string
   /** Optional ownership metadata; the plugin manager also stamps registered definitions automatically. */
   plugin?: { name: string; version: string; sha256?: string }

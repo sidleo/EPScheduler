@@ -406,7 +406,9 @@ id 时启用内置插件同样返回 409 `plugin.extension_id_conflict`，detail
 - `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
   `canDisable: true`，`requires: []`）：组件为 `alertsFeaturePlugin`（config `dataDir`）；
   提供 `ctx.alerts`（provider 注册表、聚合读取/新鲜度、确认路由；默认 `watchdogFile`
-  provider）与 `/api/alerts*`；组件 `web:alerts` 与 `api:alerts`。
+  provider）、`/api/alerts*` 与内置 `alerts.notify` 告警节点（多渠道告警发送，固定平台
+  文案，`scopes: ["flow","hook"]`、`runInTestMode: true`）；组件 `node:alerts.notify`
+  （requires `api:alerts`）、`web:alerts` 与 `api:alerts`。
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）：组件为 `schedulerPlugin`，配置
   `{tickMs, disabled}`；提供调度能力，启用时自启动 ticker、禁用再启用后自动恢复、dispose
@@ -476,9 +478,14 @@ jobs（含作业编辑器）、runs、backfill、alerts、catalog、assets/files
 - `configSchema`：节点配置的 JSON Schema draft-07 子集（不支持远程 `$ref`，不支持自定义代码关键字）；
 - `outputs` 或 `outputsFromConfig(config)`：产出的键，后者存在时优先；
 - `sideEffects`：真实运行是否改变外部状态；
+- `scopes`：可选的 `("flow" | "hook")[]`，省略时默认两者均可，以兼容既有插件。流程节点需要 `"flow"`、钩子需要 `"hook"`；校验与 Runner 都会拒绝不允许的位置；
+- `runInTestMode`：为 `true` 时，测试运行真实执行 `execute`（而不是 dry-run/跳过），也可作为钩子在测试运行中触发；默认 `false`；
 - 可选的 `validate(config, ctx)`、`dryRun(config, ctx)`、`execute(input, ctx)`。
 
 `execute` 返回节点的输出对象或值，并接收插值后的配置、统一参数、祖先命名空间、logger、process 与 secrets 服务以及 `AbortSignal`。测试通道在提供了 `dryRun` 时改为运行 `dryRun`：纯节点正常执行并返回真实输出；有副作用的节点返回预览并跳过副作用。`dryRun` 返回 `ok: false` 会使节点失败。跳过副作用的 dry run 仍然必须返回下游纯节点所需的数据。
+`runInTestMode: true` 的节点是显式例外：测试运行调用 `execute`。测试运行默认跳过钩子，只有声明该标志的钩子节点才会触发；用户取消与服务关闭永不触发钩子。
+
+每次执行的上下文包含可选 `runInfo`：`{jobCode, jobName, runSeq, mode, triggerType, source}`，其中 `source` 为 `{kind: "node", nodeKey, title, typeCode}` 或 `{kind: "hook", event: "on_success" | "on_failure", title, typeCode}`。钩子上下文还包含 `outcome: {status: "success" | "failed", failedNodes: [{nodeKey, title}]}`。告警节点用它生成固定平台文案；该快照不包含解析后的密钥。
 
 供 Web 控制台使用时，`configSchema` 的属性可以携带不参与校验的界面提示。
 `x-hidden: true` 保留旧字段的存储但不渲染；字段值会保留，隐藏字段的服务端

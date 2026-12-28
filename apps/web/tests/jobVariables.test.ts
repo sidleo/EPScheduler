@@ -36,6 +36,7 @@ function baseDraft(patch: Partial<JobDraft> = {}): JobDraft {
     tags: [],
     owner: 'admin',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
+    schedules: [{ kind: 'manual', timezone: 'Asia/Shanghai' }],
     concurrency: { policy: 'allow', queueLimit: 1, maxParallelNodes: 4 },
     defaultParams: {},
     variableDefs: [],

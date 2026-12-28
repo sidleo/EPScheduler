@@ -611,8 +611,10 @@ The default built-ins are:
 - `@epscheduler/plugin-alerts` (id `alerts`, "告警中心", order 47,
   `canDisable: true`, `requires: []`): `alertsFeaturePlugin` with `dataDir`;
   provides `ctx.alerts` (provider registry, aggregate reads/freshness, ack
-  dispatch; default `watchdogFile` provider) and `/api/alerts*`; components
-  `web:alerts` and `api:alerts`.
+  dispatch; default `watchdogFile` provider), `/api/alerts*`, and the built-in
+  `alerts.notify` alert node (multi-channel sending with fixed platform copy,
+  `scopes: ["flow","hook"]`, `runInTestMode: true`); components
+  `node:alerts.notify` (requires `api:alerts`), `web:alerts` and `api:alerts`.
 - `@epscheduler/plugin-scheduler` (id `scheduler`, "调度器", order 50,
   `canDisable: true`, `requires: ['jobs', 'runs']`): the `schedulerPlugin`
   component with `{tickMs, disabled}`; provides scheduling, self-starts its
@@ -713,6 +715,11 @@ A plugin injects `nodes` and registers node types through
 - `outputs` or `outputsFromConfig(config)`: produced keys, the latter taking
   precedence when present;
 - `sideEffects`: whether a real run changes external state;
+- `scopes`: optional `("flow" | "hook")[]`; omitted means both for
+  compatibility. Flow nodes require `"flow"` and hooks require `"hook"`;
+  validation and the runner reject disallowed placements;
+- `runInTestMode`: when `true`, test runs execute `execute` for real instead of
+  dry-run/skip and may trigger the node as a hook; defaults to `false`;
 - optional `validate(config, ctx)`, `dryRun(config, ctx)`, `execute(input, ctx)`.
 
 `execute` returns the node's output object or value and receives the
@@ -721,7 +728,18 @@ and secrets services, and an `AbortSignal`. The test channel runs `dryRun`
 instead when provided: pure nodes execute normally and return real outputs;
 side-effecting nodes return a preview and skip the side effect. A `dryRun`
 result with `ok: false` fails the node. A dry run that skips side effects must
-still return the data needed by downstream pure nodes.
+still return the data needed by downstream pure nodes. Nodes with
+`runInTestMode: true` are the explicit exception: test runs call `execute`
+instead. Hooks are skipped in test mode unless their node declares this flag;
+cancellation and shutdown never trigger hooks.
+
+Every execution context includes optional `runInfo`: `{jobCode, jobName,
+runSeq, mode, triggerType, source}` where `source` is either
+`{kind: "node", nodeKey, title, typeCode}` or
+`{kind: "hook", event: "on_success" | "on_failure", title, typeCode}`. Hook
+contexts also include `outcome: {status: "success" | "failed", failedNodes:
+[{nodeKey, title}]}`. Alert nodes use this snapshot for fixed platform copy;
+the snapshot never includes resolved secrets.
 
 For the Web console, `configSchema` properties may carry non-validating UI
 hints. `x-hidden: true` keeps a legacy field stored without rendering it; its

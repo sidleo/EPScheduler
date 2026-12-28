@@ -40,8 +40,8 @@ import {
   formatDateTime,
   formatDuration,
   formatRelative,
-  scheduleDetail,
-  scheduleSummary,
+  schedulesDetail,
+  schedulesSummary,
 } from '../utils/format'
 
 function isIdleFocus(): boolean {
@@ -299,13 +299,13 @@ export function JobsPage() {
     },
     {
       title: '调度',
-      dataIndex: 'schedule',
-      key: 'schedule',
+      dataIndex: 'schedules',
+      key: 'schedules',
       width: 150,
       render: (_value, record) => (
-        <Tooltip title={scheduleDetail(record.schedule) || undefined}>
-          <span className="cell-ellipsis mono-soft" title={scheduleSummary(record.schedule)}>
-            {scheduleSummary(record.schedule)}
+        <Tooltip title={schedulesDetail(record.schedules) || undefined}>
+          <span className="cell-ellipsis mono-soft" title={schedulesSummary(record.schedules)}>
+            {schedulesSummary(record.schedules)}
           </span>
         </Tooltip>
       ),

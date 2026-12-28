@@ -3,7 +3,6 @@ import type { Component, Context } from 'cordis'
 import type {
   AuditService,
   DbService,
-  JobDraft,
   RunTriggerType,
   ScheduleSpec,
   SchedulerService,
@@ -24,6 +23,12 @@ interface SchedulerJobRow {
   draft_json: string
   enabled: number
   next_run_at: string | null
+  schedule_states_json?: string | null
+}
+
+/** Per-schedule next occurrence, parallel to `JobDraft.schedules`. */
+interface ScheduleState {
+  nextRunAt: string | null
 }
 
 export interface SchedulerDeps {
@@ -58,10 +63,6 @@ export class Scheduler implements SchedulerService {
 
   get status(): SchedulerStatus {
     return { running: this.running, tickMs: this.tickMs }
-  }
-
-  private scheduleOf(draft: JobDraft): ScheduleSpec {
-    return draft.schedule
   }
 
   private nextOccurrence(schedule: ScheduleSpec, after: Date): Date | null {
@@ -104,17 +105,86 @@ export class Scheduler implements SchedulerService {
     return this.nextOccurrence(schedule, now)
   }
 
+  /** Earliest occurrence at/after `instant` for calendar-based schedules (used to rebuild missing state). */
+  private nextOccurrenceAtOrAfter(schedule: ScheduleSpec, instant: Date): Date | null {
+    if (schedule.kind === 'cron') {
+      const tz = isValidTimezone(schedule.timezone) ? schedule.timezone : 'UTC'
+      try {
+        const cron = new Cron(schedule.cron, { timezone: tz, paused: true })
+        return cron.nextRun(new Date(instant.getTime() - 1)) ?? null
+      } catch {
+        return null
+      }
+    }
+    if (schedule.kind === 'date') {
+      const tz = isValidTimezone(schedule.timezone) ? schedule.timezone : 'UTC'
+      const at = parseScheduleDate(schedule.runDate, tz)
+      return at && at.getTime() >= instant.getTime() ? at : null
+    }
+    return null
+  }
+
+  private parseStates(raw: string | null | undefined, count: number): ScheduleState[] | null {
+    if (!raw) return null
+    const parsed = safeJsonParse<unknown>(raw, null)
+    if (!Array.isArray(parsed) || parsed.length !== count) return null
+    const states: ScheduleState[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+      const next = (item as { nextRunAt?: unknown }).nextRunAt
+      if (next !== null && typeof next !== 'string') return null
+      if (typeof next === 'string' && Number.isNaN(Date.parse(next))) return null
+      states.push({ nextRunAt: typeof next === 'string' ? next : null })
+    }
+    return states
+  }
+
+  private earliestNext(states: ScheduleState[]): string | null {
+    let earliest: number | null = null
+    for (const state of states) {
+      if (!state.nextRunAt) continue
+      const ms = Date.parse(state.nextRunAt)
+      if (!Number.isFinite(ms)) continue
+      if (earliest === null || ms < earliest) earliest = ms
+    }
+    return earliest === null ? null : new Date(earliest).toISOString()
+  }
+
+  /**
+   * Rebuild per-schedule state when the stored JSON is missing (legacy rows) or an operator/test
+   * pointed `next_run_at` at an instant no stored state matches. Single-schedule jobs keep the
+   * historical rule: the stored `next_run_at` is that schedule's due occurrence.
+   */
+  private reconstructStates(schedules: ScheduleSpec[], scheduledFor: Date, scheduledForIso: string): ScheduleState[] {
+    if (schedules.length === 1) return [{ nextRunAt: scheduledForIso }]
+    const firstAuto = schedules.findIndex((s) => s.kind !== 'manual')
+    if (firstAuto < 0) return schedules.map(() => ({ nextRunAt: null }))
+    return schedules.map((schedule, index) => {
+      if (index === firstAuto) return { nextRunAt: scheduledForIso }
+      if (schedule.kind === 'cron' || schedule.kind === 'date') {
+        const next = this.nextOccurrenceAtOrAfter(schedule, scheduledFor)
+        if (next && next.getTime() === scheduledFor.getTime()) return { nextRunAt: scheduledForIso }
+        return { nextRunAt: next ? next.toISOString() : null }
+      }
+      const next = this.nextOccurrence(schedule, scheduledFor)
+      return { nextRunAt: next ? next.toISOString() : null }
+    })
+  }
+
   recomputeNextRun(jobCode: string, from: Date = new Date()): string | null {
-    const row = this.deps.db.get<SchedulerJobRow>('SELECT code, draft_json, enabled, next_run_at FROM jobs WHERE code = ?', [jobCode])
+    const row = this.deps.db.get<SchedulerJobRow>('SELECT code, draft_json, enabled, next_run_at, schedule_states_json FROM jobs WHERE code = ?', [jobCode])
     if (!row) return null
     if (!row.enabled) {
-      this.deps.db.run('UPDATE jobs SET next_run_at = NULL WHERE code = ?', [jobCode])
+      this.deps.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ?', [jobCode])
       return null
     }
     const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
-    const next = this.nextOccurrence(this.scheduleOf(draft), from)
-    const iso = next ? next.toISOString() : null
-    this.deps.db.run('UPDATE jobs SET next_run_at = ? WHERE code = ?', [iso, jobCode])
+    const states: ScheduleState[] = draft.schedules.map((schedule) => {
+      const next = this.nextOccurrence(schedule, from)
+      return { nextRunAt: next ? next.toISOString() : null }
+    })
+    const iso = this.earliestNext(states)
+    this.deps.db.run('UPDATE jobs SET next_run_at = ?, schedule_states_json = ? WHERE code = ?', [iso, JSON.stringify(states), jobCode])
     return iso
   }
 
@@ -141,7 +211,7 @@ export class Scheduler implements SchedulerService {
     this.ticking = true
     try {
       const due = this.deps.db.all<SchedulerJobRow>(
-        'SELECT code, draft_json, enabled, next_run_at FROM jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC',
+        'SELECT code, draft_json, enabled, next_run_at, schedule_states_json FROM jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC',
         [now.toISOString()],
       )
       for (const dueRow of due) {
@@ -149,53 +219,99 @@ export class Scheduler implements SchedulerService {
         if (!scheduledForIso) continue
         const scheduledFor = new Date(scheduledForIso)
         if (Number.isNaN(scheduledFor.getTime())) {
-          this.deps.db.run('UPDATE jobs SET next_run_at = NULL WHERE code = ? AND next_run_at = ?', [dueRow.code, scheduledForIso])
+          this.deps.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ? AND next_run_at = ?', [dueRow.code, scheduledForIso])
           continue
         }
         const draft = normalizeForComparison(safeJsonParse(dueRow.draft_json, {}), '')
-        const schedule = draft.schedule
+        const schedules = draft.schedules
 
         // Transactional claim: re-read the row, decide, advance next_run_at and guard with
         // `WHERE next_run_at = scheduledForIso` so a second ticker/process cannot claim the same occurrence.
         const claim = this.deps.db.transaction(() => {
-          const fresh = this.deps.db.get<SchedulerJobRow>('SELECT code, draft_json, enabled, next_run_at FROM jobs WHERE code = ?', [dueRow.code])
+          const fresh = this.deps.db.get<SchedulerJobRow>(
+            'SELECT code, draft_json, enabled, next_run_at, schedule_states_json FROM jobs WHERE code = ?',
+            [dueRow.code],
+          )
           if (!fresh || !fresh.enabled || fresh.next_run_at !== scheduledForIso) return null
+          let states = this.parseStates(fresh.schedule_states_json, schedules.length)
+          let dueIndexes = states
+            ? states.map((state, index) => (state.nextRunAt === scheduledForIso ? index : -1)).filter((index) => index >= 0)
+            : []
+          if (!states || dueIndexes.length === 0) {
+            states = this.reconstructStates(schedules, scheduledFor, scheduledForIso)
+            dueIndexes = states.map((state, index) => (state.nextRunAt === scheduledForIso ? index : -1)).filter((index) => index >= 0)
+          }
+          if (dueIndexes.length === 0) {
+            // No schedule is actually due at this instant (e.g. all-manual legacy row): resync state.
+            const resynced = schedules.map((schedule) => {
+              const next = this.nextOccurrence(schedule, now)
+              return { nextRunAt: next ? next.toISOString() : null }
+            })
+            const resyncedNext = this.earliestNext(resynced)
+            const res = this.deps.db.run('UPDATE jobs SET next_run_at = ?, schedule_states_json = ? WHERE code = ? AND next_run_at = ?', [
+              resyncedNext,
+              JSON.stringify(resynced),
+              dueRow.code,
+              scheduledForIso,
+            ])
+            if (res.changes !== 1) return null
+            return { fire: false, reason: 'manual', nextRunAt: resyncedNext, scheduleIndexes: [] as number[] }
+          }
+
+          const dueSchedules = dueIndexes.map((index) => schedules[index]!).filter(Boolean)
           let fire = false
           let reason = 'fire'
-          if (schedule.kind === 'date') {
+          if (dueSchedules.some((s) => s.kind === 'date')) {
             fire = true
-          } else if (schedule.kind === 'manual') {
-            fire = false
-            reason = 'manual'
           } else {
-            const latenessMs = now.getTime() - scheduledFor.getTime()
-            // Polling latency: an occurrence is never considered misfired just because the ticker
-            // woke up slightly after the scheduled instant. With grace 0 the tolerance is one tick.
-            const graceMs = Math.max(Number(schedule.misfireGraceSeconds ?? 0) * 1000, this.tickMs)
-            if (latenessMs <= graceMs) {
+            const outcomes: string[] = []
+            for (const schedule of dueSchedules) {
+              if (schedule.kind !== 'cron' && schedule.kind !== 'interval') continue
+              const latenessMs = now.getTime() - scheduledFor.getTime()
+              // Polling latency: an occurrence is never considered misfired just because the ticker
+              // woke up slightly after the scheduled instant. With grace 0 the tolerance is one tick.
+              const graceMs = Math.max(Number(schedule.misfireGraceSeconds ?? 0) * 1000, this.tickMs)
+              if (latenessMs <= graceMs) outcomes.push('fire')
+              else if (schedule.coalesce) outcomes.push('misfire_coalesced')
+              else outcomes.push('misfire_skipped')
+            }
+            if (outcomes.includes('fire')) {
               fire = true
-            } else if (schedule.coalesce) {
+              reason = 'fire'
+            } else if (outcomes.includes('misfire_coalesced')) {
               fire = true
               reason = 'misfire_coalesced'
             } else {
               fire = false
-              reason = 'misfire_skipped'
+              reason = outcomes.length === 0 ? 'manual' : 'misfire_skipped'
             }
           }
-          const next = this.nextAfterFiring(schedule, scheduledFor, now)
-          const nextIso = next ? next.toISOString() : null
-          const res = this.deps.db.run('UPDATE jobs SET next_run_at = ? WHERE code = ? AND next_run_at = ?', [nextIso, dueRow.code, scheduledForIso])
+          // Advance every schedule that fired at this instant; schedules sharing the same instant are
+          // advanced together and therefore produce a single run (deduplicated trigger).
+          const advanced = states.map((state, index) => {
+            if (!dueIndexes.includes(index)) return state
+            const schedule = schedules[index]
+            if (!schedule) return { nextRunAt: null }
+            const next = this.nextAfterFiring(schedule, scheduledFor, now)
+            return { nextRunAt: next ? next.toISOString() : null }
+          })
+          const nextIso = this.earliestNext(advanced)
+          const res = this.deps.db.run(
+            'UPDATE jobs SET next_run_at = ?, schedule_states_json = ? WHERE code = ? AND next_run_at = ?',
+            [nextIso, JSON.stringify(advanced), dueRow.code, scheduledForIso],
+          )
           if (res.changes !== 1) return null
-          return { fire, reason, nextRunAt: nextIso }
+          return { fire, reason, nextRunAt: nextIso, scheduleIndexes: dueIndexes }
         })
         if (!claim) continue
 
+        const scheduleIndexes = claim.scheduleIndexes
         if (!claim.fire) {
           this.deps.audit.record({
             actor: 'scheduler',
             action: 'schedule.skipped',
             target: dueRow.code,
-            details: { jobCode: dueRow.code, reason: claim.reason, scheduledFor: scheduledForIso },
+            details: { jobCode: dueRow.code, reason: claim.reason, scheduledFor: scheduledForIso, scheduleIndexes },
           })
           continue
         }
@@ -209,7 +325,7 @@ export class Scheduler implements SchedulerService {
             actor: 'scheduler',
             action: 'schedule.skipped',
             target: dueRow.code,
-            details: { jobCode: dueRow.code, reason: 'revision_missing', scheduledFor: scheduledForIso },
+            details: { jobCode: dueRow.code, reason: 'revision_missing', scheduledFor: scheduledForIso, scheduleIndexes },
           })
           continue
         }
@@ -226,7 +342,7 @@ export class Scheduler implements SchedulerService {
             actor: 'scheduler',
             action: 'schedule.fire',
             target: dueRow.code,
-            details: { jobCode: dueRow.code, runSeq: detail.runSeq, scheduledFor: scheduledForIso, nextRunAt: claim.nextRunAt, reason: claim.reason },
+            details: { jobCode: dueRow.code, runSeq: detail.runSeq, scheduledFor: scheduledForIso, nextRunAt: claim.nextRunAt, reason: claim.reason, scheduleIndexes },
           })
         } catch (err) {
           const code = isAppError(err) ? err.code : 'internal_error'
@@ -235,7 +351,7 @@ export class Scheduler implements SchedulerService {
             actor: 'scheduler',
             action: SKIPPABLE_RUN_ERRORS.has(code) ? 'schedule.skipped' : 'schedule.error',
             target: dueRow.code,
-            details: { jobCode: dueRow.code, reason: code, message, scheduledFor: scheduledForIso },
+            details: { jobCode: dueRow.code, reason: code, message, scheduledFor: scheduledForIso, scheduleIndexes },
           })
         }
       }

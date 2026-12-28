@@ -225,8 +225,9 @@ settings `web:settings` 与 general 的 13 个 `node:*` 均为 `[]`。启停 API
   `web:batch-runs`（批量运行，requires `api:backfill`）与 `api:backfill`。
 - `@epscheduler/plugin-alerts`（id `alerts`，显示名「告警中心」，order 47，
   `canDisable: true`，`requires: []`）— `alertsFeaturePlugin`（config `dataDir`）；提供
-  `ctx.alerts`（provider 注册/聚合/新鲜度/确认）与 `/api/alerts*`；组件 `web:alerts` 与
-  `api:alerts`。
+  `ctx.alerts`（provider 注册/聚合/新鲜度/确认）、`/api/alerts*` 与内置 `alerts.notify`
+  告警节点（多渠道告警发送，`scopes: ["flow","hook"]`、`runInTestMode: true`）；组件
+  `node:alerts.notify`（requires `api:alerts`）、`web:alerts` 与 `api:alerts`。
 - `@epscheduler/plugin-scheduler`（id `scheduler`，显示名「调度器」，order 50，
   `canDisable: true`，`requires: ['jobs', 'runs']`）— `schedulerPlugin` 组件；提供
   `ctx.scheduler`，启用期间自启动 ticker（disabled 配置保持空闲）、禁用再启用后自动恢复、
@@ -396,7 +397,10 @@ runSeq）；若覆盖参数影响了待复用节点所引用的顶层参数（�
 （Cron 表达式问题为 `invalid_cron`，未知时区为 `invalid_timezone`），不启用作业也不设置
 `nextRunAt`。调度器以事务方式
 认领到期的 cron 发生，以 `triggerType: "cron"` 启动真实运行、推进 `nextRunAt`，并防止
-同一发生的重复触发。
+同一发生的重复触发。一个作业可在 `schedules` 中声明多组排期（旧的 `schedule` 始终等于
+第一组）；多组排期共用 `defaultParams` 与同一时区。调度器在 `jobs.schedule_states_json`
+中保存每组排期的下一次触发，以其中最早时刻作为 `nextRunAt`，并把落在完全相同触发时刻的
+多组排期合并为一次运行。
 
 v1 不提供自定义 `ScheduleProvider` SPI。`ScheduleSpec` 固定为内置的 `manual`、`cron`、`interval`、`date` 四种 kind；新增 kind 需要修改内置 scheduler 与 schema。
 

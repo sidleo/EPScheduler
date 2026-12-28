@@ -47,7 +47,7 @@ const LANGUAGES = ['python', 'javascript', 'typescript']
 function checkNodeTypeInfo(item: any, label: string) {
   for (const key of [
     'code', 'category', 'displayName', 'description', 'version', 'configSchema',
-    'outputs', 'docs', 'sideEffects', 'available', 'error', 'plugin',
+    'outputs', 'docs', 'sideEffects', 'scopes', 'runInTestMode', 'available', 'error', 'plugin',
   ]) {
     expect(key in item, `${label} 缺字段 ${key}：${JSON.stringify(item)}`).toBe(true)
   }
@@ -61,6 +61,10 @@ function checkNodeTypeInfo(item: any, label: string) {
   expect(item.outputs.every((o: unknown) => typeof o === 'string')).toBe(true)
   expect(typeof item.docs).toBe('string')
   expect(typeof item.sideEffects).toBe('boolean')
+  expect(Array.isArray(item.scopes)).toBe(true)
+  expect(item.scopes.length).toBeGreaterThan(0)
+  expect(item.scopes.every((s: unknown) => s === 'flow' || s === 'hook')).toBe(true)
+  expect(typeof item.runInTestMode).toBe('boolean')
   expect(typeof item.available).toBe('boolean')
   expect(item.error === null || typeof item.error === 'string').toBe(true)
   if (item.plugin !== null) {
@@ -74,6 +78,35 @@ describe('节点类型目录', () => {
     const anon = new ApiClient(ctx.baseUrl)
     const res = await anon.get('/api/nodetypes')
     expect(res.status, `匿名访问节点目录：${describeResponse(res)}`).toBe(401)
+  })
+
+  it('includes the built-in multi-channel alert node with flow/hook scopes and fixed-copy schema', async () => {
+    const res = await admin().get('/api/nodetypes')
+    expect(res.status, describeResponse(res)).toBe(200)
+    const item = res.body.items.find((i: any) => i.code === 'alerts.notify')
+    expect(item, '内置告警节点 alerts.notify 应出现在节点目录').toBeTruthy()
+    checkNodeTypeInfo(item, 'alerts.notify')
+    expect(item).toMatchObject({
+      displayName: '告警',
+      sideEffects: true,
+      scopes: ['flow', 'hook'],
+      runInTestMode: true,
+      available: true,
+      error: null,
+      plugin: { name: '@epscheduler/plugin-alerts', version: '1.0.0' },
+    })
+    const channels = item.configSchema.properties?.channels
+    expect(channels?.type).toBe('array')
+    expect(channels?.minItems).toBe(1)
+    const props = channels?.items?.properties ?? {}
+    expect(props.type?.enum).toEqual(['feishu_group', 'feishu_user', 'webhook'])
+    expect(props.target?.type).toBe('string')
+    expect(channels?.items?.required).toEqual(expect.arrayContaining(['type', 'target']))
+    // Fixed-copy node: no message body/card/template knobs exposed.
+    for (const forbidden of ['text', 'message', 'body', 'card', 'template']) {
+      expect(props[forbidden], `告警节点不应暴露 ${forbidden} 配置`).toBeUndefined()
+      expect(item.configSchema.properties?.[forbidden], `告警节点不应暴露 ${forbidden} 配置`).toBeUndefined()
+    }
   })
 
   it('GET /api/nodetypes 列出通用节点包全部 13 个节点，NodeTypeInfo 字段齐全且可用', async () => {
@@ -97,6 +130,8 @@ describe('节点类型目录', () => {
       expect(item.available, `${code} 应可用：${JSON.stringify(item)}`).toBe(true)
       expect(item.error, `${code}.error 应为 null：${JSON.stringify(item)}`).toBeNull()
       expect(item.displayName, `${code}.displayName 应为「${GENERAL_DISPLAY_NAMES[code]}」`).toBe(GENERAL_DISPLAY_NAMES[code])
+      expect(item.scopes).toEqual(['flow', 'hook'])
+      expect(item.runInTestMode).toBe(false)
     }
     // 「代码」「脚本」两节点的 configSchema 暴露 language 枚举（默认 python）与可选 runtime（运行环境）
     for (const code of ['general.code', 'general.script']) {

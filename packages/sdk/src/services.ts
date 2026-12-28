@@ -141,6 +141,8 @@ export interface GraphService {
   /** Validate a draft; `options.userId` is the acting user id exposed to node/hook validators as `ctx.userId`. */
   validate(draft: JobDraft, options?: { userId?: number }): Promise<GraphValidationResult>
   validateSchedule(schedule: ScheduleSpec): Issue[]
+  /** Validate every schedule in a job and their cross-schedule constraints. */
+  validateSchedules(schedules: ScheduleSpec[]): Issue[]
 }
 
 export interface CreateJobInput {

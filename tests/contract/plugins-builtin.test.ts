@@ -135,7 +135,7 @@ describe('内置插件（12 个）：general 只读与完整内置目录', () =>
     })
     expect(adminEntry.installedAt).toMatch(ISO)
 
-    // 其余 7 个内置：字段/名称/canDisable/requires 按契约（permissions/nodes []、source/error null、v1.0.0）
+    // 其余 7 个内置：字段/名称/canDisable/requires 按契约（permissions 空；alerts 额外提供 alerts.notify；source/error null；v1.0.0）
     for (const spec of BUILTIN_SPECS) {
       if (spec.name === BUILTIN || spec.name === ADMIN) continue
       const entry = items.find((p: any) => p.name === spec.name)
@@ -152,7 +152,7 @@ describe('内置插件（12 个）：general 只读与完整内置目录', () =>
         displayName: spec.displayName,
         source: null,
         permissions: [],
-        nodes: [],
+        nodes: spec.nodes ?? [],
         builtin: true,
         canDisable: spec.canDisable,
         requires: spec.requires,

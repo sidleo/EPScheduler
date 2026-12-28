@@ -213,6 +213,7 @@ export class Jobs implements JobsService {
       owner: draft.owner,
       enabled: Boolean(row.enabled),
       schedule: draft.schedule,
+      schedules: draft.schedules,
       revisionNo: revision ? revision.revNo : null,
       revisionDirty: dirty,
       nextRunAt: row.next_run_at,
@@ -290,6 +291,7 @@ export class Jobs implements JobsService {
       tags: [],
       owner: actor,
       schedule: { kind: 'manual', timezone: this.tz },
+      schedules: [{ kind: 'manual', timezone: this.tz }],
       concurrency: { policy: 'allow', queueLimit: 0, maxParallelNodes: 4 },
       defaultParams: {},
       variableDefs: [],
@@ -532,7 +534,7 @@ export class Jobs implements JobsService {
     const row = this.db.get<JobRow>('SELECT * FROM jobs WHERE code = ?', [code])
     if (!row) return
     if (!row.enabled) {
-      if (row.next_run_at !== null) this.db.run('UPDATE jobs SET next_run_at = NULL WHERE code = ?', [code])
+      if (row.next_run_at !== null) this.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ?', [code])
       return
     }
     if (this.schedulerBinding) this.schedulerBinding(code, new Date())
@@ -543,12 +545,12 @@ export class Jobs implements JobsService {
     if (typeof enabled !== 'boolean') throw ERR.invalidRequest('enabled must be a boolean')
     if (enabled) {
       const draft = normalizeForComparison(safeJsonParse(row.draft_json, {}), '')
-      const scheduleIssues = this.deps.graph.validateSchedule(draft.schedule).filter((i) => i.level === 'error')
+      const scheduleIssues = this.deps.graph.validateSchedules(draft.schedules).filter((i) => i.level === 'error')
       if (scheduleIssues.length > 0) throw ERR.validation('Job schedule is invalid', { issues: scheduleIssues })
     }
     this.db.run('UPDATE jobs SET enabled = ?, updated_at = ? WHERE code = ?', [enabled ? 1 : 0, nowIso(), code])
     if (!enabled) {
-      this.db.run('UPDATE jobs SET next_run_at = NULL WHERE code = ?', [code])
+      this.db.run('UPDATE jobs SET next_run_at = NULL, schedule_states_json = NULL WHERE code = ?', [code])
     } else if (this.schedulerBinding) {
       this.schedulerBinding(code, new Date())
     }

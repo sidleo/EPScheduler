@@ -106,9 +106,9 @@ export function builtinManifest(options: BuiltinManifestOptions): BuiltinPluginI
       name: '@epscheduler/plugin-alerts',
       version: '1.0.0',
       displayName: '告警中心',
-      description: '聚合告警源、告警确认与数据新鲜度',
+      description: '多渠道告警节点、告警源聚合、确认与数据新鲜度',
       permissions: [],
-      nodes: [],
+      nodes: [{ code: 'alerts.notify', displayName: '告警' }],
       canDisable: true,
       requires: [],
       components: [
