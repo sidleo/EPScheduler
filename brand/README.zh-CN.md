@@ -19,6 +19,7 @@
 | [`logo-horizontal-reverse.svg`](logo-horizontal-reverse.svg) | 深色背景横版组合 |
 | [`exports/`](exports/) | PNG 导出：标志 1024/512/256/128/64/32 px，横版 1024 px 宽，透明背景 |
 | [`preview.svg`](preview.svg) / [`preview.png`](preview.png) | 展示板 |
+| [`social-preview.png`](social-preview.png) | GitHub 社交预览图（1280 × 640） |
 
 ## 色板
 

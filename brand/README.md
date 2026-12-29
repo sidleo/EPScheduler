@@ -19,6 +19,7 @@ It inherits the console's warm-paper editorial palette: ink-black tile, warm-pap
 | [`logo-horizontal-reverse.svg`](logo-horizontal-reverse.svg) | Horizontal lockup for ink-black / dark backgrounds |
 | [`exports/`](exports/) | PNG exports: mark at 1024/512/256/128/64/32 px and horizontal lockup at 1024 px wide, with transparent backgrounds |
 | [`preview.svg`](preview.svg) / [`preview.png`](preview.png) | Presentation board |
+| [`social-preview.png`](social-preview.png) | GitHub social preview (1280 × 640) |
 
 ## Palette
 
