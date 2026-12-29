@@ -13,13 +13,14 @@ import { adminOf, useIsolatedServer } from '../helpers/suite.ts'
 
 const CUSTOM_PY = '/opt/synthetic-venv/bin/python'
 const CUSTOM_NODE = '/opt/synthetic-node/bin/node'
+const DEFAULT_PY = process.platform === 'win32' ? 'python' : 'python3'
 
 const ctx = useIsolatedServer({
   env: {
     EPS_RUNTIME_ENVS: JSON.stringify({
       python: {
         合成Python环境: CUSTOM_PY,
-        重复默认python: 'python3',
+        重复默认python: DEFAULT_PY,
         空值: '',
         '  ': CUSTOM_PY,
       },

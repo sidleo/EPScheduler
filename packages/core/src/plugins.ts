@@ -216,6 +216,12 @@ export async function safeExtractTarball(file: string, dest: string, limits: Ext
         try {
           const raw = String(entryPath)
           if (!raw || raw.includes('\0')) return fail(`${label}: invalid entry path`)
+          // node-tar normalizes `\` to `/` in entry.path on Windows before calling filter; the raw
+          // tar header still carries the original name, so reject backslashes from there as well.
+          const headerPath = (entry as unknown as { header?: { path?: unknown } })?.header?.path
+          if (typeof headerPath === 'string' && headerPath.includes('\\')) {
+            return fail(`${label}: backslashes are not allowed in entry paths`)
+          }
           if (raw.includes('\\')) return fail(`${label}: backslashes are not allowed in entry paths`)
           if (raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) return fail(`${label}: absolute entry paths are not allowed`)
           const normalized = raw.replace(/^\.\//, '')

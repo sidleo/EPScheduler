@@ -112,7 +112,7 @@ describe('公开 Agent Skill 下载', () => {
       expect(text, `Skill API 参考路由清单缺少：${route}`).toContain(route)
     }
 
-    const match = text.match(/```json\n([\s\S]*?)\n```/)
+    const match = text.match(/```json\r?\n([\s\S]*?)\r?\n```/)
     expect(match, 'Skill API 参考应包含一个 ```json 完整示例').toBeTruthy()
     const draft = JSON.parse(match![1]!)
     expect(draft.graph.nodes[0].typeCode).toBe('general.noop')

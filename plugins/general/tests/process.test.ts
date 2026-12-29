@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createMockProcessService, emptyProcessResult } from '@epscheduler/plugin-tooling'
@@ -533,9 +534,11 @@ describe('general.command', () => {
     const blocked = await host.runNode('general.command', { command: dangerous, shell: true }, { mode: 'real' })
     expect(blocked.status).toBe('failed')
     expect(blocked.error).toContain('allow_shell_injection')
-    const allowed = await host.runNode('general.command', { command: dangerous, shell: true, allow_shell_injection: true }, { mode: 'real' })
+    // cmd.exe has no `;` command separator; use `&` there to run two commands.
+    const allowedCommand = process.platform === 'win32' ? 'echo first&echo second' : dangerous
+    const allowed = await host.runNode('general.command', { command: allowedCommand, shell: true, allow_shell_injection: true }, { mode: 'real' })
     expect(allowed.status).toBe('success')
-    expect((allowed.output as Record<string, any>).stdout).toBe('first\nsecond\n')
+    expect((allowed.output as Record<string, any>).stdout.replace(/\r\n/g, '\n')).toBe('first\nsecond\n')
     // In exec mode the strings ";" "&" are just ordinary arguments and allowed.
     const execMode = await host.runNode('general.command', { command: [node, '-e', 'console.log(process.argv[1])', 'a;b'] }, { mode: 'real' })
     expect((execMode.output as Record<string, any>).stdout).toBe('a;b\n')
@@ -622,7 +625,8 @@ describe('general.command', () => {
     expect(traversal.status).toBe('failed')
     expect(traversal.error).toContain('cwd')
 
-    const outside = await host.runNode('general.command', { command: ['echo', 'x'], cwd: '/tmp' }, { mode: 'real', assets: assetsService })
+    // A real directory outside the assets root on every platform (assets roots themselves live under tmpdir()).
+    const outside = await host.runNode('general.command', { command: ['echo', 'x'], cwd: tmpdir() }, { mode: 'real', assets: assetsService })
     expect(outside.status).toBe('failed')
     expect(outside.error).toContain('资产根目录')
 

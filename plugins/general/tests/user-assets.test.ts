@@ -194,8 +194,10 @@ describe('other general nodes keep legacy assets behavior', () => {
     const legacy = tracked(assets({ 'work/keep.txt': 'x' }))
     const user = tracked(assets({ 'work/keep.txt': 'y' }))
     const def = definitionOf('general.command')
+    // `pwd` on Windows CI can resolve to Git's MSYS pwd and print a POSIX path, so ask Node directly.
+    const node = process.execPath
     const result = await def.execute(
-      { config: { command: ['pwd'], cwd: 'work' }, params: {}, variables: {} },
+      { config: { command: [node, '-e', 'console.log(process.cwd())'], cwd: 'work' }, params: {}, variables: {} },
       runCtx(legacy, user),
     )
     expect(result.returncode).toBe(0)

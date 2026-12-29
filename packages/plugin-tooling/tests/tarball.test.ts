@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { PluginKitError } from '../src/errors.js'
@@ -245,7 +245,7 @@ describe('safe extraction', () => {
       expect(readFileSync(join(result.packageDir, 'dist/index.js'), 'utf8')).toBe('export default 1\n')
       const stat = readFileSync(join(result.packageDir, 'package.json'), 'utf8')
       expect(JSON.parse(stat).name).toBe('@example/eps-plugin-demo')
-      expect(result.packageDir.endsWith('/package')).toBe(true)
+      expect(basename(result.packageDir)).toBe('package')
     } finally {
       removeDir(root)
     }
@@ -369,9 +369,13 @@ describe('packing', () => {
       symlinkSync('/etc/hosts', join(linked, 'dist', 'leak.txt'))
       expect(() => packTarball(linked)).toThrow(/符号链接|symlink-in-package/)
       removeDir(linked)
-      const unsafe = createPackageDir(validManifest({ files: ['dist'] }), { 'dist/bad:name.js': 'export {}\n' })
-      expect(() => packTarball(unsafe)).toThrow(PluginKitError)
-      removeDir(unsafe)
+      // NTFS cannot create filenames with characters like `:` (it becomes an alternate data stream),
+      // so the cross-platform unsafe-name check is exercised directly by the checkTarballPath tests.
+      if (process.platform !== 'win32') {
+        const unsafe = createPackageDir(validManifest({ files: ['dist'] }), { 'dist/bad:name.js': 'export {}\n' })
+        expect(() => packTarball(unsafe)).toThrow(PluginKitError)
+        removeDir(unsafe)
+      }
       const lifecycle = createPackageDir(validManifest({ scripts: { postinstall: 'node x' } }), { 'dist/index.js': 'export {}\n' })
       expect(() => packTarball(lifecycle)).toThrow(/生命周期脚本|lifecycle-script/)
       removeDir(lifecycle)

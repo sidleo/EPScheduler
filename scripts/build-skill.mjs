@@ -115,7 +115,9 @@ async function main() {
         __EPS_SKILL__: 'true',
       },
     })
-    const read = (rel) => readFileSync(join(skillSrc, rel), 'utf8').replaceAll('{{VERSION}}', VERSION)
+    // Normalize CRLF so the archive bytes (and its published sha256) are identical on every platform.
+    const read = (rel) =>
+      readFileSync(join(skillSrc, rel), 'utf8').replaceAll('\r\n', '\n').replaceAll('{{VERSION}}', VERSION)
     const entries = [
       { path: 'epscheduler/SKILL.md', data: Buffer.from(read('SKILL.md'), 'utf8') },
       { path: 'epscheduler/scripts/eps.mjs', data: readFileSync(cliOut) },

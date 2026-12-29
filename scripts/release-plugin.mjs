@@ -27,7 +27,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
@@ -791,41 +791,52 @@ function resolveThroughExistingParent(target) {
   }
   let real
   try {
-    real = realpathSync(current)
+    real = realpathSync.native(current)
   } catch {
     real = current
   }
   return tail.length > 0 ? join(real, ...tail) : real
 }
 
+/** Canonical repo-relative path in git's forward-slash form. */
+function toGitPath(repoRoot, target) {
+  const rel = relative(repoRoot, target)
+  return rel === '' ? '.' : rel.split(sep).join('/')
+}
+
+/** Whether target lives strictly inside repoRoot (paths must already be canonical). */
+function isInsideRoot(repoRoot, target) {
+  const rel = relative(repoRoot, target)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
 function resolveGitState(packageDir, allowDirty, outDir) {
   let repoRoot
   try {
-    repoRoot = realpathSync(resolve(git(packageDir, ['rev-parse', '--show-toplevel']).trim()))
+    // `.native` resolves Windows 8.3 short names/casing so relative() below yields a valid git pathspec.
+    repoRoot = realpathSync.native(resolve(git(packageDir, ['rev-parse', '--show-toplevel']).trim()))
   } catch {
     die(`${packageDir} is not inside a git repository; commit the package or pass a valid --package directory`)
   }
   const commit = git(repoRoot, ['rev-parse', 'HEAD']).trim().toLowerCase()
   if (!HEX40_RE.test(commit)) die(`git HEAD is not a 40-character commit SHA: ${JSON.stringify(commit)}`)
   if (!allowDirty) {
-    const packageAbs = realpathSync(resolve(packageDir))
-    const packageRel = packageAbs === repoRoot ? '.' : packageAbs.slice(repoRoot.length + 1).split(sep).join('/')
-    const pathspecs = [packageRel]
+    const packageAbs = realpathSync.native(resolve(packageDir))
+    const pathspecs = [toGitPath(repoRoot, packageAbs)]
     if (outDir) {
       const outAbs = resolveThroughExistingParent(outDir)
-      if (outAbs.startsWith(repoRoot + sep)) {
-        const outRel = outAbs.slice(repoRoot.length + 1).split(sep).join('/')
-        pathspecs.push(`:(exclude)${outRel}`)
+      if (isInsideRoot(repoRoot, outAbs)) {
+        pathspecs.push(`:(exclude)${toGitPath(repoRoot, outAbs)}`)
       }
     }
     let scriptPath
     try {
-      scriptPath = realpathSync(resolve(SCRIPT_PATH))
+      scriptPath = realpathSync.native(resolve(SCRIPT_PATH))
     } catch {
       scriptPath = resolve(SCRIPT_PATH)
     }
-    if (scriptPath.startsWith(repoRoot + sep)) {
-      const scriptRel = scriptPath.slice(repoRoot.length + 1).split(sep).join('/')
+    if (isInsideRoot(repoRoot, scriptPath)) {
+      const scriptRel = toGitPath(repoRoot, scriptPath)
       if (!pathspecs.includes(scriptRel)) pathspecs.push(scriptRel)
     }
     const status = git(repoRoot, ['status', '--porcelain', '--untracked-files=all', '--', ...pathspecs]).trim()

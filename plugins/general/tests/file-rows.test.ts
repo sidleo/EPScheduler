@@ -58,8 +58,9 @@ describe('general file nodes', () => {
     expect(out.content).toBe('user')
     await expect(read.execute({ config: { path: '../legacy/secret.txt', format: 'text' }, params: {}, variables: {} }, ctx(user, legacy))).rejects.toThrow('安全相对路径')
     const outside = mkdtempSync(join(tmpdir(), 'eps-outside-')); dirs.push(outside); writeFileSync(join(outside, 'x.txt'), 'outside')
-    const link = join(user.root, 'link.txt')
-    try { (await import('node:fs/promises')).symlink(outside + '/x.txt', link); await expect(read.execute({ config: { path: 'link.txt', format: 'text' }, params: {}, variables: {} }, ctx(user))).rejects.toThrow('个人资源目录之外') } catch (error: any) { if (error?.code !== 'EPERM') throw error }
+    // A junction (directory symlink) works on Windows without extra privileges; file symlinks can fail there.
+    const link = join(user.root, 'linkdir')
+    try { symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir'); await expect(read.execute({ config: { path: 'linkdir/x.txt', format: 'text' }, params: {}, variables: {} }, ctx(user))).rejects.toThrow('个人资源目录之外') } catch (error: any) { if (error?.code !== 'EPERM') throw error }
   })
 
   it('appends CSV without repeating headers, validates existing schema/JSONL and inserts missing newlines', async () => {

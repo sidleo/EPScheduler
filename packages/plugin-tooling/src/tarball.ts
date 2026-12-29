@@ -13,7 +13,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { assertOk, hasErrors, issue, PluginKitError, type ValidationIssue } from './errors.js'
 import {
@@ -446,7 +446,8 @@ export function extractTarballSync(data: Uint8Array, destDir: string, options: E
       const slash = check.path.lastIndexOf('/')
       mkdirSafe(root, slash === -1 ? '' : check.path.slice(0, slash))
       const target = resolve(root, check.path)
-      if (target !== packageDir && !target.startsWith(`${packageDir}/`)) {
+      const withinPackage = relative(packageDir, target)
+      if (withinPackage === '' || withinPackage.startsWith('..') || isAbsolute(withinPackage)) {
         throw new PluginKitError('插件 tarball 校验失败，拒绝解包', [
           issue('error', 'extract-path-escape', `解包路径越出 package 目录: ${entry.path}`),
         ])
