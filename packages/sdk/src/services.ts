@@ -66,6 +66,20 @@ export interface AuthContext {
   user: User
   csrfToken: string
   tokenHash: string
+  /** `session` is a login session (cookie or login access token); `agentToken` is a long-lived agent access token. */
+  kind: 'session' | 'agentToken'
+}
+
+/** One user-issued agent access token (metadata only; the plaintext token is never listed). */
+export interface AiTokenInfo {
+  id: number
+  name: string
+  createdAt: string
+}
+
+/** Result of creating an agent access token; `token` is returned once and stored only as a hash. */
+export interface CreateAiTokenResult extends AiTokenInfo {
+  token: string
 }
 
 export interface CreateUserInput {
@@ -99,6 +113,9 @@ export interface AuthService {
   updateUser(id: number, patch: UpdateUserInput): User
   changePassword(userId: number, currentPassword: string, newPassword: string, keepTokenHash?: string): void
   deleteUser(id: number, actorId?: number): void
+  createAiToken(userId: number, name: string): CreateAiTokenResult
+  listAiTokens(userId: number): AiTokenInfo[]
+  revokeAiToken(userId: number, id: number): void
 }
 
 export interface AuditInput {

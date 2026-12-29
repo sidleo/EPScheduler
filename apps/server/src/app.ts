@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inflateRawSync } from 'node:zlib'
 import { Context } from 'cordis'
 import {
   apiPlugin,
@@ -35,6 +36,8 @@ export interface StartServerOptions {
   fetcher?: Fetcher
   version?: string
   webDist?: string | null
+  /** Path to the built agent skill archive (epscheduler-skill.zip). */
+  skillZipPath?: string | null
   schedulerDisabled?: boolean
   schedulerTickMs?: number
   activationTimeoutMs?: number
@@ -85,6 +88,66 @@ function resolveWebDist(option: string | null | undefined): string | null {
   return null
 }
 
+function resolveSkillZip(option: string | null | undefined): string | null {
+  if (option === null) return null
+  if (typeof option === 'string' && option !== '') {
+    const explicit = resolve(option)
+    if (!existsSync(explicit)) throw new Error(`Agent Skill archive not found: ${explicit}`)
+    return explicit
+  }
+  if (env('EPS_SKILL_DISABLED') === '1') return null
+  const explicit = env('EPS_SKILL_PATH') ? resolve(env('EPS_SKILL_PATH')!) : null
+  if (explicit) {
+    if (!existsSync(explicit)) throw new Error(`Agent Skill archive not found: ${explicit}`)
+    return explicit
+  }
+  const candidates: string[] = []
+  const here = dirname(fileURLToPath(import.meta.url))
+  candidates.push(resolve(here, 'agent-skill/epscheduler-skill.zip'))
+  candidates.push(resolve(here, '../dist/agent-skill/epscheduler-skill.zip'))
+  candidates.push(resolve(process.cwd(), 'apps/server/dist/agent-skill/epscheduler-skill.zip'))
+  return candidates.find((p) => existsSync(p)) ?? null
+}
+
+function packageVersion(): string {
+  try {
+    const file = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
+    const pkg = JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }
+    if (typeof pkg.version === 'string' && pkg.version !== '') return pkg.version
+  } catch {
+    /* fall through */
+  }
+  return '1.0.0'
+}
+
+/** Read the version stamped into SKILL.md inside the deterministic skill ZIP. */
+function readSkillArchiveVersion(zipPath: string): string | null {
+  try {
+    const buf = readFileSync(zipPath)
+    let offset = 0
+    while (offset + 30 <= buf.length && buf.readUInt32LE(offset) === 0x04034b50) {
+      const method = buf.readUInt16LE(offset + 8)
+      const compressedSize = buf.readUInt32LE(offset + 18)
+      const nameLen = buf.readUInt16LE(offset + 26)
+      const extraLen = buf.readUInt16LE(offset + 28)
+      const name = buf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8')
+      const dataStart = offset + 30 + nameLen + extraLen
+      if (dataStart + compressedSize > buf.length) return null
+      if (name === 'epscheduler/SKILL.md') {
+        const compressed = buf.subarray(dataStart, dataStart + compressedSize)
+        const data = method === 8 ? inflateRawSync(compressed) : method === 0 ? compressed : null
+        if (!data) return null
+        const match = /^Bundled CLI version:\s*(\S+)/m.exec(data.toString('utf8'))
+        return match?.[1] ?? null
+      }
+      offset = dataStart + compressedSize
+    }
+  } catch {
+    /* malformed archive */
+  }
+  return null
+}
+
 export async function startServer(options: StartServerOptions = {}): Promise<RunningServer> {
   const log: (level: LogLevel, message: string) => void =
     options.onLog ??
@@ -99,7 +162,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
   const host = options.host ?? env('EPS_HOST') ?? '127.0.0.1'
   const port = options.port ?? (env('EPS_PORT') !== undefined ? Number(env('EPS_PORT')) : 9434)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid EPS_PORT: ${String(port)}`)
-  const version = options.version ?? env('EPS_VERSION') ?? '1.0.0'
+  const version = options.version ?? env('EPS_VERSION') ?? packageVersion()
   const adminUsername = options.adminUsername ?? env('EPS_ADMIN_USERNAME') ?? 'admin'
   const adminPassword = options.adminPassword ?? env('EPS_ADMIN_PASSWORD') ?? 'admin123'
   const githubToken = options.githubToken ?? env('EPS_GITHUB_TOKEN')
@@ -120,6 +183,18 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
         : rawTrustProxy
   const defaultTimezone = options.defaultTimezone ?? env('EPS_TIMEZONE') ?? 'Asia/Shanghai'
   const webDist = resolveWebDist(options.webDist)
+  const skillZipPath = resolveSkillZip(options.skillZipPath)
+  if (skillZipPath) {
+    const archiveVersion = readSkillArchiveVersion(skillZipPath)
+    if (!archiveVersion) {
+      throw new Error(`Cannot read the Agent Skill version from ${skillZipPath}. Rebuild it with pnpm build:skill.`)
+    }
+    if (archiveVersion !== version) {
+      throw new Error(
+        `Agent Skill archive version ${archiveVersion} does not match server version ${version}. Rebuild it with EPS_VERSION=${version} pnpm build:skill.`,
+      )
+    }
+  }
 
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(assetsDir, { recursive: true })
@@ -148,7 +223,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
     activationTimeoutMs,
     onLog: log,
   })
-  await ctx.plugin(apiPlugin, { host, port, version, webDist, cookieSecure, trustProxy })
+  await ctx.plugin(apiPlugin, { host, port, version, webDist, skillZipPath, cookieSecure, trustProxy })
 
   // Seed the local development administrator only when the users table is empty.
   const usingDefaultAdmin = adminUsername === 'admin' && adminPassword === 'admin123'

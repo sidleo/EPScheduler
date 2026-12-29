@@ -9,11 +9,18 @@
 { "error": { "code": "invalid_request", "message": "human readable", "details": null } }
 ```
 
-HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找到，409 冲突，413 载荷过大，415 不支持的归档，422 schema 校验失败，429 限流，500 内部错误，502/503/504 上游插件源不可用。
+HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找到，409 冲突，413 载荷过大，415 不支持的归档，422 schema 校验失败，429 限流，500 内部错误，502/503/504 上游插件源不可用（服务端未构建 Agent Skill 归档时返回 503 `skill_unavailable`）。
 
 分页列表端点（`GET /api/jobs`、`GET /api/runs`、`GET /api/system/audits`）接受 `page`（默认 1）与 `size`（默认 20，最大 200），并返回 `{items, total, page, size}`；其他列表端点按各自章节说明返回不分页的 `{items}` 结构。
 
-稳定错误码包括 `invalid_request`、`unauthenticated`、`forbidden`、`csrf_failed`、`not_found`、`conflict`、`revision_dirty`、`revision_missing`、`host_version_mismatch`、`plugin_version_mismatch`、`plugin_unavailable`、`plugin.already_installed`、`plugin.unsupported_url`、`plugin.unreachable`、`plugin.private_repository`、`plugin.no_release`、`plugin.invalid_index`、`plugin.digest_mismatch`、`plugin.release_mismatch`、`plugin.incompatible`、`plugin.invalid_package`、`plugin.duplicate_node`、`plugin.activation_failed`、`plugin.active_runs`、`plugin.referenced_by_revision`、`plugin.upload_too_large`、`plugin.unsupported_archive`、`plugin.upload_expired`、`plugin.builtin_readonly`、`plugin.builtin_name_reserved`、`plugin.builtin_conflict`、`plugin.extension_invalid`、`plugin.extension_conflict`、`plugin.extension_id_conflict`、`plugin.dependency_unavailable`、`plugin.required_by`、`plugin.disabled`、`plugin.component_not_found`、`plugin.component_readonly`、`plugin.component_required_by`、`plugin.component_dependency_unavailable`、`plugin.component_in_use`、`alert_not_found` 与 `internal_error`。代码资产编辑新增 `invalid_asset_path`、`asset_not_found`、`asset_unsupported_type`、`asset_too_large`、`asset_not_text`、`asset_conflict` 与 `asset_owner_unavailable`（个人执行作用域不可用）。
+稳定错误码包括 `invalid_request`、`unauthenticated`、`forbidden`、`csrf_failed`、`not_found`、`conflict`、`revision_dirty`、`revision_missing`、`host_version_mismatch`、`plugin_version_mismatch`、`plugin_unavailable`、`plugin.already_installed`、`plugin.unsupported_url`、`plugin.unreachable`、`plugin.private_repository`、`plugin.no_release`、`plugin.invalid_index`、`plugin.digest_mismatch`、`plugin.release_mismatch`、`plugin.incompatible`、`plugin.invalid_package`、`plugin.duplicate_node`、`plugin.activation_failed`、`plugin.active_runs`、`plugin.referenced_by_revision`、`plugin.upload_too_large`、`plugin.unsupported_archive`、`plugin.upload_expired`、`plugin.builtin_readonly`、`plugin.builtin_name_reserved`、`plugin.builtin_conflict`、`plugin.extension_invalid`、`plugin.extension_conflict`、`plugin.extension_id_conflict`、`plugin.dependency_unavailable`、`plugin.required_by`、`plugin.disabled`、`plugin.component_not_found`、`plugin.component_readonly`、`plugin.component_required_by`、`plugin.component_dependency_unavailable`、`plugin.component_in_use`、`skill_unavailable`、`alert_not_found` 与 `internal_error`。代码资产编辑新增 `invalid_asset_path`、`asset_not_found`、`asset_unsupported_type`、`asset_too_large`、`asset_not_text`、`asset_conflict` 与 `asset_owner_unavailable`（个人执行作用域不可用）。
+
+## Agent Skill
+
+- `GET /api/agent/skill/manifest` 无需认证，返回 `{version, filename, bytes, sha256, downloadUrl}`，并带 `cache-control: no-cache`。`version` 为当前运行的服务端版本，`filename` 为 `epscheduler-skill-<version>.zip`，`downloadUrl` 为 `/api/agent/skill/download`，`bytes` 与 `sha256` 描述 ZIP 归档。
+- `GET /api/agent/skill/download` 无需认证，以 `application/zip` 返回归档，并带 `content-disposition: attachment; filename="epscheduler-skill-<version>.zip"`、准确的 `content-length` 与 `cache-control: no-cache`。归档包含 `epscheduler/SKILL.md`、`epscheduler/scripts/eps.mjs`（单文件 ESM `eps` CLI）与 `epscheduler/references/api.md`（当前版本的 HTTP 参考）。它不包含凭据、用户数据或已安装插件清单。服务端未构建该归档时，两个接口均返回 503 `skill_unavailable`；显式配置的归档路径缺失、无法读取或版本与服务端不一致时，服务端启动失败，不提供旧归档。
+- Skill 版本随服务端版本走。内置 CLI 要求 Node.js 24+，在 `~/.eps/config.json`（权限 0600；可用 `EPS_CONFIG_DIR` 改目录）保存命名实例。`eps instance add <name> --server <url> --token <token>|--token-stdin [--use] [--replace]` 会先用 `GET /api/auth/me` 校验 Agent 令牌再保存；同名实例未传 `--replace` 时拒绝覆盖。`instance list`、`instance use <name>`、`instance remove <name>` 管理实例，命令可用 `--instance <name>` 指定目标。`eps api <METHOD> <PATH> [--body <json>]` 使用所选实例保存的令牌调用任意接口；`eps skill check-update [--all]` 比较内置 CLI 版本与各实例的 manifest（`updateAvailable` 表示服务端 Skill 更新；不可达实例按实例报告 `error`）。`eps login` 可为命名实例保存会话令牌。显式 `--token` 覆盖所选实例令牌；`EPS_SERVER`/`EPS_TOKEN` 是回退设置；显式 `--server` 指向其他 origin 时不会复用所选实例保存的令牌。
+- 登录用户在 Web「Agent 接入」弹窗（顶栏用户头像旁图标，用户菜单中也可打开）下载 Skill 并管理 Agent 访问令牌。令牌仍可通过 `/api/auth/ai-tokens` 管理。创建令牌后，弹窗可复制一次性接入提示词，包含 Skill 下载地址、实例地址、建议实例名与令牌。
 
 ## 认证与角色
 
@@ -27,6 +34,11 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
   （否则 400 `invalid_current_password`）；新密码与创建/重置同为至少 6 个字符规则。
   当前会话保持有效，该用户的其他会话全部失效；成功修改审计为 `auth.password.change`。
   Cookie 请求需要 CSRF；Bearer 请求不需要。
+- `GET /api/auth/ai-tokens`（仅登录会话，仅本人）→ `{items: [{id, name, createdAt}]}`，按 id 倒序；不返回明文令牌或哈希。
+- `POST /api/auth/ai-tokens`（仅登录会话，仅本人）请求体 `{name}`（去除首尾空白后 1–100 字符，否则 400 `invalid_request`）→ 201 `{id, name, createdAt, token}`。`token` 是以 `eps_ai_` 开头的随机不透明值，只在创建响应中返回一次；服务端仅保存其哈希。令牌沿用所属用户的角色与作业可见性，可长期作为 `Authorization: Bearer <token>` 使用，无固定有效期，Bearer 写入不需要 CSRF 头。成功创建审计 `auth.ai_token.create`（target 为令牌 id，details `{name}`，不含令牌）。
+- `DELETE /api/auth/ai-tokens/:id`（仅登录会话，仅本人）→ 204；不存在或属于其他用户返回 404 `not_found`。成功撤销立即生效并审计 `auth.ai_token.revoke`（target 为令牌 id）。
+- 修改密码与退出登录不会撤销已创建的 Agent 访问令牌；停用用户会吊销其 Agent 访问令牌（重新启用后旧令牌仍失效），删除用户时一并删除。令牌只保存哈希，无法再次查看明文。
+- Agent 访问令牌不能列出、创建或撤销 Agent 访问令牌；上述管理接口要求登录会话（Cookie 或登录 accessToken），使用 Agent 访问令牌访问时返回 403 `forbidden`。
 - 使用 Cookie 认证的写请求必须提供与 `csrfToken` 相等的 `x-csrf-token`。使用 Bearer 认证的写请求不需要 CSRF 头。CSRF 与 webhook token 的比较均使用常量时间。
 - 密码哈希使用内存困难型加盐哈希（`scrypt`）。本地开发种子为 `admin` / `admin123`，除非被 `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` 覆盖；生产部署必须修改它。重复失败登录会按用户名与来源 IP 在内存中节流。
 - 未知用户与错误密码的登录响应完全一致。
@@ -36,8 +48,9 @@ HTTP 状态码：400 无效输入，401 未认证，403 禁止/CSRF，404 未找
 
 | 能力 | viewer | operator | editor | admin |
 |---|:--:|:--:|:--:|:--:|
-| 公开：`/api/health`、`POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
+| 公开：`/api/health`、`POST /api/auth/login`、`GET /api/agent/skill/manifest`、`GET /api/agent/skill/download` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/change-password`（任意活跃会话；仅本人密码） | ✓ | ✓ | ✓ | ✓ |
+| 管理自己的 Agent 访问令牌（`GET`/`POST /api/auth/ai-tokens`、`DELETE /api/auth/ai-tokens/:id`，仅登录会话、仅本人） | ✓ | ✓ | ✓ | ✓ |
 | 读取作业、修订、节点类型、运行、日志、事件、系统信息/统计（非管理员的作业/运行仅限可见作业） | ✓ | ✓ | ✓ | ✓ |
 | 读取扩展目录/UI/slots/设置/命令与扩展静态资源（`/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`） | ✓ | ✓ | ✓ | ✓ |
 | 创建/读取/更新/删除自己的个人代码资产（`/api/assets/code*`，仅本人作用域） | ✓ | ✓ | ✓ | ✓ |
@@ -70,11 +83,12 @@ Webhook 路由 `/webhook/:token`、`/api/webhooks/:token` 与 `/api/hooks/:token
 
 ## 内核与插件 API 归属
 
-内核只提供认证、管理插件、暴露扩展、报告系统状态和推送事件所需的端点。业务与管理路由都是由内置插件注册的完整宿主路由，仅在其所属内置插件启用期间可用。
+内核只提供认证、发布 Agent Skill 归档、管理插件、暴露扩展、报告系统状态和推送事件所需的端点。业务与管理路由都是由内置插件注册的完整宿主路由，仅在其所属内置插件启用期间可用。
 
 | 接口面 | 归属 | 可用性 |
 |---|---|---|
 | `GET /api/health`、`/api/auth/*` | 内核（`ctx.auth` / `ctx.api`） | 始终可用 |
+| `GET /api/agent/skill/manifest`、`GET /api/agent/skill/download` | 内核（`ctx.api`） | 公开；始终可用；随服务端版本发布的 Agent Skill 清单与 ZIP 归档（`application/zip`） |
 | `GET /api/plugins` | 内核（`ctx.plugins`） | `read`；匿名 401 |
 | `/api/plugins/*` 管理与解析、上传端点 | 内核（`ctx.plugins`） | `admin`；始终可用 |
 | `/api/ext/ui`、`/api/ext/pages`、`/api/ext/slots`、`/api/ext/settings`、`/api/ext/commands`、`/api/ext/assets/*`、`/api/ext/api/*`、`/api/ext/cli/*` | 内核（`ctx.extensions`） | 路由始终存在；贡献项随插件生命周期、组件状态与角色白名单生效 |
@@ -637,7 +651,7 @@ interface NodeTypeInfo {
 `x-options-url` 渲染通用下拉框，通过携带 Cookie 的同源 `GET` 加载，响应为
 `{items: [{value, label}]}`。`x-empty-text`、`x-empty-link` 与
 `x-empty-link-label` 定制空态；当前值不在选项中时保留为禁用选项，绝不静默
-清空。`description` 是面向智能体/API/CLI 的详细技术文档，Web 表单与 Tooltip 都不渲染
+清空。`description` 是面向 Agent/API/CLI 的详细技术文档，Web 表单与 Tooltip 都不渲染
 它。可选字符串扩展 `x-help` 是简洁的人类提示，在字段 label 旁以信息图标和 hover/focus
 Tooltip 展示；必填星号、校验错误与 loading 状态仍就地展示。`x-help` 是可操作的简洁
 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是一段长说明。
@@ -951,7 +965,7 @@ hash）展示这些分区。设置页由始终启用的 `@epscheduler/plugin-set
 
 以下用户与审计端点是由内置 `@epscheduler/plugin-admin` 拥有的宿主路由。它们要求 `admin`，保留原有的 RBAC、CSRF 与审计行为；admin 插件停用期间对任何调用者（包括未认证请求）返回 404 `not_found`，重新启用后恢复。
 
-- `GET /api/system/audits?page=&size=`（admin）→ 分页审计记录：`{id, at, actor, action, target, details, ip}`。`details` 会针对 password、secret、token、cookie、authorization、apiKey、accessToken 与 refreshToken 等键递归脱敏。必需审计的动作包括登录成功/失败、登出、修改密码、作业创建/更新/删除、校验/发布/回滚/启用/禁用、运行启动/停止/重试、webhook 触发、用户创建/更新/删除、插件 resolve/install/enable/disable/rollback/remove/install-bundle、组件启停、资产写入/删除以及调度/钩子事件。审计行仅追加。
+- `GET /api/system/audits?page=&size=`（admin）→ 分页审计记录：`{id, at, actor, action, target, details, ip}`。`details` 会针对 password、secret、token、cookie、authorization、apiKey、accessToken 与 refreshToken 等键递归脱敏；独立出现的 `eps_ai_` 前缀 Agent 访问令牌同样会被脱敏。必需审计的动作包括登录成功/失败、登出、修改密码、Agent 访问令牌创建/撤销、作业创建/更新/删除、校验/发布/回滚/启用/禁用、运行启动/停止/重试、webhook 触发、用户创建/更新/删除、插件 resolve/install/enable/disable/rollback/remove/install-bundle、组件启停、资产写入/删除以及调度/钩子事件。审计行仅追加。
 - `GET /api/users`（admin）→ `{items: User[]}`。
 - `POST /api/users`（admin）请求体 `{username, displayName, password, role}` → 201 `User`。
 - `PATCH /api/users/:id`（admin）请求体为部分用户/密码字段 → `User`。
@@ -1115,7 +1129,7 @@ CSRF。浏览器编辑器使用以下端点（均属于内置 `assets` 插件并
 作业的用户提供 **上传文件**、**选择已有文件**、**在线编辑** 以及指向 `/files` 的
 **管理我的文件** 链接；作业编辑器中的只读角色只看到当前文件/空态，不显示操作按钮或原始
 路径输入。底层节点配置仍保存 `module_path`（`general.code`）或 `path`（`general.script`），
-API、CLI 与智能体 Schema 不变。`general.code` 需要入口函数且只运行该函数；
+API、CLI 与 Agent Schema 不变。`general.code` 需要入口函数且只运行该函数；
 `general.script` 运行整个文件，没有函数名。
 
 - `GET /api/assets/code?path=<relative-path>` → 200

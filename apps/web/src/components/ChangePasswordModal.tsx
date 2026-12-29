@@ -88,7 +88,7 @@ export function ChangePasswordModal({ open, onClose }: { open: boolean; onClose:
         type="info"
         showIcon
         title="修改后当前登录保持有效，其他设备上的登录会失效。"
-        description="新密码至少 6 位，不限制字符组成。"
+        description="新密码至少 6 位，不限制字符组成。修改密码不会撤销已创建的 Agent 访问令牌。"
       />
       <Form
         form={form}

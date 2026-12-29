@@ -378,6 +378,24 @@ CREATE INDEX IF NOT EXISTS idx_job_authorizations_user ON job_authorizations(use
 `)
 }
 
+/**
+ * Idempotent agent access token table (no versioned migration): only the SHA-256 hash of each
+ * token is stored, and rows are removed with the owning user. Applied on every open so old
+ * databases gain the table without changing schema_migrations.
+ */
+export function ensureAiTokenTables(db: DatabaseSync): void {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS ai_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_tokens_user ON ai_tokens(user_id);
+`)
+}
+
 export function runMigrations(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -412,6 +430,7 @@ export function runMigrations(db: DatabaseSync): void {
   ensureScheduleStateColumns(db)
   ensureBackfillTables(db)
   ensureJobAccessSchema(db)
+  ensureAiTokenTables(db)
 }
 
 export class Db implements DbService {

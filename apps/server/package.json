@@ -19,7 +19,7 @@
   "scripts": {
     "dev": "pnpm run build:deps && tsx src/index.ts",
     "start": "node dist/index.js",
-    "build": "pnpm run build:deps && tsc -p tsconfig.json",
+    "build": "pnpm run build:deps && tsc -p tsconfig.json && node ../../scripts/build-skill.mjs",
     "typecheck": "pnpm run build:deps && tsc --noEmit -p tsconfig.json",
     "test": "vitest run --root ../.. apps/server/tests",
     "build:deps": "pnpm --filter @epscheduler/sdk build && pnpm --filter @epscheduler/core build && pnpm --filter @epscheduler/plugin-tooling build && pnpm --filter @epscheduler/plugin-general build && pnpm --filter @epscheduler/plugin-nodes build && pnpm --filter @epscheduler/plugin-assets build && pnpm --filter @epscheduler/plugin-jobs build && pnpm --filter @epscheduler/plugin-runs build && pnpm --filter @epscheduler/plugin-backfill build && pnpm --filter @epscheduler/plugin-alerts build && pnpm --filter @epscheduler/plugin-scheduler build && pnpm --filter @epscheduler/plugin-catalog build && pnpm --filter @epscheduler/plugin-admin build"

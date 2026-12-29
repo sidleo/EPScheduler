@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Avatar, Dropdown, Tooltip } from 'antd'
+import { Avatar, Button, Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
-import { AppstoreOutlined, LockOutlined, LogoutOutlined, RightOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, LockOutlined, LogoutOutlined, RightOutlined, RobotOutlined } from '@ant-design/icons'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
+import { AiTokensModal } from './AiTokensModal'
 import { ChangePasswordModal } from './ChangePasswordModal'
 import { useExtensionPages } from '../hooks/useExtensionPages'
 import { usePluginCatalog } from '../hooks/usePluginCatalog'
@@ -98,6 +99,7 @@ function AppShell() {
   const location = useLocation()
   const [loggingOut, setLoggingOut] = useState(false)
   const [changePasswordOpen, setChangePasswordOpen] = useState(false)
+  const [aiTokensOpen, setAiTokensOpen] = useState(false)
   // 外部插件贡献的 Web 页面：路径变化或插件安装/启停/回滚/卸载后自动重取；无页面时不添加任何导航项
   const extensionPagesState = useExtensionPages(location.pathname)
   const extensionPages = sortUiExtensionPages(extensionPagesState.pages ?? [])
@@ -189,6 +191,11 @@ function AppShell() {
     },
     { type: 'divider' },
     {
+      key: 'ai-tokens',
+      icon: <RobotOutlined aria-hidden />,
+      label: <span data-testid="user-menu-ai-tokens">Agent 接入</span>,
+    },
+    {
       key: 'change-password',
       icon: <LockOutlined aria-hidden />,
       label: <span data-testid="user-menu-change-password">修改密码</span>,
@@ -203,6 +210,10 @@ function AppShell() {
   ]
 
   const handleMenuClick: MenuProps['onClick'] = async ({ key }) => {
+    if (key === 'ai-tokens') {
+      setAiTokensOpen(true)
+      return
+    }
     if (key === 'change-password') {
       setChangePasswordOpen(true)
       return
@@ -266,6 +277,16 @@ function AppShell() {
                 </span>
               </Tooltip>
             )}
+            <Tooltip title="Agent 接入">
+              <Button
+                type="text"
+                shape="circle"
+                icon={<RobotOutlined aria-hidden />}
+                aria-label="Agent 接入"
+                onClick={() => setAiTokensOpen(true)}
+                data-testid="ai-entry"
+              />
+            </Tooltip>
             <Dropdown
               menu={{ items: menuItems, onClick: (info) => void handleMenuClick(info) }}
               trigger={['click']}
@@ -293,6 +314,7 @@ function AppShell() {
         </main>
       </div>
       <ChangePasswordModal open={changePasswordOpen} onClose={() => setChangePasswordOpen(false)} />
+      <AiTokensModal open={aiTokensOpen} onClose={() => setAiTokensOpen(false)} />
     </div>
   )
 }

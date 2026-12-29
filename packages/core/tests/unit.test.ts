@@ -334,6 +334,7 @@ describe('audit redaction', () => {
     expect(out.note).not.toContain('ghp_abcdefgh12345678')
     expect(out.note).not.toContain('tok_live_xyz')
     expect(redactString('Bearer abcdefghijklmnop')).toBe('Bearer [REDACTED]')
+    expect(redactString('agent token eps_ai_abcdefgh12345678 end')).toBe('agent token eps_ai_[REDACTED] end')
     // original is untouched
     expect(input.password).toBe('p')
   })

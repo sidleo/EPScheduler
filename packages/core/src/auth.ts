@@ -1,9 +1,11 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import type { Component, Context } from 'cordis'
 import type {
+  AiTokenInfo,
   AuthContext,
   AuthService,
   Capability,
+  CreateAiTokenResult,
   CreateUserInput,
   DbService,
   LoginResult,
@@ -16,6 +18,8 @@ import { nowIso, randomToken, sha256Hex } from './util.js'
 
 export const ROLES: readonly Role[] = ['admin', 'editor', 'operator', 'viewer']
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+export const AI_TOKEN_PREFIX = 'eps_ai_'
+const AI_TOKEN_NAME_MAX = 100
 
 const SCRYPT_N = 16384
 const SCRYPT_R = 8
@@ -72,6 +76,14 @@ interface SessionRow {
   csrf_token: string
   created_at: string
   expires_at: string
+}
+
+interface AiTokenRow {
+  id: number
+  user_id: number
+  name: string
+  token_hash: string
+  created_at: string
 }
 
 function mapUser(row: Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'active'>): User {
@@ -220,17 +232,27 @@ export class Auth implements AuthService {
     if (!token) return null
     const tokenHash = sha256Hex(token)
     const session = this.db.get<SessionRow>('SELECT * FROM sessions WHERE token_hash = ?', [tokenHash])
-    if (!session) return null
-    if (Date.parse(session.expires_at) <= Date.now()) {
-      this.db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash])
-      return null
+    if (session) {
+      if (Date.parse(session.expires_at) <= Date.now()) {
+        this.db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash])
+        return null
+      }
+      const userRow = this.db.get<UserRow>('SELECT * FROM users WHERE id = ?', [session.user_id])
+      if (!userRow || !userRow.active) {
+        this.db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash])
+        return null
+      }
+      return { user: mapUser(userRow), csrfToken: session.csrf_token, tokenHash, kind: 'session' }
     }
-    const userRow = this.db.get<UserRow>('SELECT * FROM users WHERE id = ?', [session.user_id])
+    // Long-lived agent access tokens are hashed like session tokens but have no expiry; they are
+    // revoked explicitly, or implicitly when the owning user is deactivated or deleted.
+    const aiToken = this.db.get<AiTokenRow>('SELECT * FROM ai_tokens WHERE token_hash = ?', [tokenHash])
+    if (!aiToken) return null
+    const userRow = this.db.get<UserRow>('SELECT * FROM users WHERE id = ?', [aiToken.user_id])
     if (!userRow || !userRow.active) {
-      this.db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash])
       return null
     }
-    return { user: mapUser(userRow), csrfToken: session.csrf_token, tokenHash }
+    return { user: mapUser(userRow), csrfToken: '', tokenHash, kind: 'agentToken' }
   }
 
   seedAdmin(username: string, password: string): boolean {
@@ -329,6 +351,10 @@ export class Auth implements AuthService {
       // Deactivating or changing the password revokes existing sessions.
       this.db.run('DELETE FROM sessions WHERE user_id = ?', [id])
     }
+    if (!active) {
+      // Deactivation also revokes agent access tokens; reactivation requires issuing new ones.
+      this.db.run('DELETE FROM ai_tokens WHERE user_id = ?', [id])
+    }
     return { id: Number(row.id), username, displayName, role, active }
   }
 
@@ -349,6 +375,39 @@ export class Auth implements AuthService {
     } else {
       this.db.run('DELETE FROM sessions WHERE user_id = ?', [userId])
     }
+  }
+
+  // --- agent access tokens ---------------------------------------------------
+
+  createAiToken(userId: number, name: string): CreateAiTokenResult {
+    const user = this.db.get<UserRow>('SELECT * FROM users WHERE id = ?', [userId])
+    if (!user) throw ERR.notFound('User not found')
+    if (typeof name !== 'string') throw ERR.invalidRequest('name must be a string')
+    const trimmed = name.trim()
+    if (trimmed === '' || trimmed.length > AI_TOKEN_NAME_MAX) {
+      throw ERR.invalidRequest(`name must be 1-${AI_TOKEN_NAME_MAX} characters`)
+    }
+    const token = `${AI_TOKEN_PREFIX}${randomToken(32)}`
+    const createdAt = nowIso()
+    const result = this.db.run(
+      'INSERT INTO ai_tokens (user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)',
+      [userId, trimmed, sha256Hex(token), createdAt],
+    )
+    return { id: Number(result.lastInsertRowid), name: trimmed, createdAt, token }
+  }
+
+  listAiTokens(userId: number): AiTokenInfo[] {
+    const rows = this.db.all<{ id: number; name: string; created_at: string }>(
+      'SELECT id, name, created_at FROM ai_tokens WHERE user_id = ? ORDER BY id DESC',
+      [userId],
+    )
+    return rows.map((row) => ({ id: Number(row.id), name: row.name, createdAt: row.created_at }))
+  }
+
+  revokeAiToken(userId: number, id: number): void {
+    const row = this.db.get<{ id: number }>('SELECT id FROM ai_tokens WHERE id = ? AND user_id = ?', [id, userId])
+    if (!row) throw ERR.notFound('agent access token not found')
+    this.db.run('DELETE FROM ai_tokens WHERE id = ? AND user_id = ?', [id, userId])
   }
 
   deleteUser(id: number, actorId?: number): void {

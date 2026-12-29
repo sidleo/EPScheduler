@@ -1408,6 +1408,9 @@ interface MockState {
   alertsLastTickAt: string | null
   alertsStale: boolean
   alertsSource: string
+  /** 演示模式的 Agent 访问令牌（仅内存；令牌值以创建时返回为唯一展示机会） */
+  aiTokens: Array<{ id: number; username: string; name: string; token: string; createdAt: string }>
+  nextAiTokenId: number
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -2635,6 +2638,8 @@ function buildInitialState(): MockState {
     alertsLastTickAt: null,
     alertsStale: false,
     alertsSource: 'watchdogFile',
+    aiTokens: [],
+    nextAiTokenId: 1,
   }
   seedPluginsAndNodes(state)
   createSeedJobs(state)
@@ -4456,6 +4461,36 @@ async function handleRequest(state: MockState, request: Request): Promise<Respon
     user.password = newPassword
     addAudit(state, user.username, 'auth.password.change', `用户 ${user.username}`, { summary: '修改登录密码' })
     return jsonResponse(200, { ok: true })
+  }
+
+  // Agent 访问令牌（GET 列表 / POST 创建 / DELETE 撤销；只操作当前用户自己的令牌）
+  if (segments[1] === 'auth' && segments[2] === 'ai-tokens' && segments.length === 3 && method === 'GET') {
+    const items = state.aiTokens
+      .filter((token) => token.username === user.username)
+      .map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+    return jsonResponse(200, { items })
+  }
+  if (segments[1] === 'auth' && segments[2] === 'ai-tokens' && segments.length === 3 && method === 'POST') {
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (name === '' || name.length > 100) {
+      throw new MockHttpError(400, 'invalid_request', 'name must be 1-100 characters')
+    }
+    const id = state.nextAiTokenId++
+    const createdAt = new Date().toISOString()
+    const token = `eps_ai_mock_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+    state.aiTokens.push({ id, username: user.username, name, token, createdAt })
+    addAudit(state, user.username, 'auth.ai_token.create', String(id), { summary: `创建 Agent 访问令牌「${name}」` })
+    return jsonResponse(201, { id, name, createdAt, token })
+  }
+  if (segments[1] === 'auth' && segments[2] === 'ai-tokens' && segments.length === 4 && method === 'DELETE') {
+    const id = Number(segments[3])
+    const index = state.aiTokens.findIndex((token) => token.id === id && token.username === user.username)
+    if (!Number.isInteger(id) || index < 0) {
+      throw new MockHttpError(404, 'not_found', 'agent access token not found')
+    }
+    state.aiTokens.splice(index, 1)
+    addAudit(state, user.username, 'auth.ai_token.revoke', String(id), { summary: '撤销 Agent 访问令牌' })
+    return jsonResponse(204, null)
   }
 
   // 运行环境列表（按语言分组：Python / Node.js）

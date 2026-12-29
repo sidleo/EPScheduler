@@ -36,6 +36,31 @@ explicit `output.artifacts` array; the host stores it verbatim, does not
 validate URLs or store files, and the Web console renders only explicit
 `http:`/`https:` URLs. There is no core artifact store under the data directory.
 
+agent access tokens are credentials like session tokens: the server stores only
+their SHA-256 hashes in `ai_tokens` (rows are deleted with the owning user),
+and the plaintext is returned once by the creation response. A token
+authenticates as its creator through `Authorization: Bearer` with the same
+role and job visibility, has no fixed expiry, and can be listed or revoked by
+that user from the "Agent 接入" icon next to the user avatar in the top bar, the Web user menu, or through
+`/api/auth/ai-tokens`. Changing the
+password or logging out does not revoke tokens automatically; disabling the
+user revokes all of their agent access tokens.
+
+Agent access tokens cannot list, create or revoke agent access tokens; token
+management requires a login session, so a leaked token cannot mint a
+replacement token that survives revocation.
+
+The public Agent Skill download (`GET /api/agent/skill/manifest`,
+`GET /api/agent/skill/download`) contains only the skill instructions, API
+reference and CLI bundle for the running version — no credentials, user data
+or installed-plugin list. The bundled CLI keeps each named instance's base URL
+and agent token in `~/.eps/config.json` (mode 0600; `EPS_CONFIG_DIR` overrides
+the directory). Prefer `--token-stdin` over `--token`, and never write tokens
+into skill files, job configurations, logs or repositories. The dialog's
+one-time setup prompt contains the token; send it only to the intended agent
+and do not save or reuse it as a permanent prompt. Keep each base URL + token
+pair bound to one instance.
+
 ## Plugin extensions
 
 Plugin server code runs in the host process and is trusted once installed.

@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { validateReleaseIndex } from '@epscheduler/core'
+import { validateReleaseIndex } from '@epscheduler/core/release-index'
 import type { ReleaseIndex, ReleaseIndexEntry } from '@epscheduler/sdk'
 
 export class FetchError extends Error {

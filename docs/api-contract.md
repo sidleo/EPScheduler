@@ -13,7 +13,8 @@ Fields and query parameters are camelCase. Times are ISO 8601 UTC strings
 HTTP status codes: 400 invalid input, 401 unauthenticated, 403 forbidden/CSRF,
 404 not found, 409 conflict, 413 payload too large, 415 unsupported archive,
 422 schema validation, 429 rate limited, 500 internal, 502/503/504 upstream
-plugin source unavailable.
+plugin source unavailable (503 `skill_unavailable` when the built Agent Skill
+archive is absent).
 
 Paginated list endpoints (`GET /api/jobs`, `GET /api/runs`, `GET /api/system/audits`)
 accept `page` (default 1) and `size` (default 20, max 200) and return
@@ -36,11 +37,51 @@ Stable error codes include `invalid_request`, `unauthenticated`, `forbidden`,
 `plugin.dependency_unavailable`, `plugin.required_by`, `plugin.disabled`,
 `plugin.component_not_found`, `plugin.component_readonly`,
 `plugin.component_required_by`, `plugin.component_dependency_unavailable`,
-`plugin.component_in_use`, `alert_not_found` and `internal_error`.
+`plugin.component_in_use`, `skill_unavailable`, `alert_not_found` and `internal_error`.
 Asset editing adds `invalid_asset_path`, `asset_not_found`,
 `asset_unsupported_type`, `asset_too_large`, `asset_not_text`,
 `asset_conflict` and `asset_owner_unavailable` (unavailable personal
 execution scope).
+
+## Agent skill
+
+- `GET /api/agent/skill/manifest` requires no authentication and returns
+  `{version, filename, bytes, sha256, downloadUrl}` with `cache-control: no-cache`.
+  `version` is the running server version, `filename` is
+  `epscheduler-skill-<version>.zip`, `downloadUrl` is
+  `/api/agent/skill/download`, and `bytes`/`sha256` describe the ZIP archive.
+- `GET /api/agent/skill/download` requires no authentication and returns the ZIP
+  archive as `application/zip` with `content-disposition: attachment;
+  filename="epscheduler-skill-<version>.zip"`, the exact `content-length` and
+  `cache-control: no-cache`. The archive contains `epscheduler/SKILL.md`,
+  `epscheduler/scripts/eps.mjs` (a single-file ESM `eps` CLI) and
+  `epscheduler/references/api.md` (the HTTP reference for this version). It
+  exposes no credentials, user data or installed-plugin list. When the archive
+  is not built into the server package, both routes return 503
+  `skill_unavailable`. An explicitly configured archive path that is missing,
+  unreadable, or not built for the running server version fails startup instead
+  of serving a stale archive.
+- The skill version follows the server release. Its bundled CLI requires
+  Node.js 24 or newer and stores named instances in `~/.eps/config.json` (mode
+  0600; override the directory with `EPS_CONFIG_DIR`). `eps instance add <name>
+  --server <url> --token <token>|--token-stdin [--use] [--replace]` validates
+  an agent token with `GET /api/auth/me` before saving; an existing name is
+  rejected unless `--replace` is passed. `instance list`, `instance use <name>`
+  and `instance remove <name>` manage instances, and a command can target one
+  with `--instance <name>`. `eps api <METHOD> <PATH> [--body <json>]` calls any
+  endpoint with the selected instance's stored token, and `eps skill
+  check-update [--all]` compares the bundled CLI version with each instance's
+  manifest (`updateAvailable` reports a newer server skill; unreachable
+  instances are reported per instance as `error`). `eps login` stores a session
+  token for a named instance. Explicit `--token` overrides the selected
+  instance token; `EPS_SERVER`/`EPS_TOKEN` are fallback settings. An explicit
+  `--server` targeting another origin does not reuse the selected instance's
+  stored token.
+- Signed-in users download the skill and manage Agent access tokens from the
+  Web "Agent 接入" dialog (top-bar icon next to the user avatar, also in the
+  user menu). Tokens remain manageable through `/api/auth/ai-tokens`. After
+  creating a token, the dialog can copy a one-time setup prompt containing the
+  skill download URL, instance URL, suggested instance name and token.
 
 ## Auth and roles
 
@@ -61,6 +102,29 @@ Roles: `admin`, `editor`, `operator`, `viewer`.
   current session stays valid, all other sessions of the user are revoked,
   and a successful change is audited as `auth.password.change`. Cookie
   requests require CSRF; Bearer requests do not.
+- `GET /api/auth/ai-tokens` (active login session only; own tokens only) →
+  `{items: [{id, name, createdAt}]}`, newest first; never returns plaintext
+  tokens or hashes.
+- `POST /api/auth/ai-tokens` (active login session only; own tokens only) body
+  `{name}` (1–100 characters after trimming, otherwise 400 `invalid_request`)
+  → 201 `{id, name, createdAt, token}`. `token` is a random opaque value
+  prefixed with `eps_ai_`, returned only once in the creation response; the
+  server stores only its hash. The token carries the owning user's role and
+  job visibility, works long-term as `Authorization: Bearer <token>`, has no
+  fixed expiry, and Bearer writes need no CSRF header. Creation is audited as
+  `auth.ai_token.create` (target is the token id, details `{name}`, never the
+  token).
+- `DELETE /api/auth/ai-tokens/:id` (active login session only; own tokens only) → 204; a missing token or
+  one owned by another user returns 404 `not_found`. Revocation takes effect
+  immediately and is audited as `auth.ai_token.revoke` (target is the token
+  id).
+- Changing the password or logging out does not revoke existing agent access
+  tokens. Disabling the user revokes their agent access tokens (old tokens stay
+  invalid after re-enabling), and deleting the user removes them. Only hashes
+  are stored, so plaintext tokens cannot be viewed again.
+- Agent access tokens cannot list, create or revoke agent access tokens; those
+  management routes require a login session (cookie or login access token) and
+  return 403 `forbidden` for an agent access token.
 - Cookie-authenticated writes require `x-csrf-token` equal to `csrfToken`.
   Bearer-authenticated writes do not need a CSRF header. CSRF and webhook
   token comparisons are constant-time.
@@ -75,8 +139,9 @@ Capability matrix (anything not listed is denied):
 
 | Capability | viewer | operator | editor | admin |
 |---|:--:|:--:|:--:|:--:|
-| Public: `/api/health`, `POST /api/auth/login` | ✓ | ✓ | ✓ | ✓ |
+| Public: `/api/health`, `POST /api/auth/login`, `GET /api/agent/skill/manifest`, `GET /api/agent/skill/download` | ✓ | ✓ | ✓ | ✓ |
 | `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/change-password` (any active session; own password only) | ✓ | ✓ | ✓ | ✓ |
+| Manage own agent access tokens (`GET`/`POST /api/auth/ai-tokens`, `DELETE /api/auth/ai-tokens/:id`; login session only, own tokens only) | ✓ | ✓ | ✓ | ✓ |
 | Read jobs, revisions, node types, runs, logs, events, system info/stats (jobs/runs restricted to visible jobs for non-admins) | ✓ | ✓ | ✓ | ✓ |
 | Read extension catalog/UI/slots/settings/commands and static extension assets (`/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`) | ✓ | ✓ | ✓ | ✓ |
 | Create/read/update/delete own personal code assets (`/api/assets/code*`, own scope only) | ✓ | ✓ | ✓ | ✓ |
@@ -144,14 +209,16 @@ matrix and still run the latest published clean revision in real mode.
 
 ## Kernel and plugin API ownership
 
-The kernel serves only the routes needed to authenticate, manage plugins,
-expose extensions, report system status and stream events. Business and
-administration routes are full host routes registered by built-in plugins;
-they are available only while the owning built-in plugin is enabled.
+The kernel serves only the routes needed to authenticate, serve the public
+Agent Skill archive, manage plugins, expose extensions, report system status and
+stream events. Business and administration routes are full host routes
+registered by built-in plugins; they are available only while the owning
+built-in plugin is enabled.
 
 | Surface | Owner | Availability |
 |---|---|---|
 | `GET /api/health`, `/api/auth/*` | Kernel (`ctx.auth` / `ctx.api`) | Always |
+| `GET /api/agent/skill/manifest`, `GET /api/agent/skill/download` | Kernel (`ctx.api`) | Public; always; versioned Agent Skill manifest and ZIP archive (`application/zip`) |
 | `GET /api/plugins` | Kernel (`ctx.plugins`) | `read`; anonymous 401 |
 | `/api/plugins/*` management, resolve and upload endpoints | Kernel (`ctx.plugins`) | `admin`; always |
 | `/api/ext/ui`, `/api/ext/pages`, `/api/ext/slots`, `/api/ext/settings`, `/api/ext/commands`, `/api/ext/assets/*`, `/api/ext/api/*`, `/api/ext/cli/*` | Kernel (`ctx.extensions`) | Always present; contributions follow plugin lifecycle, component state and role allowlists |
@@ -1711,8 +1778,9 @@ are restored when it is re-enabled.
 - `GET /api/system/audits?page=&size=` (admin) → paginated audit records:
   `{id, at, actor, action, target, details, ip}`. `details` is recursively
   redacted for keys such as password, secret, token, cookie, authorization,
-  apiKey, accessToken and refreshToken. Required audited actions include
-  login success/failure, logout, password change, job create/update/delete, validate/publish/
+  apiKey, accessToken and refreshToken; standalone `eps_ai_`-prefixed agent
+  access tokens are masked as well. Required audited actions include
+  login success/failure, logout, password change, agent access token create/revoke, job create/update/delete, validate/publish/
   rollback/enable/disable, run start/stop/retry, webhook trigger, user
   create/update/delete, plugin resolve/install/enable/disable/rollback/remove/
   install-bundle, component enable/disable, asset write/delete, and schedule/

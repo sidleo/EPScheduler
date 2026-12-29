@@ -52,6 +52,8 @@ pnpm --filter @epscheduler/server start
 | `EPS_JOB_RESOURCES_DIR` | `<dataDir>/job-resources` | 作业级资源根目录：草稿树、不可变修订快照与删除归档；被 `.gitignore` 忽略，必须与 `EPS_DATA_DIR` 一起备份/部署 |
 | `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP 监听地址与端口 |
 | `EPS_WEB_DIST` | 自动探测 `apps/web/dist` | 构建好的 Web 控制台目录 |
+| `EPS_SKILL_PATH` | 自动探测 `dist/agent-skill/epscheduler-skill.zip` | 供 `/api/agent/skill/*` 下载的预构建 Agent Skill 归档（由 `pnpm build:skill` 生成；构建与运行时的 `EPS_VERSION` 保持一致；显式路径缺失或归档版本不一致时启动失败） |
+| `EPS_SKILL_DISABLED` | 未设置 | 设为 `1` 禁用 Agent Skill 归档（`/api/agent/skill/*` 返回 503 `skill_unavailable`） |
 | `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123`（仅限本地） | 首次启动时的管理员；任何真实部署都应修改 |
 | `EPS_COOKIE_SECURE` | 未设置 | 通过 HTTPS 提供服务时设为 `1` |
 | `EPS_VERSION` | `1.0.0` | 上报的主机版本与插件兼容性判断基准 |

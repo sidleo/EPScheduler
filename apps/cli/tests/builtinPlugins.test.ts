@@ -322,7 +322,7 @@ describe('eps built-in CLI plugin commands (jobs / runs / catalog / plugins)', (
     const helpText = res.stdout.replace(/\s+/g, ' ')
     expect(helpText).toContain('Agent-oriented EPScheduler CLI: JSON output, non-zero exit on error')
     expect(helpText).toContain('Server base URL (env EPS_SERVER; default http://127.0.0.1:9434)')
-    expect(helpText).toContain('Bearer access token (env EPS_TOKEN; overrides saved login token)')
+    expect(helpText).toContain('Bearer access token (overrides stored token; env EPS_TOKEN is a fallback)')
     expect(helpText).toContain('jobs (job); runs (run); catalog (nodetypes); plugins (plugin)')
     expect(helpText).toContain('eps ext list')
   })

@@ -79,6 +79,8 @@ and `apps/web/dist` resolve.
 | `EPS_JOB_RESOURCES_DIR` | `<dataDir>/job-resources` | Job-scoped resource root: draft trees, immutable revision snapshots and delete archives; git-ignored and must be backed up/deployed with `EPS_DATA_DIR` |
 | `EPS_HOST` / `EPS_PORT` | `127.0.0.1` / `9434` | HTTP bind address and port |
 | `EPS_WEB_DIST` | auto-detect `apps/web/dist` | Built web console directory |
+| `EPS_SKILL_PATH` | auto-detect `dist/agent-skill/epscheduler-skill.zip` | Prebuilt Agent Skill archive served by `/api/agent/skill/*` (built by `pnpm build:skill`; use the same `EPS_VERSION` at build and runtime; a missing explicit path or mismatched archive version fails startup) |
+| `EPS_SKILL_DISABLED` | unset | Set to `1` to disable the Agent Skill archive (`/api/agent/skill/*` return 503 `skill_unavailable`) |
 | `EPS_ADMIN_USERNAME` / `EPS_ADMIN_PASSWORD` | `admin` / `admin123` (local only) | First-boot administrator; change in any real deployment |
 | `EPS_COOKIE_SECURE` | unset | Set to `1` when served over HTTPS |
 | `EPS_VERSION` | `1.0.0` | Reported host version and plugin compatibility engine |

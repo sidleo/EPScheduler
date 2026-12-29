@@ -38,7 +38,7 @@ describe('hostVersion 钉住', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'eps-hostver-'))
     dirs.push(dataDir)
     const port = await getFreePort()
-    const baseEnv = { EPS_SCHEDULER_TICK_MS: '100' }
+    const baseEnv = { EPS_SCHEDULER_TICK_MS: '100', EPS_SKILL_DISABLED: '1' }
 
     // 1) 宿主 1.2.0 上创建并发布
     current = await startInstance({ dataDir, port, env: { ...baseEnv, EPS_VERSION: '1.2.0' } })

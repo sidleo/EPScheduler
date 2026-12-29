@@ -26,7 +26,7 @@
 | `ctx.db` | 内核 | SQLite 连接、事务辅助与迁移（v1 初始模式、v2 内置插件状态、v3 组件状态、v4 作业资源、v5 作业负责人与授权） |
 | `ctx.events` | 内核 | `GET /api/events` 上面向运行、节点、日志与插件更新的服务端事件（SSE）扇出 |
 | `ctx.audit` | 内核 | 带密钥脱敏的仅追加审计记录 |
-| `ctx.auth` | 内核 | 用户、会话、口令哈希、RBAC 与 CSRF 校验；`/api/auth/*` |
+| `ctx.auth` | 内核 | 用户、会话、Agent 访问令牌、口令哈希、RBAC 与 CSRF 校验；`/api/auth/*` |
 | `ctx.extensions` | 内核 | 扩展 Web 页面（角色白名单）、slot、设置分区、`/api/ext/api` 路由、CLI 命令与内置宿主路由的内存态注册表，受组件状态、页面组件状态与角色白名单门控 |
 | `ctx.plugins` | 内核 | 内置插件注册/组件生命周期、组件级启停状态，以及外部插件包发现、安装、激活、回滚与健康状态 |
 | `ctx.api` | 内核 | Fastify HTTP 服务器、内核/扩展路由、动态宿主路由分发、静态 Web 托管与 SPA 回退 |
@@ -46,7 +46,7 @@
 本表中的「归属」表示在运行时暴露或接线该服务的内核或内置插件包，不代表基础实现已移出 `@epscheduler/core`。nodes、assets、graph、jobs、runs、backfill、alerts 的基础实现仍在 `packages/core/src`；`admin` 与 `scheduler` 是整迁例外，位于 `plugins/admin` 与 `plugins/scheduler`。
 
 实现可以把这些服务拆分到多个文件或包中，但上述名称是公共接缝（public seam）。
-内核路由为 `GET /api/health`、`/api/auth/*`、`/api/plugins*`、`/api/ext/*`、
+内核路由为 `GET /api/health`、`GET /api/agent/skill/manifest`、`GET /api/agent/skill/download`、`/api/auth/*`、`/api/plugins*`、`/api/ext/*`、
 `/api/system/info`、`/api/system/stats` 与 `/api/events`。其余 API 路由都是由内置插件
 注册的宿主路由（`/api/users*` 与 `/api/system/audits` 属于 admin；作业、修订、运行、
 节点目录、资产与 webhook 分属 jobs、runs、catalog、assets；`/api/jobs/:code/backfill*` 与
@@ -292,7 +292,7 @@ Web 产物的 React 组件；外部插件页面
 只从同源资源加载到 iframe 中（见信任模型）。宿主根据 JSON Schema 渲染节点表单，并
 根据节点定义渲染文档。
 
-Schema 的 `description` 是面向智能体、API 与 CLI 的详细技术文档，Web 表单与 Tooltip 都
+Schema 的 `description` 是面向 Agent、API 与 CLI 的详细技术文档，Web 表单与 Tooltip 都
 不渲染它。可选字符串扩展 `x-help` 提供可操作的简洁 Tooltip 指引（格式、示例、默认值或
 后果），单行且通常不超过 60 字，而不是一段长说明；在字段 label 旁以信息图标和
 hover/focus Tooltip 展示；可选短 `placeholder` 提供就地示例；必填星号、错误与 loading
@@ -599,7 +599,7 @@ CLI 的模块：`jobs` 提供 `job`，`runs` 提供 `run`，`catalog` 提供 `no
 模块不会出现在 `/api/ext/commands`，也不受服务端组件状态控制。服务端 CLI 命令按其
 `cli:<name>` 组件门控（停用时从 `/api/ext/commands` 隐藏，`/api/ext/cli/...` 返回 404）。
 
-CLI 面向智能体：帮助文案为简洁的英文祈使句，说明类型、默认值、环境变量与约束；结构化
+CLI 面向 Agent：帮助文案为简洁的英文祈使句，说明类型、默认值、环境变量与约束；结构化
 命令结果为确定性 JSON（由 `print` 格式化输出），`eps ext` 默认原样打印字符串结果，除非
 传入 `--json`；错误保留 HTTP 状态码、稳定错误码与服务端 message，并尽可能附带可操作提示（401 提示登录命令；网络失败提示检查
 `--server`/`EPS_SERVER` 及服务是否运行）。内置模块元数据显示名为英文；命令名、API 端点与

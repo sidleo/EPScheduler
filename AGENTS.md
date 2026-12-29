@@ -142,6 +142,11 @@
   `tests/` 包。插件改动还要跑 `packages/plugin-tooling` 的检查；见
   `docs/plugin-spec.md` 与 `examples/`。代码/脚本或资源 API 改动需覆盖个人隔离、
   跨用户拒绝、运行时身份（测试=发起人/正式=发布者）与 legacy 迁移行为。
+- 新增或修改功能时，同步检查 Agent Skill（`skills/epscheduler/SKILL.md`、
+  `skills/epscheduler/references/api.md`）与内置 CLI（`apps/cli`）是否需要更新：
+  涉及新接口、命令参数、工作流、权限/可见性或 Web 操作路径时，同步更新并在
+  `pnpm build`（或 `pnpm build:skill`）后验证重新生成的 Agent Skill 归档；
+  Skill/CLI 版本随服务端版本发布。
 
 ## 风格
 

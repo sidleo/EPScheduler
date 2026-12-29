@@ -82,6 +82,20 @@ export interface MeResponse {
   csrfToken: string
 }
 
+export interface AiTokenInfo {
+  id: number
+  name: string
+  createdAt: string
+}
+
+export interface AiTokenListResponse {
+  items: AiTokenInfo[]
+}
+
+export interface CreateAiTokenResponse extends AiTokenInfo {
+  token: string
+}
+
 /** 兼容 Web 旧解析：details 可省略（SDK 中为 unknown 必填）。 */
 export type ApiErrorBody = Omit<SdkApiErrorBody, 'error'> & {
   error: Omit<SdkApiErrorBody['error'], 'details'> & { details?: unknown }

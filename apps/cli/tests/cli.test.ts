@@ -68,8 +68,10 @@ describe('eps CLI (thin HTTP client)', () => {
     const cfgPath = join(configDir, 'config.json')
     expect(existsSync(cfgPath)).toBe(true)
     const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'))
-    expect(cfg.server).toBe(server.url)
-    expect(typeof cfg.accessToken).toBe('string')
+    expect(cfg.version).toBe(2)
+    expect(cfg.current).toBe('default')
+    expect(cfg.instances.default.server).toBe(server.url)
+    expect(typeof cfg.instances.default.accessToken).toBe('string')
     if (process.platform !== 'win32') {
       expect(statSync(cfgPath).mode & 0o777).toBe(0o600)
     }
@@ -127,7 +129,10 @@ describe('eps CLI (thin HTTP client)', () => {
     // save the draft via the API (no dedicated CLI command) then publish with the CLI
     const save = await fetch(`${server.url}/api/jobs/cli-job`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${JSON.parse(readFileSync(join(configDir, 'config.json'), 'utf8')).accessToken}` },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${JSON.parse(readFileSync(join(configDir, 'config.json'), 'utf8')).instances.default.accessToken}`,
+      },
       body: readFileSync(draftFile, 'utf8'),
     })
     expect(save.status).toBe(200)

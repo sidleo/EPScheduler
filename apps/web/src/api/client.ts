@@ -1,4 +1,5 @@
 import type {
+  AiTokenListResponse,
   AuditPage,
   AlertAck,
   AlertsResponse,
@@ -8,6 +9,7 @@ import type {
   CodeAsset,
   CodeAssetSaveInput,
   CodeAssetSaveResult,
+  CreateAiTokenResponse,
   ExportResponse,
   HealthInfo,
   Issue,
@@ -261,6 +263,15 @@ export const api = {
   },
   changePassword(body: { currentPassword: string; newPassword: string }): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>('POST', '/api/auth/change-password', { body })
+  },
+  listAiTokens(signal?: AbortSignal): Promise<AiTokenListResponse> {
+    return request<AiTokenListResponse>('GET', '/api/auth/ai-tokens', { signal })
+  },
+  createAiToken(body: { name: string }): Promise<CreateAiTokenResponse> {
+    return request<CreateAiTokenResponse>('POST', '/api/auth/ai-tokens', { body })
+  },
+  revokeAiToken(id: number): Promise<void> {
+    return request<void>('DELETE', `/api/auth/ai-tokens/${id}`)
   },
 
   /* ------------------------------- 作业 ------------------------------- */

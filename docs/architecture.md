@@ -31,7 +31,7 @@ business services, while their base implementations remain in
 | `ctx.db` | kernel | SQLite connection, transaction helper and migrations (v1 initial schema, v2 built-in plugin state, v3 component state, v4 job resources, v5 job ownership/authorizations) |
 | `ctx.events` | kernel | Server-sent-event fanout on `/api/events` for run, node, log and plugin updates |
 | `ctx.audit` | kernel | Append-only audit records with secret redaction |
-| `ctx.auth` | kernel | Users, sessions, password hashing, RBAC and CSRF checks; `/api/auth/*` |
+| `ctx.auth` | kernel | Users, sessions, agent access tokens, password hashing, RBAC and CSRF checks; `/api/auth/*` |
 | `ctx.extensions` | kernel | In-memory registry for extension Web pages (role allowlists), slots, settings sections, `/api/ext/api` routes, CLI commands and built-in host routes, gated by component state, page component state and role allowlists |
 | `ctx.plugins` | kernel | Built-in registration/component lifecycle, component-level enable/disable state and external package discovery, install, activation, rollback and health |
 | `ctx.api` | kernel | Fastify HTTP server, kernel/extension routes, dynamic host-route dispatcher, static Web hosting and SPA fallback |
@@ -57,7 +57,7 @@ and live in `plugins/admin` and `plugins/scheduler`.
 
 The implementation may split these services across files or packages, but the
 names above are the public seam. Kernel routes are `GET /api/health`,
-`/api/auth/*`, `/api/plugins*`, `/api/ext/*`, `/api/system/info`,
+`GET /api/agent/skill/manifest`, `GET /api/agent/skill/download`, `/api/auth/*`, `/api/plugins*`, `/api/ext/*`, `/api/system/info`,
 `/api/system/stats` and `/api/events`. All other API routes are host routes
 registered by built-in plugins (`/api/users*` and `/api/system/audits` by
 admin; code assets by assets; jobs, revisions, import and public webhooks by

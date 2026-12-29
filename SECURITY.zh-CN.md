@@ -14,6 +14,12 @@ EPScheduler 插件在服务端进程内、以服务端账号的权限执行。�
 
 节点的 `output` 与错误消息对授权用户可见且不会自动脱敏；日志会擦除解析后的 `secretRef` 字符串，运行参数/审计按 API 契约的说明掩码，但不得把凭据写入输出或错误。artifact 只来自节点输出中显式的 `output.artifacts` 数组；宿主原样存储、不校验 URL、不存文件，Web 控制台只渲染显式的 `http:`/`https:` URL。数据目录下没有 core artifact 存储。
 
+Agent 访问令牌与登录会话同属凭据：服务端只在 `ai_tokens` 表中保存其 SHA-256 哈希（随所属用户删除而删除），明文仅由创建响应返回一次。令牌通过 `Authorization: Bearer` 以创建者身份认证，沿用其角色与作业可见性，无固定有效期；创建者可在顶栏用户头像旁的「Agent 接入」、Web 用户菜单或 `/api/auth/ai-tokens` 查看元数据并撤销。修改密码与退出登录不会自动撤销令牌；停用用户会吊销其全部 Agent 访问令牌。
+
+Agent 访问令牌不能列出、创建或撤销 Agent 访问令牌；令牌管理要求登录会话，因此泄露的令牌无法再创建在撤销后仍然有效的新令牌。
+
+公开的 Agent Skill 下载（`GET /api/agent/skill/manifest`、`GET /api/agent/skill/download`）只包含当前版本的 Skill 说明、API 参考与 CLI 包，不含凭据、用户数据或已安装插件清单。内置 CLI 把每个命名实例的服务地址与 Agent 令牌保存在 `~/.eps/config.json`（权限 0600；可用 `EPS_CONFIG_DIR` 改目录）。优先使用 `--token-stdin` 而不是 `--token`，不要把令牌写入 Skill 文件、作业配置、日志或仓库。弹窗提供的一次性接入提示词包含令牌，只应发给目标 Agent，不要长期保存或复用；每个实例的地址与令牌保持一一对应。
+
 ## 插件扩展
 
 插件服务端代码在宿主进程内运行，安装后即受信任。外置插件源码不在本仓库中，而在独立仓库/目录（例如兄弟目录 `EPScheduler_feishu` 仓库）中维护；外置插件的运行时安装副本位于 `<EPS_DATA_DIR>/plugins/`（默认 `data/plugins/`，被 `.gitignore` 忽略，不入 Git）。所有已安装插件包都应按受信任的宿主代码对待。插件还可以贡献同源 Web 页面、slot、服务端 API 路由（`/api/ext/api/<pluginId>/*`）、CLI 命令（`/api/ext/cli/...`）以及由自身 Web 页面承载的设置分区。宿主认证每个请求、按路由声明的 capability 校验，并对 Cookie 认证的写请求要求 CSRF 头；Bearer 认证的写请求免 CSRF。插件 API 路由与 CLI 命令以插件的全部权限在宿主进程内执行。

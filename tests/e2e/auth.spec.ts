@@ -126,4 +126,150 @@ test.describe('登录与会话', () => {
       await request.delete(`/api/users/${encodeURIComponent(String(userId))}`, { headers: bearer(adminToken) })
     }
   })
+
+  test('普通用户可在用户菜单创建 Agent 访问令牌并用它访问 API；关闭后令牌不再显示，撤销后立即失效', async ({ page, request }) => {
+    const token = await apiLogin(request)
+    const username = unique('e2e-aitoken')
+    const password = 'Viewer-Pass-2026!'
+    const created = await request.post('/api/users', {
+      headers: bearer(token),
+      data: { username, displayName: 'E2E Agent 令牌用户', password, role: 'viewer' },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const userId = (await created.json()).id
+    try {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await uiLogin(page, username, password)
+      await expect(page).toHaveURL(/\/jobs/)
+      await page.getByRole('button', { name: /用户菜单/ }).click()
+      await page.getByRole('menuitem', { name: /Agent 接入/ }).click()
+      const dialog = page.getByRole('dialog', { name: 'Agent 接入' })
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByTestId('ai-token-empty')).toBeVisible()
+      await expect(dialog.getByTestId('agent-skill-download')).toHaveAttribute('href', '/api/agent/skill/download')
+
+      await dialog.getByTestId('ai-token-name').fill('我的 Agent')
+      const createResp = page.waitForResponse(
+        (r) => r.url().endsWith('/api/auth/ai-tokens') && r.request().method() === 'POST',
+      )
+      await dialog.getByTestId('ai-token-create').click()
+      const createdResp = await createResp
+      expect(createdResp.status(), await createdResp.text()).toBe(201)
+      const secretInput = dialog.getByTestId('ai-token-secret')
+      await expect(secretInput).toBeVisible()
+      const aiToken = await secretInput.inputValue()
+      expect(aiToken.startsWith('eps_ai_')).toBe(true)
+      await expect(dialog.getByTestId('ai-token-row')).toHaveText('我的 Agent')
+      await dialog.getByTestId('ai-token-copy-prompt').click()
+      await expect(page.getByText('已复制接入提示词')).toBeVisible()
+      const prompt = await page.evaluate(() => navigator.clipboard.readText())
+      const origin = new URL(page.url()).origin
+      expect(prompt).toContain(`下载 ${origin}/api/agent/skill/download`)
+      expect(prompt).toContain('instance add')
+      expect(prompt).toContain(`--server ${origin} --token-stdin --use`)
+      expect(prompt).toContain(aiToken)
+      expect(prompt).toMatch(/实例名：[A-Za-z0-9][A-Za-z0-9._-]{0,31}/)
+      expect(prompt).toContain('instance list')
+      expect(prompt).toContain('不要回显令牌')
+
+      const meResp = await request.get('/api/auth/me', { headers: { authorization: `Bearer ${aiToken}` } })
+      expect(meResp.status(), await meResp.text()).toBe(200)
+      expect((await meResp.json()).user.username).toBe(username)
+      const manifest = await request.get('/api/agent/skill/manifest')
+      expect(manifest.status()).toBe(200)
+      expect((await manifest.json()).version).toBeTruthy()
+
+      // 关闭后重新打开：一次性明文不再显示，但令牌仍在列表中
+      await dialog.getByTestId('ai-token-close').click()
+      await expect(dialog).toBeHidden()
+      await page.getByRole('button', { name: /用户菜单/ }).click()
+      await page.getByRole('menuitem', { name: /Agent 接入/ }).click()
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByTestId('ai-token-secret')).toHaveCount(0)
+      await expect(dialog.getByTestId('ai-token-row')).toHaveText('我的 Agent')
+
+      // 撤销后令牌立即失效
+      await dialog.getByTestId('ai-token-revoke').click()
+      const revokeResp = page.waitForResponse(
+        (r) => /\/api\/auth\/ai-tokens\/\d+$/.test(r.url()) && r.request().method() === 'DELETE',
+      )
+      await page.getByRole('button', { name: '撤销', exact: true }).last().click()
+      expect((await revokeResp).status()).toBe(204)
+      await expect(dialog.getByTestId('ai-token-empty')).toBeVisible()
+      const after = await request.get('/api/auth/me', { headers: { authorization: `Bearer ${aiToken}` } })
+      expect(after.status()).toBe(401)
+    } finally {
+      const adminToken = await apiLogin(request)
+      await request.delete(`/api/users/${encodeURIComponent(String(userId))}`, { headers: bearer(adminToken) })
+    }
+  })
+
+  test('创建令牌期间禁用关闭；撤销刚创建的令牌后一次性明文与提示词立即清除', async ({ page, request }) => {
+    const token = await apiLogin(request)
+    const username = unique('e2e-aitoken-close')
+    const password = 'Viewer-Pass-2026!'
+    const created = await request.post('/api/users', {
+      headers: bearer(token),
+      data: { username, displayName: 'E2E 令牌边界用户', password, role: 'viewer' },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const userId = (await created.json()).id
+    try {
+      await uiLogin(page, username, password)
+      await page.getByRole('button', { name: /用户菜单/ }).click()
+      await page.getByRole('menuitem', { name: /Agent 接入/ }).click()
+      const dialog = page.getByRole('dialog', { name: 'Agent 接入' })
+      await dialog.getByTestId('ai-token-name').fill('即将撤销')
+      await page.route(
+        '**/api/auth/ai-tokens',
+        async (route) => {
+          if (route.request().method() === 'POST') await new Promise<void>((resolve) => setTimeout(resolve, 400))
+          await route.continue()
+        },
+        { times: 1 },
+      )
+      const createResp = page.waitForResponse(
+        (r) => r.url().endsWith('/api/auth/ai-tokens') && r.request().method() === 'POST',
+      )
+      await dialog.getByTestId('ai-token-create').click()
+      await expect(dialog.getByTestId('ai-token-close')).toBeDisabled()
+      expect((await createResp).status()).toBe(201)
+      await expect(dialog.getByTestId('ai-token-secret')).toBeVisible()
+
+      await dialog.getByTestId('ai-token-revoke').click()
+      const revokeResp = page.waitForResponse(
+        (r) => /\/api\/auth\/ai-tokens\/\d+$/.test(r.url()) && r.request().method() === 'DELETE',
+      )
+      await page.getByRole('button', { name: '撤销', exact: true }).last().click()
+      expect((await revokeResp).status()).toBe(204)
+      await expect(dialog.getByTestId('ai-token-secret')).toHaveCount(0)
+      await expect(dialog.getByTestId('ai-token-copy-prompt')).toHaveCount(0)
+      await expect(dialog.getByTestId('ai-token-empty')).toBeVisible()
+    } finally {
+      const adminToken = await apiLogin(request)
+      await request.delete(`/api/users/${encodeURIComponent(String(userId))}`, { headers: bearer(adminToken) })
+    }
+  })
+
+  test('顶栏头像旁的「Agent 接入」入口在全站可见，打开 Skill 下载与访问令牌弹窗', async ({ page }) => {
+    await uiLogin(page)
+    await expect(page).toHaveURL(/\/jobs/)
+    const entry = page.getByTestId('ai-entry')
+    await expect(entry).toBeVisible()
+    await expect(entry).toHaveAttribute('aria-label', 'Agent 接入')
+    await entry.click()
+    const dialog = page.getByRole('dialog', { name: 'Agent 接入' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('agent-skill-download')).toBeVisible()
+    await expect(dialog.getByTestId('agent-skill-download')).toHaveAttribute('href', '/api/agent/skill/download')
+    expect(await dialog.locator('code').evaluate((el) => Array.from(el.getClientRects()).length)).toBe(1)
+    await dialog.getByTestId('ai-token-close').click()
+    await expect(dialog).toBeHidden()
+
+    // 不只作业页：换到其他页面入口仍在
+    await page.goto('/runs')
+    await expect(page.getByTestId('ai-entry')).toBeVisible()
+    await page.getByTestId('ai-entry').click()
+    await expect(page.getByRole('dialog', { name: 'Agent 接入' })).toBeVisible()
+  })
 })

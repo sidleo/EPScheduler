@@ -28,7 +28,7 @@ import type {
 } from '@epscheduler/sdk'
 import { isPluginExtensionResponse } from '@epscheduler/sdk'
 import { AppError, ERR, errorBody, errorMessage, isAppError } from './errors.js'
-import { isPlainObject, nowIso, parsePagination, safeEqualText, safeJsonParse } from './util.js'
+import { isPlainObject, nowIso, parsePagination, safeEqualText, safeJsonParse, sha256Hex } from './util.js'
 import { MAX_UPLOAD_BYTES } from './plugins.js'
 import type { CodeAssetReadResult, CodeAssetWriteResult } from './assets.js'
 import type { Extensions } from './extensions.js'
@@ -134,6 +134,8 @@ export interface ApiDeps {
   host: string
   port: number
   webDist?: string | null
+  /** Built agent skill archive (epscheduler-skill.zip) served by the manifest/download routes. */
+  skillZipPath?: string | null
   cookieSecure?: boolean
   trustProxy?: boolean | string
   startedAt?: number
@@ -144,6 +146,7 @@ interface RequestAuth {
   csrfToken: string
   tokenHash: string
   via: 'bearer' | 'cookie'
+  kind: 'session' | 'agentToken'
   token: string
 }
 
@@ -237,6 +240,8 @@ export class Api implements ApiService {
   private readonly startedAt: number
   private readonly cookieSecure: boolean
   private readonly webDist: string | null
+  private readonly skillZipPath: string | null
+  private skillZipCache: { zip: Buffer; sha256: string } | null = null
   /** Auth resolved in the upload route's onRequest hook (before body parsing) and reused by the handler. */
   private readonly uploadAuth = new WeakMap<FastifyRequest, RequestAuth>()
 
@@ -246,6 +251,7 @@ export class Api implements ApiService {
     this.startedAt = deps.startedAt ?? Date.now()
     this.cookieSecure = deps.cookieSecure ?? process.env.EPS_COOKIE_SECURE === '1'
     this.webDist = deps.webDist ? resolve(deps.webDist) : null
+    this.skillZipPath = deps.skillZipPath ? resolve(deps.skillZipPath) : null
     this.instance = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024, trustProxy: deps.trustProxy ?? false })
     // Raw binary parser for plugin archive uploads only; JSON routes keep the global 10 MiB limit and
     // the upload route carries its own 64 MiB bodyLimit.
@@ -327,7 +333,7 @@ export class Api implements ApiService {
         if (!csrf || !safeEqualText(csrf, ctx.csrfToken)) throw ERR.csrfFailed()
       }
     }
-    return { user: ctx.user, csrfToken: ctx.csrfToken, tokenHash: ctx.tokenHash, via, token }
+    return { user: ctx.user, csrfToken: ctx.csrfToken, tokenHash: ctx.tokenHash, via, kind: ctx.kind, token }
   }
 
   private clientIp(req: FastifyRequest): string {
@@ -487,6 +493,35 @@ export class Api implements ApiService {
       this.deps.auth.changePassword(auth!.user.id, body.currentPassword, body.newPassword, auth!.tokenHash)
       this.audit(auth!.user.username, 'auth.password.change', auth!.user.username, { username: auth!.user.username }, this.clientIp(req))
       return { ok: true }
+    })
+
+    // --- agent access tokens (login sessions only; each user manages only their own) ---
+    const requireLoginSession = (auth: RequestAuth | null): RequestAuth => {
+      if (!auth || auth.kind !== 'session') {
+        throw ERR.forbidden('Agent access tokens cannot manage agent access tokens')
+      }
+      return auth
+    }
+
+    this.route('GET', '/api/auth/ai-tokens', 'read', 200, (_req, _reply, auth) => {
+      const session = requireLoginSession(auth)
+      return { items: this.deps.auth.listAiTokens(session.user.id) }
+    })
+
+    this.route('POST', '/api/auth/ai-tokens', 'read', 201, (req, _reply, auth) => {
+      const session = requireLoginSession(auth)
+      const body = asObject(req.body)
+      const result = this.deps.auth.createAiToken(session.user.id, body.name as string)
+      this.audit(session.user.username, 'auth.ai_token.create', String(result.id), { name: result.name }, this.clientIp(req))
+      return result
+    })
+
+    this.route('DELETE', '/api/auth/ai-tokens/:id', 'read', 204, (req, _reply, auth) => {
+      const session = requireLoginSession(auth)
+      const id = parseId((req.params as { id?: string }).id, 'id')
+      this.deps.auth.revokeAiToken(session.user.id, id)
+      this.audit(session.user.username, 'auth.ai_token.revoke', String(id), null, this.clientIp(req))
+      return undefined
     })
   }
 
@@ -656,12 +691,44 @@ export class Api implements ApiService {
     return Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000))
   }
 
+  private readSkillZip(): { zip: Buffer; sha256: string } {
+    if (this.skillZipCache) return this.skillZipCache
+    if (!this.skillZipPath || !existsSync(this.skillZipPath)) {
+      throw new AppError(503, 'skill_unavailable', 'The agent skill package is not built for this instance')
+    }
+    const zip = readFileSync(this.skillZipPath)
+    this.skillZipCache = { zip, sha256: sha256Hex(zip) }
+    return this.skillZipCache
+  }
+
   private registerSystemRoutes(): void {
     this.route('GET', '/api/health', 'public', 200, () => ({
       status: 'ok',
       version: this.deps.version,
       uptimeSeconds: this.uptimeSeconds(),
     }))
+
+    // Public agent skill archive + version manifest (the archive contains no secrets).
+    this.route('GET', '/api/agent/skill/manifest', 'public', 200, (_req, reply) => {
+      const pkg = this.readSkillZip()
+      reply.header('cache-control', 'no-cache')
+      return {
+        version: this.deps.version,
+        filename: `epscheduler-skill-${this.deps.version}.zip`,
+        bytes: pkg.zip.length,
+        sha256: pkg.sha256,
+        downloadUrl: '/api/agent/skill/download',
+      }
+    })
+
+    this.route('GET', '/api/agent/skill/download', 'public', 200, (_req, reply) => {
+      const pkg = this.readSkillZip()
+      reply.header('content-type', 'application/zip')
+      reply.header('content-disposition', `attachment; filename="epscheduler-skill-${this.deps.version}.zip"`)
+      reply.header('content-length', String(pkg.zip.length))
+      reply.header('cache-control', 'no-cache')
+      return pkg.zip
+    })
 
     this.route('GET', '/api/system/info', 'read', 200, () => ({
       version: this.deps.version,
@@ -888,6 +955,10 @@ export class Api implements ApiService {
       const pathname = rawUrl.split('?')[0] ?? '/'
       const isApi = pathname === '/api' || pathname.startsWith('/api/') || pathname.startsWith('/webhook/')
       const method = req.method.toUpperCase()
+      if (pathname === '/llms.txt') {
+        reply.code(404).send(errorBody(ERR.notFound(`Route ${pathname} not found`)))
+        return
+      }
       if (!isApi && this.webDist && (method === 'GET' || method === 'HEAD')) {
         const root = this.webDist
         let rel = pathname
@@ -925,6 +996,7 @@ export interface ApiPluginConfig {
   port: number
   version: string
   webDist?: string | null
+  skillZipPath?: string | null
   cookieSecure?: boolean
   /** Express-style trust proxy setting (EPS_TRUST_PROXY); default false. */
   trustProxy?: boolean | string
@@ -946,6 +1018,7 @@ export const apiPlugin: Component<ApiPluginConfig> = {
       host: config.host,
       port: config.port,
       webDist: config.webDist,
+      skillZipPath: config.skillZipPath,
       cookieSecure: config.cookieSecure,
       trustProxy: config.trustProxy,
     })

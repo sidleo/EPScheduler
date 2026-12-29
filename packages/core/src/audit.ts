@@ -10,6 +10,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/gh[pousr]_[A-Za-z0-9_]{8,}/g, 'ghp_[REDACTED]'],
   [/github_pat_[A-Za-z0-9_]{8,}/g, 'github_pat_[REDACTED]'],
   [/tok_live_[A-Za-z0-9_]+/g, 'tok_live_[REDACTED]'],
+  [/eps_ai_[A-Za-z0-9_-]{8,}/g, 'eps_ai_[REDACTED]'],
   [/Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, 'Bearer [REDACTED]'],
 ]
 

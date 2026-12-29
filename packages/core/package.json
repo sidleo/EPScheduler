@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./release-index": {
+      "types": "./dist/release-index.d.ts",
+      "default": "./dist/release-index.js"
     }
   },
   "scripts": {

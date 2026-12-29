@@ -496,7 +496,7 @@ jobs（含作业编辑器）、runs、backfill、alerts、catalog、assets/files
 `{items: [{value, label}]}`。`x-empty-text` 覆盖默认空态文案；可选的
 `x-empty-link` 与 `x-empty-link-label` 添加同源链接。加载失败时提供重试。当前值
 不在远端选项中时，保留为禁用的「选项不可用」条目，绝不静默清空。`description` 是面向
-智能体/API/CLI 的详细技术文档，Web 表单与 Tooltip 都不渲染它。可选字符串扩展 `x-help`
+Agent/API/CLI 的详细技术文档，Web 表单与 Tooltip 都不渲染它。可选字符串扩展 `x-help`
 是可操作的简洁 Tooltip 指引（格式、示例、默认值或后果），单行且通常不超过 60 字，而不是
 一段长说明；在字段 label 旁以信息图标和 hover/键盘聚焦 Tooltip 展示；可选短
 `placeholder` 提供就地示例；必填星号、校验错误与 loading 状态仍就地展示。general 的 13 个
@@ -524,7 +524,7 @@ undefined，插件 MUST 将其视为可选。执行上下文还暴露可选 `use
 输入，改为展示「代码文件 / 脚本文件」区：当前文件名与逻辑路径（或空态），并为可编辑作业的
 用户提供上传文件、选择已有文件、在线编辑以及作用域/迁移操作；作业编辑器中的只读角色只看到
 当前文件或空态，没有操作按钮。底层配置仍保存 `module_path`（代码）或 `path`（脚本），因此
-API、CLI 与智能体 Schema 不变。
+API、CLI 与 Agent Schema 不变。
 
 节点属性面板的上传、选择已有文件与在线编辑默认使用当前作业作用域，写入
 `job://jobs/<basename>`（代码）或 `job://scripts/<basename>`（脚本）；可切换到「我的共享」
